@@ -1,0 +1,23 @@
+# Local runtime data
+.local/
+
+# .NET build output and local IDE state
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+
+# Python environments and caches
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Operating system files
+.DS_Store
+Thumbs.db
