@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Google 위성지도</title>
+  <style>
+    :root { color-scheme: light; color: #362f23; background: #f5f2e9; font: 15px/1.55 "Malgun Gothic",sans-serif; }
+    * { box-sizing: border-box; }
+    body { min-height: 100vh; margin: 0; display: flex; flex-direction: column; }
+    [hidden] { display: none !important; }
+    h2 { margin: 0; font-size: 1.12rem; letter-spacing: -.04em; }
+    header { border-block: 1px solid #b8ae99; display: flex; justify-content: space-between; align-items: center; padding: 8px 15px; gap: 8px; }
+    header small { color: #71644e; font: .78rem Consolas,monospace; }
+    .key-form, .tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+    .key-form { padding: 12px 15px; background: #ede8d9; }
+    label { display: grid; gap: 3px; font-size: .81rem; color: #584f3f; }
+    input, button { font: inherit; border: 1px solid #b8ad97; border-radius: 0; color: #362f23; background: #fbf9f3; min-height: 33px; }
+    input { padding: 4px 7px; }
+    input[type=password] { width: min(73vw,285px); }
+    input[type=number] { width: 115px; font-family: Consolas,monospace; }
+    button { padding: 4px 12px; font-size: .85rem; cursor: pointer; }
+    button:focus-visible, input:focus-visible { outline: 2px solid #924d26; outline-offset: 1px; }
+    button:disabled { color: #837e70; cursor: wait; }
+    .primary { background: #704d2f; border-color: #704d2f; color: #fffaf1; }
+    .hint { margin: 0; color: #665e4e; font-size: .82rem; }
+    .key-form .hint { flex-basis: 100%; }
+    #status { margin: 0; padding: 8px 15px; font-size: .83rem; border-bottom: 1px solid #c7beaa; }
+    #status[data-error=true] { color: #803c22; background: #f0e0cf; }
+    #canvas-wrap { position: relative; flex: 1 0 275px; min-height: 275px; }
+    #sat-map { position: absolute; inset: 0; }
+    .blank { display: grid; align-content: center; justify-items: center; gap: 8px; padding: 14px; text-align: center; background: #e8e6d9; background-image: radial-gradient(#bfb9a3 .7px,transparent .8px); background-size: 12px 12px; position: absolute; inset: 0; color: #635f4d; }
+    .blank b { font-size: .98rem; }
+    .blank p { max-width: 43ch; margin: 0; font-size: .85rem; }
+    .tools { padding: 8px 15px; border-bottom: 1px solid #c7beaa; }
+    .tools form { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
+    #import-label { border-left: 1px solid #b8ad97; padding-left: 12px; }
+    #import-label input { width: min(220px,85vw); font-size: .8rem; }
+    #bounds { margin: 0; padding: 5px 15px; font: .78rem/1.5 Consolas,"Malgun Gothic",monospace; }
+  </style>
+</head>
+<body>
+  <header><h2>Google 위성지도</h2><small>WGS84 · EPSG:4326</small></header>
+  <form id="key-form" class="key-form">
+    <label>Google Maps 브라우저 API 키<input id="key" type="password" autocomplete="off" spellcheck="false" required></label>
+    <button class="primary" type="submit" id="connect">지도 연결</button>
+    <button type="button" id="retry" hidden>다시 연결</button>
+    <p class="hint">연결하면 Google에 키와 지도 요청을 전송합니다. 키는 이 보기에서만 사용합니다.</p>
+  </form>
+  <div class="tools" id="tools" hidden>
+    <form id="location-form">
+      <label>위도<input id="lat" type="number" min="-90" max="90" step="any" required placeholder="-90 ~ 90"></label>
+      <label>경도<input id="lng" type="number" min="-180" max="180" step="any" required placeholder="-180 ~ 180"></label>
+      <button>좌표 이동</button>
+    </form>
+    <label id="import-label">지도에 표시할 WGS84 궤적<input id="geojson" type="file" accept=".geojson,.json,application/geo+json,application/json"></label>
+    <button type="button" id="fit" hidden>전체 궤적</button>
+  </div>
+  <p role="status" aria-live="polite" id="status">위성 영상을 보려면 Maps JavaScript API를 사용할 수 있는 키로 연결하세요.</p>
+  <div id="canvas-wrap">
+    <div id="sat-map" aria-label="Google 위성지도"></div>
+    <div class="blank" id="blank"><b>위성지도 연결 대기</b><p>예시 비행은 상대 좌표로 기록되어 있습니다. 지도에 표시할 실제 위치는 WGS84 좌표로 지정하세요.</p></div>
+  </div>
+  <p id="bounds" hidden></p>
+  <script>
+  (() => {
+    "use strict";
+    const $ = id => document.getElementById(id);
+    let map, bounds, timer, failed = false, importId = 0;
+    let lines = [];
+    function status(message, error = false) {
+      $("status").textContent = message;
+      $("status").dataset.error = String(error);
+    }
+    function connectionError(message) {
+      failed = true;
+      clearTimeout(timer);
+      $("blank").hidden = false;
+      $("blank").querySelector("b").textContent = "위성지도를 열 수 없습니다";
+      $("blank").querySelector("p").textContent = "키와 연결 설정을 확인한 뒤 다시 연결하세요.";
+      $("key-form").hidden = false;
+      $("tools").hidden = true;
+      $("bounds").hidden = true;
+      $("retry").hidden = false;
+      status(message, true);
+    }
+    window.gm_authFailure = () => connectionError("Google 인증 실패. API 사용 설정, 결제 계정, 브라우저 키의 허용 웹사이트를 확인하세요. 웹사이트 제한 키는 허용된 HTTP(S) 주소에서 여세요.");
+    window.initSatelliteMap = () => {
+      if (failed) return;
+      try {
+        map = new google.maps.Map($("sat-map"), {
+          mapTypeId: "satellite", center: {lat: 0, lng: 0}, zoom: 2,
+          mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
+          tilt: 0, clickableIcons: false
+        });
+        clearTimeout(timer);
+        $("blank").hidden = true;
+        $("tools").hidden = false;
+        $("key-form").hidden = true;
+        status("위성 영상을 불러오는 중입니다. 선택한 좌표 범위에 대해 Google 지도 요청이 발생합니다.");
+        timer = setTimeout(() => {
+          if (!failed) status("지도는 연결됐지만 위성 영상이 아직 도착하지 않았습니다. Google 지도 타일 요청과 네트워크 상태를 확인하세요.", true);
+        }, 20000);
+        google.maps.event.addListenerOnce(map, "tilesloaded", () => {
+          clearTimeout(timer);
+          if (!failed && !bounds) status("위성 영상 표시 중. 좌표를 입력하거나 궤적 파일을 선택하세요. 선택한 위치 범위를 Google에 요청합니다.");
+        });
+      } catch {
+        connectionError("지도를 초기화하지 못했습니다. 브라우저의 네트워크 연결과 지도 서비스 상태를 확인하세요.");
+      }
+    };
+    $("key-form").addEventListener("submit", event => {
+      event.preventDefault();
+      if ($("connect").disabled) return;
+      const value = $("key").value.trim();
+      if (!value) { status("API 키를 입력하세요.", true); return; }
+      const src = new URL("https://maps.googleapis.com/maps/api/js");
+      src.search = new URLSearchParams({ key: value, callback: "initSatelliteMap", loading: "async", v: "quarterly", language: "ko" });
+      $("key").value = "";
+      $("key").disabled = true;
+      $("connect").disabled = true;
+      status("Google Maps에 연결하는 중입니다.");
+      const script = document.createElement("script");
+      script.async = true;
+      script.referrerPolicy = "strict-origin-when-cross-origin";
+      script.onerror = () => connectionError("Google Maps 스크립트를 불러오지 못했습니다. 인터넷 연결 및 차단된 요청을 확인하세요.");
+      script.src = src.href;
+      timer = setTimeout(() => connectionError("지도 연결 시간이 초과되었습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요."), 25000);
+      document.head.append(script);
+    });
+    $("retry").onclick = () => location.reload();
+    $("location-form").onsubmit = event => {
+      event.preventDefault();
+      if (!map || failed) return;
+      const lat = $("lat").valueAsNumber, lng = $("lng").valueAsNumber;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        status("유효한 WGS84 위도와 경도를 입력하세요.", true);
+        return;
+      }
+      map.setCenter({lat, lng});
+      map.setZoom(16);
+      status("지도 중심 · 위도 " + lat + "° / 경도 " + lng + "°");
+    };
+    function segments(geo) {
+      if (!geo || typeof geo !== "object") throw Error("GeoJSON 객체를 확인하세요.");
+      if (geo.crs && (geo.crs.type !== "name" || !["EPSG:4326", "urn:ogc:def:crs:EPSG::4326", "urn:ogc:def:crs:OGC:1.3:CRS84"].includes(geo.crs.properties?.name))) {
+        throw Error("좌표계를 WGS84 경도·위도로 변환한 GeoJSON을 사용하세요.");
+      }
+      switch (geo.type) {
+        case "FeatureCollection":
+          if (!Array.isArray(geo.features)) throw Error("FeatureCollection의 features 배열을 확인하세요.");
+          return geo.features.flatMap(segments);
+        case "Feature": return segments(geo.geometry);
+        case "LineString": return [geo.coordinates];
+        case "MultiLineString":
+          if (!Array.isArray(geo.coordinates)) throw Error("MultiLineString의 좌표 배열을 확인하세요.");
+          return geo.coordinates;
+        default: throw Error("LineString 또는 MultiLineString 궤적이 필요합니다.");
+      }
+    }
+    function coordinates(geo) {
+      const groups = segments(geo);
+      if (!groups.length) throw Error("표시할 궤적이 비어 있습니다.");
+      let total = 0;
+      return groups.map(group => {
+        if (!Array.isArray(group) || group.length < 2) throw Error("각 구간에는 두 개 이상의 위치 표본이 필요합니다.");
+        total += group.length;
+        if (total > 50000) throw Error("한 번에 최대 50,000개 위치 표본을 표시할 수 있습니다.");
+        return group.map(pair => {
+          if (!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1]) || Math.abs(pair[0]) > 180 || Math.abs(pair[1]) > 90) {
+            throw Error("경도·위도 순서와 숫자 범위를 확인하세요.");
+          }
+          return {lng: pair[0], lat: pair[1]};
+        });
+      });
+    }
+    $("geojson").onchange = async event => {
+      const file = event.target.files[0], id = ++importId;
+      if (!file || !map || failed) return;
+      try {
+        if (file.size > 8 * 1024 * 1024) throw Error("8 MB 이하의 GeoJSON 파일을 선택하세요.");
+        const paths = coordinates(JSON.parse(await file.text()));
+        if (id !== importId || failed) return;
+        const nextBounds = new google.maps.LatLngBounds();
+        const next = paths.map(path => {
+          path.forEach(point => nextBounds.extend(point));
+          return new google.maps.Polyline({path, strokeColor: "#f1a33e", strokeWeight: 4, strokeOpacity: 1, geodesic: true, clickable: false});
+        });
+        lines.forEach(line => line.setMap(null));
+        lines = next;
+        lines.forEach(line => line.setMap(map));
+        bounds = nextBounds;
+        map.fitBounds(bounds, 36);
+        const sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+        $("bounds").textContent = "남서 " + sw.lat().toFixed(5) + "°, " + sw.lng().toFixed(5) + "°　 북동 " + ne.lat().toFixed(5) + "°, " + ne.lng().toFixed(5) + "°";
+        $("bounds").hidden = false;
+        $("fit").hidden = false;
+        status(file.name + " · " + paths.length + "개 구간 · " + paths.reduce((n, p) => n + p.length, 0).toLocaleString("ko-KR") + "개 위치 표본");
+      } catch (error) {
+        if (id !== importId || failed) return;
+        status(error instanceof SyntaxError ? "JSON 문법을 확인하세요." : error.message, true);
+      } finally {
+        if (id === importId) event.target.value = "";
+      }
+    };
+    $("fit").onclick = () => { if (bounds && map && !failed) map.fitBounds(bounds, 36); };
+  })();
+  </script>
+</body>
+</html>

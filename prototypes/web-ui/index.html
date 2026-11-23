@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#282921">
+  <title>CERBERUS · 조사 작업 공간</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="workspace.css?v=2">
+  <link rel="stylesheet" href="evidence.css?v=2">
+  <link rel="stylesheet" href="analysis.css?v=2">
+  <link rel="stylesheet" href="map.css?v=2">
+  <script defer src="analysis.js?v=2"></script><script defer src="evidence.js?v=2"></script>
+  <script defer src="satellite.js?v=2"></script><script defer src="map.js?v=2"></script><script defer src="workspace.js?v=2"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">본문으로 이동</a>
+  <header class="mast">
+    <button class="menu-trigger icon-button" aria-label="탐색 메뉴" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
+    <a class="brand" href="#dashboard"><img src="mark.svg" height="30" width="28" alt=""><strong>CERBERUS</strong></a>
+    <span class="mast-kind">드론 포렌식</span>
+    <button type="button" class="mast-case" data-action="case"><span data-icon="briefcase"></span><b id="case-id-side"></b><span data-icon="chevrons"></span></button>
+    <span id="case-mode"></span>
+  </header>
+  <div class="layout">
+    <aside class="side" id="sidebar" aria-label="작업 공간 탐색">
+      <nav id="nav"></nav>
+      <div class="source-tree" id="source-tree"></div>
+      <div class="side-foot"><span class="status-light"></span>로컬 작업 공간</div>
+    </aside>
+    <button id="nav-scrim" type="button" aria-label="메뉴 닫기" hidden></button>
+    <main id="workspace" tabindex="-1">
+      <div class="page-head"><div><div id="context-line" class="context-line"></div><h1 id="page-title"></h1><p id="page-description"></p></div><div id="page-actions"></div></div>
+      <div id="content"></div>
+    </main>
+  </div>
+  <dialog id="case-dialog"><form method="dialog"><div class="dialog-heading"><h2>작업 공간 선택</h2><button class="icon-button" value="cancel" aria-label="닫기" data-icon="close"></button></div><div id="case-options"></div></form></dialog>
+</body>
+</html>
