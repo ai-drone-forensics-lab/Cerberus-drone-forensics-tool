@@ -1,55 +1,55 @@
--- COMMON DB 초기 스키마
+-- COMMON DB initial schema
 --
--- 기준 명세: 명세 통합
---   2.1 설계 규칙, 5.3 상태 전이, 5.4 실패 및 재실행 규칙, 7.6 공통 오류 처리,
---   8.3 값 상태, 8.4 매핑 규칙, 8.5 CommonRecord, 8.6 JSONL 필드와 Common DB 대응,
---   8.7 정규화 규칙, 9.3 Common DB 스키마, 9.5 DB 간 논리 참조, 9.6 PK·FK·UNIQUE·NULL 정책,
---   10.1 Common DB 입력 조건
+-- Spec: Cerberus integrated specification, sections
+--   2.1 design rules, 5.3 state transitions, 5.4 failure and rerun rules, 7.6 common error handling,
+--   8.3 value states, 8.4 mapping rules, 8.5 CommonRecord, 8.6 JSONL field to Common DB mapping,
+--   8.7 normalization rules, 9.3 Common DB schema, 9.5 cross-DB logical references, 9.6 PK/FK/UNIQUE/NULL policy,
+--   10.1 Common DB input conditions
 --
--- 대상 엔진: SQLite 3.37 이상 (STRICT 테이블)
--- 연결마다 다음 두 PRAGMA를 실행해야 제약이 모두 동작한다.
---   PRAGMA foreign_keys = ON;      FK 검사
---   PRAGMA recursive_triggers = ON; INSERT OR REPLACE가 행을 지울 때도 append-only 트리거 실행
--- 적재 코드는 append-only 테이블에 INSERT OR REPLACE를 쓰지 않는다.
+-- Target engine: SQLite 3.37 or later (STRICT tables)
+-- Run both PRAGMAs below on every connection; otherwise some constraints are not enforced.
+--   PRAGMA foreign_keys = ON;      enforces foreign keys
+--   PRAGMA recursive_triggers = ON; fires the append-only triggers when INSERT OR REPLACE deletes a row
+-- Loaders must not use INSERT OR REPLACE on append-only tables.
 --
--- 작성 규칙
--- - ID는 TEXT. UUID를 기본으로 하며 UUID version과 ULID 선택은 명세 9.6의 TODO 항목이다.
--- - 시각은 UTC ISO 8601 문자열이며 Z로 끝난다(7.6.1). 예: 2026-11-23T03:00:00Z, 2026-11-23T03:00:00.123Z
---   시간대 오프셋(+09:00), 존재하지 않는 날짜·시각, 24시, 윤초(60초)는 거부한다.
--- - JSON 열은 TEXT이고 json_valid()로 검사한다.
--- - Evidence DB를 가리키는 열은 논리 참조이므로 FK를 걸지 않는다(2.1, 9.5, 9.6).
+-- Conventions
+-- - IDs are TEXT. UUID is the default; the choice of UUID version or ULID is a TODO in spec 9.6.
+-- - Timestamps are UTC ISO 8601 strings ending in Z (7.6.1), e.g. 2026-11-23T03:00:00Z, 2026-11-23T03:00:00.123Z.
+--   Offsets (+09:00), nonexistent dates or times, hour 24 and leap seconds (second 60) are rejected.
+-- - JSON columns are TEXT and are checked with json_valid().
+-- - Columns that point to the Evidence DB are logical references and have no FK (2.1, 9.5, 9.6):
 --   input_source_id, source_parse_run_id, source_parse_target_run_id, source_file_ref,
 --   evidence_snapshot_ref, source_parse_diagnostic_ref
--- - CHECK로 고정한 상태 값은 명세가 표로 제시한 값(5.3, 8.3, 8.4, 8.7)뿐이다.
---   명세상 승인 전 제안 값이므로 계약 승인에서 바뀌면 새 migration으로 반영한다.
---   값 목록이 명세에 없는 상태 열은 CHECK 없이 두고 주석에 미확정으로 적는다.
+-- - CHECK constraints fix only the state values that the spec lists in tables (5.3, 8.3, 8.4, 8.7).
+--   The spec marks them as proposals pending approval; if contract approval changes them, add a new migration.
+--   State columns whose values the spec does not list have no CHECK and are commented as not fixed yet.
 
 
--- 1. 키 사전 ------------------------------------------------------------------
+-- 1. Key dictionary -------------------------------------------------------------
 
--- 공통 키와 분석 키의 정의 (9.3 key_definition)
+-- Definitions of common keys and analysis keys (9.3 key_definition)
 CREATE TABLE key_definition (
     key_definition_id   TEXT PRIMARY KEY,
     key_type            TEXT NOT NULL
                         CHECK (key_type IN ('common', 'analysis')),
-    key_name            TEXT NOT NULL,          -- 예: raw_latitude
-    schema_version      TEXT NOT NULL,          -- 키 사전 계약 버전
+    key_name            TEXT NOT NULL,          -- e.g. raw_latitude
+    schema_version      TEXT NOT NULL,          -- key dictionary contract version
     expected_type       TEXT NOT NULL,
-    cardinality         TEXT NOT NULL,          -- 값 목록 미확정
+    cardinality         TEXT NOT NULL,          -- values not fixed yet
     category            TEXT,
     UNIQUE (key_type, key_name, schema_version)
 ) STRICT;
 
 
--- 2. 매핑 규칙 ----------------------------------------------------------------
+-- 2. Mapping rules --------------------------------------------------------------
 
--- 매핑 규칙 묶음 (9.3 mapping_ruleset)
+-- Mapping ruleset (9.3 mapping_ruleset)
 CREATE TABLE mapping_ruleset (
     mapping_ruleset_id  TEXT PRIMARY KEY,
     name                TEXT NOT NULL,
     version             TEXT NOT NULL,
     content_hash        TEXT NOT NULL,
-    status              TEXT NOT NULL,          -- 값 목록 미확정
+    status              TEXT NOT NULL,          -- values not fixed yet
     published_at        TEXT
                         CHECK (published_at IS NULL OR (published_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z'
                                   AND NOT published_at GLOB '*[^0-9TZ:.-]*'
@@ -58,38 +58,38 @@ CREATE TABLE mapping_ruleset (
     UNIQUE (name, version)
 ) STRICT;
 
--- 매핑 조건 하나 (9.3 mapping_rule, 8.4)
--- platform + record_kind + 정확한 field_path로 후보 규칙을 찾는다.
+-- One mapping condition (9.3 mapping_rule, 8.4)
+-- Candidate rules are looked up by platform + record_kind + exact field_path.
 CREATE TABLE mapping_rule (
     mapping_rule_id     TEXT PRIMARY KEY,
     mapping_ruleset_id  TEXT NOT NULL REFERENCES mapping_ruleset (mapping_ruleset_id),
     key_definition_id   TEXT NOT NULL REFERENCES key_definition (key_definition_id),
-    rule_code           TEXT NOT NULL,          -- CommonRecord mappings[].rule_id 값 (8.5)
+    rule_code           TEXT NOT NULL,          -- value of CommonRecord mappings[].rule_id (8.5)
     platform            TEXT NOT NULL
                         CHECK (platform IN ('aircraft', 'android', 'ios')),
     record_kind         TEXT NOT NULL,
     field_path          TEXT NOT NULL,
     condition_spec      TEXT
                         CHECK (condition_spec IS NULL OR json_valid(condition_spec)),
-    status              TEXT NOT NULL,          -- 값 목록 미확정
+    status              TEXT NOT NULL,          -- values not fixed yet
     UNIQUE (mapping_ruleset_id, rule_code),
-    UNIQUE (mapping_ruleset_id, mapping_rule_id),   -- mapping_result 복합 FK 대상
-    UNIQUE (mapping_rule_id, key_definition_id)     -- mapping_result 복합 FK 대상
+    UNIQUE (mapping_ruleset_id, mapping_rule_id),   -- target of a mapping_result composite FK
+    UNIQUE (mapping_rule_id, key_definition_id)     -- target of a mapping_result composite FK
 ) STRICT;
 
 CREATE INDEX ix_mapping_rule_lookup
     ON mapping_rule (mapping_ruleset_id, platform, record_kind, field_path);
 
 
--- 3. 정규화 규칙 --------------------------------------------------------------
+-- 3. Normalization rules --------------------------------------------------------
 
--- 정규화 규칙 묶음 (9.3 normalization_ruleset)
+-- Normalization ruleset (9.3 normalization_ruleset)
 CREATE TABLE normalization_ruleset (
     normalization_ruleset_id TEXT PRIMARY KEY,
     name                     TEXT NOT NULL,
     version                  TEXT NOT NULL,
     content_hash             TEXT NOT NULL,
-    status                   TEXT NOT NULL,     -- 값 목록 미확정
+    status                   TEXT NOT NULL,     -- values not fixed yet
     published_at             TEXT
                              CHECK (published_at IS NULL OR (published_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z'
                                   AND NOT published_at GLOB '*[^0-9TZ:.-]*'
@@ -98,7 +98,7 @@ CREATE TABLE normalization_ruleset (
     UNIQUE (name, version)
 ) STRICT;
 
--- 변환 규칙 하나 (9.3 normalization_rule)
+-- One transform rule (9.3 normalization_rule)
 CREATE TABLE normalization_rule (
     normalization_rule_id    TEXT PRIMARY KEY,
     normalization_ruleset_id TEXT NOT NULL REFERENCES normalization_ruleset (normalization_ruleset_id),
@@ -108,30 +108,30 @@ CREATE TABLE normalization_rule (
     output_unit              TEXT,
     condition_spec           TEXT
                              CHECK (condition_spec IS NULL OR json_valid(condition_spec)),
-    transform_spec           TEXT NOT NULL      -- 변환식과 매개변수
+    transform_spec           TEXT NOT NULL      -- transform expression and parameters
                              CHECK (json_valid(transform_spec) AND json_type(transform_spec) = 'object'),
     UNIQUE (normalization_ruleset_id, rule_code),
-    UNIQUE (normalization_ruleset_id, normalization_rule_id)   -- normalization_result 복합 FK 대상
+    UNIQUE (normalization_ruleset_id, normalization_rule_id)   -- target of a normalization_result composite FK
 ) STRICT;
 
 
--- 4. 실행 ---------------------------------------------------------------------
+-- 4. Runs -----------------------------------------------------------------------
 
--- 매핑·정규화·적재 실행 한 번 (9.3 common_run, 5.1)
--- 상태 열은 조회용 projection이며 갱신할 수 있다(2.1). 행 삭제는 금지한다(5.4).
+-- One mapping/normalization/load run (9.3 common_run, 5.1)
+-- Status columns are a query projection and may be updated (2.1). Rows may not be deleted (5.4).
 CREATE TABLE common_run (
     common_run_id            TEXT PRIMARY KEY,
-    input_source_id          TEXT NOT NULL,     -- Evidence input_source 논리 참조
-    source_parse_run_id      TEXT NOT NULL,     -- Evidence parse_run 논리 참조
+    input_source_id          TEXT NOT NULL,     -- logical reference to Evidence input_source
+    source_parse_run_id      TEXT NOT NULL,     -- logical reference to Evidence parse_run
     mapping_ruleset_id       TEXT NOT NULL REFERENCES mapping_ruleset (mapping_ruleset_id),
     normalization_ruleset_id TEXT NOT NULL REFERENCES normalization_ruleset (normalization_ruleset_id),
-    parser_ruleset_version   TEXT NOT NULL,     -- 입력 ParsedRecord의 parser_ruleset_version (8.2)
-    common_schema_version    TEXT NOT NULL,     -- 이 실행이 따른 Common 계약 버전
+    parser_ruleset_version   TEXT NOT NULL,     -- parser_ruleset_version of the input ParsedRecord (8.2)
+    common_schema_version    TEXT NOT NULL,     -- Common contract version used by this run
     config_hash              TEXT NOT NULL,
     run_status               TEXT NOT NULL
                              CHECK (run_status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'PARTIAL',
                                                    'FAILED', 'CANCEL_REQUESTED', 'CANCELLED')),
-    idempotency_key          TEXT NOT NULL UNIQUE,   -- Common 중복 적재 차단 (5.4). API Idempotency-Key와 별개 (11.4)
+    idempotency_key          TEXT NOT NULL UNIQUE,   -- blocks duplicate Common loads (5.4); separate from the API Idempotency-Key (11.4)
     created_at               TEXT NOT NULL
                              CHECK ((created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z'
                                   AND NOT created_at GLOB '*[^0-9TZ:.-]*'
@@ -147,24 +147,24 @@ CREATE TABLE common_run (
                                   AND NOT completed_at GLOB '*[^0-9TZ:.-]*'
                                   AND strftime('%Y-%m-%dT%H:%M:%S', completed_at) IS substr(completed_at, 1, 19)
                                   AND substr(completed_at, 12, 2) <= '23')),
-    -- 종료 상태일 때만 completed_at이 있다.
+    -- completed_at is set only in a terminal state.
     CHECK ((run_status IN ('SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED')) = (completed_at IS NOT NULL)),
-    UNIQUE (common_run_id, input_source_id)     -- common_snapshot 복합 FK 대상
+    UNIQUE (common_run_id, input_source_id)     -- target of a common_snapshot composite FK
 ) STRICT;
 
 CREATE INDEX ix_common_run_parse_run ON common_run (source_parse_run_id);
 
 
--- 5. 원본 레코드와 필드 -------------------------------------------------------
+-- 5. Source records and fields --------------------------------------------------
 
--- 파서가 넘긴 원본 레코드 하나 (9.3 source_record, 8.6)
+-- One source record handed over by the parser (9.3 source_record, 8.6)
 CREATE TABLE source_record (
-    source_record_id            TEXT PRIMARY KEY,   -- CommonRecord.common_record_id와 같은 값 (8.6)
+    source_record_id            TEXT PRIMARY KEY,   -- same value as CommonRecord.common_record_id (8.6)
     common_run_id               TEXT NOT NULL REFERENCES common_run (common_run_id),
-    parsed_record_ref           TEXT NOT NULL,      -- ParsedRecord.parsed_record_id. 파서 발급 참조이며 PK와 분리 (8.2)
-    source_parse_target_run_id  TEXT NOT NULL,      -- Evidence parse_target_run 논리 참조
-    source_file_ref             TEXT NOT NULL,      -- Evidence file_entry 논리 참조
-    parent_record_id            TEXT,               -- 같은 실행 안의 부모 레코드
+    parsed_record_ref           TEXT NOT NULL,      -- ParsedRecord.parsed_record_id; parser-issued reference, separate from the PK (8.2)
+    source_parse_target_run_id  TEXT NOT NULL,      -- logical reference to Evidence parse_target_run
+    source_file_ref             TEXT NOT NULL,      -- logical reference to Evidence file_entry
+    parent_record_id            TEXT,               -- parent record in the same run
     element_index               INTEGER
                                 CHECK (element_index IS NULL OR element_index >= 0),
     platform                    TEXT NOT NULL
@@ -175,8 +175,8 @@ CREATE TABLE source_record (
                                 CHECK (json_valid(record_locator) AND json_type(record_locator) = 'object'),
     record_identity_key         TEXT NOT NULL,
     UNIQUE (common_run_id, record_identity_key),    -- 9.6
-    UNIQUE (common_run_id, parsed_record_ref),      -- 부모 parsed_record_ref 조회용 (8.6 source.parent_ref)
-    UNIQUE (common_run_id, source_record_id),       -- 같은 실행 안 참조를 강제하는 복합 FK 대상
+    UNIQUE (common_run_id, parsed_record_ref),      -- lookup of the parent parsed_record_ref (8.6 source.parent_ref)
+    UNIQUE (common_run_id, source_record_id),       -- target of composite FKs that keep references within one run
     FOREIGN KEY (common_run_id, parent_record_id)
         REFERENCES source_record (common_run_id, source_record_id),
     CHECK (parent_record_id IS NULL OR parent_record_id <> source_record_id)
@@ -185,21 +185,21 @@ CREATE TABLE source_record (
 CREATE INDEX ix_source_record_file   ON source_record (source_file_ref);
 CREATE INDEX ix_source_record_parent ON source_record (parent_record_id);
 
--- 원본 필드 하나 (9.3 source_field, 8.3, 8.6)
--- raw_payload에는 ParsedRecord fields[].value를 value_encoding 형식 그대로 담는다.
--- value_state가 null, absent, unreadable이면 raw_payload는 NULL이고 상태로 구분한다(8.3).
+-- One source field (9.3 source_field, 8.3, 8.6)
+-- raw_payload holds ParsedRecord fields[].value as is, in the value_encoding format.
+-- When value_state is null, absent or unreadable, raw_payload is NULL and the state tells them apart (8.3).
 CREATE TABLE source_field (
     source_field_id     TEXT PRIMARY KEY,
     source_record_id    TEXT NOT NULL REFERENCES source_record (source_record_id),
     parsed_field_ref    TEXT NOT NULL,          -- ParsedRecord fields[].field_id
-    field_path          TEXT NOT NULL,          -- 정확한 원본 경로
+    field_path          TEXT NOT NULL,          -- exact source path
     occurrence          INTEGER NOT NULL
-                        CHECK (occurrence >= 0),    -- 0-based 여부는 계약 확정 필요 (8.6)
+                        CHECK (occurrence >= 0),    -- whether this is 0-based must be fixed in the contract (8.6)
     origin              TEXT,
     source_path         TEXT,
-    source_context      TEXT                    -- 원본 unit, time basis, frame, direction, role (8.6)
+    source_context      TEXT                    -- source unit, time basis, frame, direction, role (8.6)
                         CHECK (source_context IS NULL OR (json_valid(source_context) AND json_type(source_context) = 'object')),
-    declared_type       TEXT NOT NULL,          -- fields[].data_type 원문. 강제 형 변환 금지
+    declared_type       TEXT NOT NULL,          -- fields[].data_type as written; no type coercion
     value_state         TEXT NOT NULL
                         CHECK (value_state IN ('present', 'null', 'absent', 'unreadable')),
     value_encoding      TEXT,
@@ -209,26 +209,26 @@ CREATE TABLE source_field (
     field_identity_key  TEXT NOT NULL,
     UNIQUE (source_record_id, field_identity_key),  -- 9.6
     UNIQUE (source_record_id, parsed_field_ref),
-    UNIQUE (source_record_id, source_field_id),     -- common_diagnostic 복합 FK 대상
+    UNIQUE (source_record_id, source_field_id),     -- target of a common_diagnostic composite FK
     CHECK ((value_state = 'present') = (raw_payload IS NOT NULL)),
     CHECK (raw_payload IS NULL OR value_encoding IS NOT NULL)
 ) STRICT;
 
 
--- 6. 진단 ---------------------------------------------------------------------
+-- 6. Diagnostics ----------------------------------------------------------------
 
--- 매핑·정규화·적재 단계에서 새로 발생한 진단 (9.3 common_diagnostic, 7.6)
--- 파서 진단의 기준 행은 Evidence parse_diagnostic이다. 화면 조회용으로 복제하면
--- source_parse_diagnostic_ref를 함께 저장한다.
+-- Diagnostics raised by the mapping, normalization and load stages (9.3 common_diagnostic, 7.6)
+-- The record of truth for parser diagnostics is Evidence parse_diagnostic. A copy kept for display
+-- must also store source_parse_diagnostic_ref.
 CREATE TABLE common_diagnostic (
-    diagnostic_id               TEXT PRIMARY KEY,   -- 공통 오류 객체의 error_id (7.6.5)
+    diagnostic_id               TEXT PRIMARY KEY,   -- error_id of the common error object (7.6.5)
     common_run_id               TEXT NOT NULL REFERENCES common_run (common_run_id),
     source_record_id            TEXT,
     source_field_id             TEXT,
-    processing_stage            TEXT NOT NULL,      -- mapping, normalization, ingest (9.3). 그 외 단계는 파서 진단 복제만 허용
+    processing_stage            TEXT NOT NULL,      -- mapping, normalization, ingest (9.3); other stages only for copied parser diagnostics
     module                      TEXT NOT NULL,
-    severity                    TEXT NOT NULL,      -- 값 목록 미확정 (7.6.1)
-    diagnostic_code             TEXT NOT NULL       -- 영역_원인 형식, 영문 대문자와 밑줄 (7.6.2)
+    severity                    TEXT NOT NULL,      -- values not fixed yet (7.6.1)
+    diagnostic_code             TEXT NOT NULL       -- AREA_CAUSE format, uppercase letters and underscores (7.6.2)
                                 CHECK (diagnostic_code GLOB '[A-Z]*_[A-Z]*'
                                        AND NOT diagnostic_code GLOB '*[^A-Z_]*'
                                        AND NOT diagnostic_code GLOB '*_'
@@ -238,7 +238,7 @@ CREATE TABLE common_diagnostic (
     retryable                   INTEGER
                                 CHECK (retryable IS NULL OR retryable IN (0, 1)),
     message                     TEXT NOT NULL,
-    detail                      TEXT NOT NULL DEFAULT '{}'   -- 정보가 없어도 {} (7.6.1)
+    detail                      TEXT NOT NULL DEFAULT '{}'   -- {} even when there is no detail (7.6.1)
                                 CHECK (json_valid(detail) AND json_type(detail) = 'object'),
     locator                     TEXT
                                 CHECK (locator IS NULL OR (json_valid(locator) AND json_type(locator) = 'object')),
@@ -247,7 +247,7 @@ CREATE TABLE common_diagnostic (
                                   AND NOT occurred_at GLOB '*[^0-9TZ:.-]*'
                                   AND strftime('%Y-%m-%dT%H:%M:%S', occurred_at) IS substr(occurred_at, 1, 19)
                                   AND substr(occurred_at, 12, 2) <= '23')),
-    source_parse_diagnostic_ref TEXT,               -- Evidence parse_diagnostic 논리 참조
+    source_parse_diagnostic_ref TEXT,               -- logical reference to Evidence parse_diagnostic
     FOREIGN KEY (common_run_id, source_record_id)
         REFERENCES source_record (common_run_id, source_record_id),
     FOREIGN KEY (source_record_id, source_field_id)
@@ -260,12 +260,12 @@ CREATE INDEX ix_common_diagnostic_run    ON common_diagnostic (common_run_id);
 CREATE INDEX ix_common_diagnostic_record ON common_diagnostic (source_record_id);
 
 
--- 7. 매핑 판단 ----------------------------------------------------------------
+-- 7. Mapping decisions ----------------------------------------------------------
 
--- 필드별 매핑 판단 (9.3 mapping_result, 8.4, 9.6 NULL)
--- mapped: selected_key_id와 mapping_rule_id 필수
--- unmapped, held: selected_key_id NULL, reason_code 필수
--- error: selected_key_id NULL, diagnostic_id 필수
+-- Mapping decision per field (9.3 mapping_result, 8.4, 9.6 NULL policy)
+-- mapped: selected_key_id and mapping_rule_id required
+-- unmapped, held: selected_key_id NULL, reason_code required
+-- error: selected_key_id NULL, diagnostic_id required
 CREATE TABLE mapping_result (
     mapping_result_id   TEXT PRIMARY KEY,
     source_field_id     TEXT NOT NULL REFERENCES source_field (source_field_id),
@@ -282,11 +282,11 @@ CREATE TABLE mapping_result (
                                   AND strftime('%Y-%m-%dT%H:%M:%S', evaluated_at) IS substr(evaluated_at, 1, 19)
                                   AND substr(evaluated_at, 12, 2) <= '23')),
     UNIQUE (source_field_id, mapping_ruleset_id),   -- 9.6 decision key
-    UNIQUE (mapping_result_id, selected_key_id),    -- common_observation 복합 FK 대상
-    -- 규칙은 같은 규칙 묶음에 속해야 한다.
+    UNIQUE (mapping_result_id, selected_key_id),    -- target of a common_observation composite FK
+    -- The rule must belong to the same ruleset.
     FOREIGN KEY (mapping_ruleset_id, mapping_rule_id)
         REFERENCES mapping_rule (mapping_ruleset_id, mapping_rule_id),
-    -- 선택한 키는 규칙이 가리키는 키와 같아야 한다.
+    -- The selected key must be the key the rule points to.
     FOREIGN KEY (mapping_rule_id, selected_key_id)
         REFERENCES mapping_rule (mapping_rule_id, key_definition_id),
     CHECK ((mapping_status = 'mapped') = (selected_key_id IS NOT NULL)),
@@ -297,7 +297,7 @@ CREATE TABLE mapping_result (
 
 CREATE INDEX ix_mapping_result_key ON mapping_result (selected_key_id);
 
--- 보류된 판단의 후보 키 (9.3 mapping_candidate)
+-- Candidate keys of a held decision (9.3 mapping_candidate)
 CREATE TABLE mapping_candidate (
     mapping_result_id   TEXT NOT NULL REFERENCES mapping_result (mapping_result_id),
     key_definition_id   TEXT NOT NULL REFERENCES key_definition (key_definition_id),
@@ -308,16 +308,16 @@ CREATE TABLE mapping_candidate (
 ) STRICT;
 
 
--- 8. 공통 관측과 정규화 결과 --------------------------------------------------
+-- 8. Common observations and normalization results ------------------------------
 
--- mapped 판단에서 만든 분석 가능 관측 (9.3 common_observation, 8.6)
--- 복합 FK로 mapped 판단에만 연결되고 key_definition_id가 선택 키와 같도록 강제한다.
+-- Analyzable observation created from a mapped decision (9.3 common_observation, 8.6)
+-- The composite FK allows only mapped decisions and forces key_definition_id to equal the selected key.
 CREATE TABLE common_observation (
     observation_id      TEXT PRIMARY KEY,
     mapping_result_id   TEXT NOT NULL UNIQUE,
     key_definition_id   TEXT NOT NULL,
-    observation_role    TEXT,                   -- measured, setting, request, response 등. 값 목록 미확정
-    observation_context TEXT                    -- source_field.source_context 중 분석에 필요한 값
+    observation_role    TEXT,                   -- measured, setting, request, response, etc.; values not fixed yet
+    observation_context TEXT                    -- values from source_field.source_context needed for analysis
                         CHECK (observation_context IS NULL OR (json_valid(observation_context) AND json_type(observation_context) = 'object')),
     source_unit         TEXT,
     time_basis          TEXT,
@@ -328,9 +328,9 @@ CREATE TABLE common_observation (
 
 CREATE INDEX ix_common_observation_key ON common_observation (key_definition_id);
 
--- 규칙 버전별 정규화 결과 (9.3 normalization_result, 8.7)
--- not_eligible은 행을 만들지 않으므로 상태 목록에서 뺐다(8.7).
--- succeeded일 때만 normalized_payload가 있다.
+-- Normalization result per ruleset version (9.3 normalization_result, 8.7)
+-- not_eligible creates no row, so it is not in the status list (8.7).
+-- normalized_payload is set only when succeeded.
 CREATE TABLE normalization_result (
     normalization_result_id   TEXT PRIMARY KEY,
     observation_id            TEXT NOT NULL REFERENCES common_observation (observation_id),
@@ -344,15 +344,15 @@ CREATE TABLE normalization_result (
     normalized_unit           TEXT,
     time_basis                TEXT,
     coordinate_frame          TEXT,
-    reason_code               TEXT,             -- held 사유 (9.6 NULL 정책)
+    reason_code               TEXT,             -- reason for held (9.6 NULL policy)
     diagnostic_id             TEXT REFERENCES common_diagnostic (diagnostic_id),
-    evaluated_at              TEXT                -- pending이면 NULL 가능
+    evaluated_at              TEXT                -- may be NULL while pending
                               CHECK (evaluated_at IS NULL OR (evaluated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z'
                                   AND NOT evaluated_at GLOB '*[^0-9TZ:.-]*'
                                   AND strftime('%Y-%m-%dT%H:%M:%S', evaluated_at) IS substr(evaluated_at, 1, 19)
                                   AND substr(evaluated_at, 12, 2) <= '23')),
     UNIQUE (observation_id, normalization_ruleset_id),  -- 9.6 result key
-    UNIQUE (observation_id, normalization_result_id),   -- snapshot_observation 복합 FK 대상
+    UNIQUE (observation_id, normalization_result_id),   -- target of a snapshot_observation composite FK
     FOREIGN KEY (normalization_ruleset_id, normalization_rule_id)
         REFERENCES normalization_rule (normalization_ruleset_id, normalization_rule_id),
     CHECK ((normalization_status = 'succeeded') = (normalized_payload IS NOT NULL)),
@@ -364,18 +364,18 @@ CREATE TABLE normalization_result (
 ) STRICT;
 
 
--- 9. 분석 입력 고정 -----------------------------------------------------------
+-- 9. Analysis input snapshots ---------------------------------------------------
 
--- 한 Common 실행의 분석 입력 고정 (9.3 common_snapshot, 10.1)
--- input_source_id는 common_run의 값과 같아야 한다(9.4 계보 조건). 복합 FK로 강제한다.
+-- Frozen analysis input of one Common run (9.3 common_snapshot, 10.1)
+-- input_source_id must equal the common_run value (9.4 lineage rule); enforced by a composite FK.
 CREATE TABLE common_snapshot (
     common_snapshot_id      TEXT PRIMARY KEY,
     common_run_id           TEXT NOT NULL,
-    input_source_id         TEXT NOT NULL,      -- Evidence input_source 논리 참조
-    evidence_snapshot_ref   TEXT,               -- Evidence evidence_snapshot 논리 참조
+    input_source_id         TEXT NOT NULL,      -- logical reference to Evidence input_source
+    evidence_snapshot_ref   TEXT,               -- logical reference to Evidence evidence_snapshot
     schema_version          TEXT NOT NULL,
     manifest_hash           TEXT,
-    snapshot_status         TEXT NOT NULL,      -- SEALED 외 값 미확정 (10.1)
+    snapshot_status         TEXT NOT NULL,      -- values other than SEALED not fixed yet (10.1)
     created_at              TEXT NOT NULL
                             CHECK ((created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z'
                                   AND NOT created_at GLOB '*[^0-9TZ:.-]*'
@@ -395,15 +395,15 @@ CREATE TABLE common_snapshot (
 
 CREATE INDEX ix_common_snapshot_run ON common_snapshot (common_run_id);
 
--- snapshot에 넣은 관측과 정규화 결과 (9.3 snapshot_observation)
--- 정규화가 불필요하거나 불가능하면 normalization_result_id는 NULL이다(9.6).
+-- Observations and normalization results selected into a snapshot (9.3 snapshot_observation)
+-- normalization_result_id is NULL when normalization is unnecessary or impossible (9.6).
 CREATE TABLE snapshot_observation (
     common_snapshot_id      TEXT NOT NULL REFERENCES common_snapshot (common_snapshot_id),
     observation_id          TEXT NOT NULL REFERENCES common_observation (observation_id),
     normalization_result_id TEXT,
-    selection_status        TEXT NOT NULL,      -- 값 목록 미확정
+    selection_status        TEXT NOT NULL,      -- values not fixed yet
     PRIMARY KEY (common_snapshot_id, observation_id),
-    -- 정규화 결과는 같은 관측의 결과여야 한다.
+    -- The normalization result must belong to the same observation.
     FOREIGN KEY (observation_id, normalization_result_id)
         REFERENCES normalization_result (observation_id, normalization_result_id)
 ) STRICT;
@@ -411,11 +411,11 @@ CREATE TABLE snapshot_observation (
 CREATE INDEX ix_snapshot_observation_observation ON snapshot_observation (observation_id);
 
 
--- 10. 트리거 ------------------------------------------------------------------
+-- 10. Triggers ------------------------------------------------------------------
 
--- 10.1 append-only (5.4: 성공한 원본·매핑·정규화 결과는 append-only로 보존)
+-- 10.1 append-only (5.4: successful source, mapping and normalization results are kept append-only)
 
--- common_run은 상태 projection 열(run_status, started_at, completed_at)만 갱신한다(2.1).
+-- Only the status projection columns of common_run (run_status, started_at, completed_at) may be updated (2.1).
 CREATE TRIGGER trg_common_run_identity_no_update
 BEFORE UPDATE OF common_run_id, input_source_id, source_parse_run_id, mapping_ruleset_id,
                  normalization_ruleset_id, parser_ruleset_version, common_schema_version,
@@ -425,7 +425,7 @@ BEGIN
     SELECT RAISE(ABORT, 'common_run identity columns cannot be changed');
 END;
 
--- 종료 상태(SUCCEEDED, PARTIAL, FAILED, CANCELLED)가 된 실행 행은 바꾸지 않는다(5.4: 실패·취소된 실행 행을 성공으로 덮어쓰지 않는다).
+-- A run in a terminal state (SUCCEEDED, PARTIAL, FAILED, CANCELLED) cannot change (5.4: failed or cancelled runs are not overwritten as successful).
 CREATE TRIGGER trg_common_run_terminal_no_update
 BEFORE UPDATE ON common_run
 WHEN OLD.run_status IN ('SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED')
@@ -511,7 +511,7 @@ BEGIN
     SELECT RAISE(ABORT, 'common_observation is append-only');
 END;
 
--- 정규화 결과는 pending 행만 갱신할 수 있고, 대상 관측과 규칙 묶음은 바꾸지 않는다(8.7 pending: 아직 미실행).
+-- Only pending normalization results may be updated, and their observation and ruleset cannot change (8.7 pending: not run yet).
 CREATE TRIGGER trg_normalization_result_update_pending_only
 BEFORE UPDATE ON normalization_result
 WHEN OLD.normalization_status <> 'pending'
@@ -528,7 +528,7 @@ BEGIN
     SELECT RAISE(ABORT, 'normalization_result is append-only');
 END;
 
--- 10.2 후보 키는 held 판단에만 둔다(9.3 mapping_candidate: 보류 후보).
+-- 10.2 Candidate keys exist only for held decisions (9.3 mapping_candidate: held candidates).
 CREATE TRIGGER trg_mapping_candidate_held_only
 BEFORE INSERT ON mapping_candidate
 WHEN (SELECT mapping_status FROM mapping_result
@@ -537,7 +537,7 @@ BEGIN
     SELECT RAISE(ABORT, 'mapping_candidate requires a held mapping_result');
 END;
 
--- 10.3 SEALED snapshot은 바꾸지 않는다(10.1).
+-- 10.3 A SEALED snapshot cannot change (10.1).
 CREATE TRIGGER trg_common_snapshot_sealed_no_update
 BEFORE UPDATE ON common_snapshot
 WHEN OLD.snapshot_status = 'SEALED'
@@ -575,8 +575,8 @@ BEGIN
     SELECT RAISE(ABORT, 'sealed common_snapshot cannot be changed');
 END;
 
--- 10.4 snapshot에 넣는 관측은 snapshot과 같은 common_run에서 나와야 한다.
--- 경로: common_observation → mapping_result → source_field → source_record → common_run
+-- 10.4 Observations added to a snapshot must come from the snapshot's common_run.
+-- Path: common_observation → mapping_result → source_field → source_record → common_run
 CREATE TRIGGER trg_snapshot_observation_same_run
 BEFORE INSERT ON snapshot_observation
 WHEN (SELECT r.common_run_id
@@ -592,9 +592,9 @@ BEGIN
     SELECT RAISE(ABORT, 'observation does not belong to the snapshot common_run');
 END;
 
--- 10.5 실행 상태 전이 (5.3)
+-- 10.5 Run status transitions (5.3)
 -- QUEUED → RUNNING → SUCCEEDED / PARTIAL / FAILED / CANCEL_REQUESTED → CANCELLED
--- QUEUED에서 CANCEL_REQUESTED, CANCELLED, FAILED로 가는 전이는 시작 전 취소·실패를 위해 허용한다(계약 승인 시 확정).
+-- QUEUED may also go to CANCEL_REQUESTED, CANCELLED or FAILED to cover cancellation or failure before start (to be confirmed at contract approval).
 CREATE TRIGGER trg_common_run_transition
 BEFORE UPDATE OF run_status ON common_run
 WHEN NEW.run_status IS NOT OLD.run_status AND NOT (
@@ -605,7 +605,7 @@ BEGIN
     SELECT RAISE(ABORT, 'illegal run_status transition');
 END;
 
--- 10.6 종료된 실행에는 결과를 더하지 않는다 (5.4)
+-- 10.6 Nothing is added to a run in a terminal state (5.4)
 CREATE TRIGGER trg_source_record_run_open
 BEFORE INSERT ON source_record
 WHEN (SELECT run_status FROM common_run WHERE common_run_id = NEW.common_run_id)
@@ -656,8 +656,8 @@ BEGIN
     SELECT RAISE(ABORT, 'common_run is in a terminal state');
 END;
 
--- 10.7 원본 레코드의 부모는 먼저 적재돼 있어야 한다 (8.6 source.parent_ref)
--- 한 문장으로 서로를 부모로 넣는 순환을 막는다. 레코드는 append-only라 이후에도 순환이 생기지 않는다.
+-- 10.7 A record's parent must already be loaded (8.6 source.parent_ref)
+-- This blocks cycles created by one multi-row INSERT. Records are append-only, so no cycle can appear later.
 CREATE TRIGGER trg_source_record_parent_first
 BEFORE INSERT ON source_record
 WHEN NEW.parent_record_id IS NOT NULL
@@ -667,28 +667,28 @@ BEGIN
     SELECT RAISE(ABORT, 'parent source_record must be inserted before its child in the same common_run');
 END;
 
--- 10.8 매핑 판단의 표 사이 정합성 (8.4, 5.4)
+-- 10.8 Cross-table consistency of mapping decisions (8.4, 5.4)
 CREATE TRIGGER trg_mapping_result_consistency
 BEFORE INSERT ON mapping_result
 BEGIN
-    -- 실행이 정한 매핑 규칙 묶음만 쓴다(5.4: 규칙 버전이 바뀌면 새 common_run).
+    -- Only the run's mapping ruleset may be used (5.4: a new ruleset version means a new common_run).
     SELECT RAISE(ABORT, 'mapping_ruleset_id differs from common_run.mapping_ruleset_id')
     WHERE NEW.mapping_ruleset_id IS NOT
           (SELECT r.mapping_ruleset_id FROM source_field f
            JOIN source_record sr ON sr.source_record_id = f.source_record_id
            JOIN common_run r ON r.common_run_id = sr.common_run_id
            WHERE f.source_field_id = NEW.source_field_id);
-    -- 종료된 실행에는 판단을 더하지 않는다(5.4).
+    -- No decisions are added to a run in a terminal state (5.4).
     SELECT RAISE(ABORT, 'common_run is in a terminal state')
     WHERE (SELECT r.run_status FROM source_field f
            JOIN source_record sr ON sr.source_record_id = f.source_record_id
            JOIN common_run r ON r.common_run_id = sr.common_run_id
            WHERE f.source_field_id = NEW.source_field_id) IN ('SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED');
-    -- 읽기 실패 필드는 mapped가 될 수 없다(8.4 7단계: 읽기 실패는 error).
+    -- An unreadable field cannot be mapped (8.4 step 7: a read failure is error).
     SELECT RAISE(ABORT, 'unreadable field cannot be mapped')
     WHERE NEW.mapping_status = 'mapped'
       AND (SELECT value_state FROM source_field WHERE source_field_id = NEW.source_field_id) = 'unreadable';
-    -- 규칙의 platform, record_kind, field_path가 필드와 같아야 한다(8.4 1단계).
+    -- The rule's platform, record_kind and field_path must match the field (8.4 step 1).
     SELECT RAISE(ABORT, 'mapping_rule does not match platform/record_kind/field_path')
     WHERE NEW.mapping_rule_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM mapping_rule mr, source_field f, source_record sr
@@ -697,11 +697,11 @@ BEGIN
                         AND sr.source_record_id = f.source_record_id
                         AND mr.platform = sr.platform AND mr.record_kind = sr.record_kind
                         AND mr.field_path = f.field_path);
-    -- 매핑은 공통 키를 고른다(8.4 4단계).
+    -- Mapping selects a common key (8.4 step 4).
     SELECT RAISE(ABORT, 'selected key must be a common key')
     WHERE NEW.selected_key_id IS NOT NULL
       AND (SELECT key_type FROM key_definition WHERE key_definition_id = NEW.selected_key_id) IS NOT 'common';
-    -- error 판단의 진단은 같은 필드에 대한 것이고 범위와 원본 위치가 있어야 한다(8.4 error).
+    -- The diagnostic of an error decision must describe the same field and carry scope and locator (8.4 error).
     SELECT RAISE(ABORT, 'diagnostic must describe this field and carry scope and locator')
     WHERE NEW.diagnostic_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM common_diagnostic d
@@ -717,16 +717,16 @@ BEGIN
     SELECT RAISE(ABORT, 'mapping_rule must target a common key');
 END;
 
--- 10.9 정규화 결과의 표 사이 정합성 (8.3, 8.7)
+-- 10.9 Cross-table consistency of normalization results (8.3, 8.7)
 CREATE TRIGGER trg_normalization_result_consistency_ins
 BEFORE INSERT ON normalization_result
 BEGIN
-    -- 정규화 규칙의 키는 관측의 키와 같아야 한다.
+    -- The normalization rule's key must equal the observation's key.
     SELECT RAISE(ABORT, 'normalization_rule key differs from observation key')
     WHERE NEW.normalization_rule_id IS NOT NULL
       AND (SELECT key_definition_id FROM normalization_rule WHERE normalization_rule_id = NEW.normalization_rule_id)
           IS NOT (SELECT key_definition_id FROM common_observation WHERE observation_id = NEW.observation_id);
-    -- skipped_null은 명시적 NULL, succeeded는 실제 값이 있을 때만(8.3, 8.7).
+    -- skipped_null only for an explicit NULL, succeeded only for a present value (8.3, 8.7).
     SELECT RAISE(ABORT, 'normalization_status inconsistent with source value_state')
     FROM (SELECT f.value_state FROM common_observation o
           JOIN mapping_result m ON m.mapping_result_id = o.mapping_result_id
@@ -734,7 +734,7 @@ BEGIN
           WHERE o.observation_id = NEW.observation_id) AS v
     WHERE (NEW.normalization_status = 'skipped_null' AND v.value_state IS NOT 'null')
        OR (NEW.normalization_status = 'succeeded' AND v.value_state IS NOT 'present');
-    -- 진단은 같은 실행의 것이어야 한다.
+    -- The diagnostic must belong to the same run.
     SELECT RAISE(ABORT, 'diagnostic must belong to the observation common_run')
     WHERE NEW.diagnostic_id IS NOT NULL
       AND (SELECT common_run_id FROM common_diagnostic WHERE diagnostic_id = NEW.diagnostic_id) IS NOT
@@ -743,7 +743,7 @@ BEGIN
            JOIN source_field f ON f.source_field_id = m.source_field_id
            JOIN source_record sr ON sr.source_record_id = f.source_record_id
            WHERE o.observation_id = NEW.observation_id);
-    -- 종료된 실행에는 결과를 더하지 않는다(5.4).
+    -- No results are added to a run in a terminal state (5.4).
     SELECT RAISE(ABORT, 'common_run is in a terminal state')
     WHERE (SELECT r.run_status FROM common_observation o
            JOIN mapping_result m ON m.mapping_result_id = o.mapping_result_id
@@ -769,8 +769,8 @@ BEGIN
        OR (NEW.normalization_status = 'succeeded' AND v.value_state IS NOT 'present');
 END;
 
--- 10.10 snapshot 고정 보강 (9.4, 10.1)
--- snapshot에 담긴 관측의 키는 바꾸지 않는다. 옮기려면 삭제 후 추가해야 하고, 추가는 10.3·10.4 트리거가 검사한다.
+-- 10.10 Additional snapshot freezing rules (9.4, 10.1)
+-- Keys of a snapshot observation cannot change. Moving one means delete then insert, and the insert is checked by the 10.3 and 10.4 triggers.
 CREATE TRIGGER trg_snapshot_observation_keys_no_update
 BEFORE UPDATE OF common_snapshot_id, observation_id ON snapshot_observation
 WHEN NEW.common_snapshot_id IS NOT OLD.common_snapshot_id OR NEW.observation_id IS NOT OLD.observation_id
@@ -778,7 +778,7 @@ BEGIN
     SELECT RAISE(ABORT, 'snapshot_observation keys cannot be changed');
 END;
 
--- snapshot의 실행과 입력은 만들 때 정해진다.
+-- A snapshot's run and input are fixed at creation.
 CREATE TRIGGER trg_common_snapshot_lineage_no_update
 BEFORE UPDATE OF common_run_id, input_source_id ON common_snapshot
 WHEN NEW.common_run_id IS NOT OLD.common_run_id OR NEW.input_source_id IS NOT OLD.input_source_id
@@ -786,7 +786,7 @@ BEGIN
     SELECT RAISE(ABORT, 'common_snapshot lineage cannot be changed');
 END;
 
--- 실행 전(pending) 정규화 결과를 담은 채로 봉인하지 않는다.
+-- A snapshot that selects a pending normalization result cannot be sealed.
 CREATE TRIGGER trg_common_snapshot_seal_no_pending
 BEFORE UPDATE OF snapshot_status ON common_snapshot
 WHEN NEW.snapshot_status = 'SEALED'
@@ -797,8 +797,8 @@ BEGIN
     SELECT RAISE(ABORT, 'cannot seal a snapshot that selects a pending normalization_result');
 END;
 
--- 10.11 규칙과 키 사전은 한 번 기록하면 바꾸지 않는다 (8.7: 변환 규칙과 버전을 저장)
--- 규칙 묶음의 status는 바꿀 수 있고, 게시(published_at)된 묶음의 식별 열은 바꿀 수 없다.
+-- 10.11 Rules and the key dictionary are immutable once written (8.7: transform rules and versions are stored)
+-- A ruleset's status may change; identity columns of a published ruleset (published_at set) cannot.
 CREATE TRIGGER trg_mapping_rule_no_update
 BEFORE UPDATE ON mapping_rule
 BEGIN
