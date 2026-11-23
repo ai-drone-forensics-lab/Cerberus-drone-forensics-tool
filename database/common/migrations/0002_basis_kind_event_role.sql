@@ -1,12 +1,6 @@
--- Enforce basis kinds and control event roles (Notion "normalization rules" 3-6).
--- Basis kinds are time, position and height only. A time basis uses unit s, a position basis has a
--- coordinate frame, a height basis uses unit m. Result columns must point to a basis of the matching kind.
--- Basis definitions are not overwritten; a different definition needs a new basis row.
--- control.event_role is one of request, response, command_state, control_input, action, mixed.
+-- Basis kinds (time, position, height) and control event roles.
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
-
--- value_basis ------------------------------------------------------------------
 
 CREATE TRIGGER trg_value_basis_kind
 BEFORE INSERT ON value_basis
@@ -26,8 +20,6 @@ BEFORE UPDATE ON value_basis
 BEGIN
     SELECT RAISE(ABORT, 'value_basis definitions are not overwritten');
 END;
-
--- Result tables: each basis reference must point to a basis of the matching kind --
 
 CREATE TRIGGER trg_time_position_basis_kind
 BEFORE INSERT ON time_position
@@ -132,8 +124,6 @@ BEGIN
     WHERE NEW.height_basis_id IS NOT NULL
       AND (SELECT basis_kind FROM value_basis WHERE basis_id = NEW.height_basis_id) IS NOT 'height';
 END;
-
--- control.event_role -----------------------------------------------------------
 
 CREATE TRIGGER trg_control_event_role
 BEFORE INSERT ON control
