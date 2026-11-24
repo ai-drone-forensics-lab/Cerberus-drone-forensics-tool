@@ -1,4 +1,4 @@
-"""Read-only target metadata for downstream result aggregation."""
+"""Target metadata for result summaries."""
 
 from dataclasses import dataclass
 from uuid import UUID

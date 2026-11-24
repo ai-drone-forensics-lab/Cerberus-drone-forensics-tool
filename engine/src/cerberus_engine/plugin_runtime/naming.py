@@ -1,4 +1,4 @@
-"""Validate plugin identifier syntax without maintaining a value registry."""
+"""Validate profile and record identifiers."""
 
 import re
 
