@@ -1,14 +1,11 @@
 """Register local evidence for a case."""
 
-import gzip
 import json
 import re
 import shutil
-import tarfile
-import zipfile
-import zlib
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -21,16 +18,18 @@ from ..persistence.evidence_store import (
 )
 from ..workspaces.workspace import local_path
 from .format_probe import SIGNATURE_READ_BYTES, detect_image
+from .image_source import capture_image_source, verify_image_source, verify_registered_image_source
 from .limits import ResourceLimitError, WorkspaceBudget
 from .preflight import EvidencePreflight, inspect_inputs
-from .readers import _OPAQUE_ZIP_SUFFIXES, _structured_zip, iter_entries
+from .readers import _archive_candidate, iter_entries
 
 
 INPUT_KINDS = {
-    "fs": "FS_FOLDER", "zip": "ZIP", "tar": "TAR", "tar.gz": "TAR_GZ",
-    "file": "SINGLE_FILE", "img": "DISK_IMAGE",
+    "fs": "FS_FOLDER", "zip": "ZIP", "tar": "TAR", "tar.gz": "TAR_GZ", "gzip": "GZIP",
+    "xz": "XZ", "cpio": "CPIO", "file": "SINGLE_FILE", "img": "DISK_IMAGE",
 }
 SOURCE_PLATFORMS = ("aircraft", "android", "ios")
+_SEGMENTED_RAW_IMAGE = re.compile(r"\.(?:dd|img|raw)\.\d{2,}$")
 _ISO_TIME = re.compile(
     r"[0-9]{2}(?::?[0-9]{2}){0,2}(?:[.,][0-9]+)?"
     r"(?:Z|[+-][0-9]{2}(?::?[0-5][0-9])?)?"
@@ -83,18 +82,6 @@ class _InputPlan:
     metadata: dict
 
 
-def _tar_header(header: bytes) -> bool:
-    if len(header) != tarfile.BLOCKSIZE:
-        return False
-    try:
-        tarfile.TarInfo.frombuf(header, "utf-8", "surrogateescape")
-    except tarfile.EOFHeaderError:
-        return True
-    except tarfile.HeaderError:
-        return False
-    return True
-
-
 def _input_format(source: Path, requested: str) -> str:
     is_directory = source.is_dir()
     if not is_directory and not source.is_file():
@@ -114,35 +101,21 @@ def _input_format(source: Path, requested: str) -> str:
         total_size = source.stat().st_size
     except OSError:
         prefix, total_size = b"", None
-    header = prefix[:tarfile.BLOCKSIZE]
-    name = source.name.lower()
     if detect_image(prefix, total_size=total_size) is not None:
         return "img"
-    if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")) or (header and zipfile.is_zipfile(source)):
-        if name.endswith(_OPAQUE_ZIP_SUFFIXES):
-            return "file"
-        try:
-            if _structured_zip(source):
-                return "file"
-        except (OSError, zipfile.BadZipFile):
-            pass
-        return "zip"
-    if header.startswith(b"\x1f\x8b"):
-        try:
-            with gzip.open(source, "rb") as stream:
-                if _tar_header(stream.read(tarfile.BLOCKSIZE)):
-                    return "tar.gz"
-        except (OSError, EOFError, zlib.error):
-            pass
-    if _tar_header(header) and (any(header) or source.name.lower().endswith(".tar")):
-        return "tar"
-
-    if name.endswith((".tar.gz", ".tgz")):
-        return "tar.gz"
+    candidate = _archive_candidate(
+        source, source.name, prefix, probe_embedded_zip=True, recover_archives=True, expand_cpio=True,
+    )
+    if candidate.format == "partial_zip":
+        return "file"
+    if candidate.format is not None:
+        return candidate.format
+    if candidate.notice is not None:
+        return "file"
     suffix = source.suffix.lower()
-    if suffix in (".img", ".dd", ".raw", ".e01", ".ex01"):
+    if suffix in (".img", ".dd", ".raw", ".e01", ".ex01") or _SEGMENTED_RAW_IMAGE.search(source.name.casefold()):
         return "img"
-    return {".zip": "zip", ".tar": "tar"}.get(suffix, "file")
+    return "file"
 
 
 def validate_source(path: Path, case_dir: Path, workspace_root: Path) -> Path:
@@ -168,7 +141,15 @@ def _result(
 
 
 def _prepare_metadata(case, role, item, input_format, input_ids) -> dict:
-    metadata = {"input_role": role, "aircraft_model": case.aircraft_model, "input_format": input_format}
+    metadata = {
+        "input_role": role, "aircraft_model": case.aircraft_model, "input_format": input_format,
+        "expand_standalone_gzip": True,
+    }
+    if role != "dji_flight_record" and item.input_format != "file":
+        metadata["recover_archives"] = True
+        metadata["expand_cpio"] = True
+    if input_format == "fs":
+        metadata["windows_stat_compatible"] = True
     if role == "aircraft" and input_format == "img":
         # Restore uses the inventory rules recorded at intake.
         metadata["preserve_unreadable_partitions"] = True
@@ -318,6 +299,12 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
     results = []
     for plan, source_preflight in zip(plans, preflight.sources, strict=True):
         original = _original_file(case, plan)
+        metadata = plan.metadata
+        verify_source = None
+        if plan.input_format == "img":
+            identity = capture_image_source(plan.source)
+            metadata = {**metadata, "image_source_identity": identity}
+            verify_source = partial(verify_image_source, plan.source, identity)
         workspace = case.workspace_path / str(plan.input_id)
         workspace.mkdir()
         database = _database_path(case, plan.input_id)
@@ -328,11 +315,14 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
             opened_at=case.opened_at, input_id=plan.input_id, source=plan.source,
             source_kind=INPUT_KINDS[plan.input_format], source_platform=None,
             acquisition_source=plan.item.acquisition_source, acquired_at=plan.item.acquired_at,
-            workspace=workspace, metadata=plan.metadata, preflight={"source": source_detail, "workspace": space},
-            original_file=original,
+            workspace=workspace, metadata=metadata, preflight={"source": source_detail, "workspace": space},
+            original_file=original, verify_source=verify_source,
             read_entries=lambda issue: iter_entries(
                 plan.source, workspace, plan.input_format, report_issue=issue, budget=budget,
                 preserve_unreadable_partitions=plan.metadata.get("preserve_unreadable_partitions") is True,
+                inspect_opaque_input=plan.item.input_format == "auto" and plan.role != "dji_flight_record",
+                recover_archives=plan.metadata.get("recover_archives") is True,
+                expand_cpio=plan.metadata.get("expand_cpio") is True,
             ),
         )
         results.append(_result(plan.input_id, plan.role, plan.input_format, database, workspace, inventory))
@@ -340,13 +330,18 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
     return EvidenceBatchResult(tuple(results), missing_inputs, preflight)
 
 
-def restore_input(case: CaseSession, input_source_id: UUID | str) -> EvidenceOpenResult:
-    """Verify the inventory while restoring working copies."""
+def restore_input(case: CaseSession, input_source_id: UUID | str, *, recover_archives: bool = False) -> EvidenceOpenResult:
+    """Restore working copies and optionally register verified recovery results."""
     case.require_open()
     input_id = UUID(str(input_source_id))
     database = _database_path(case, input_id)
+    if not database.is_file():
+        raise FileNotFoundError(f"Evidence inventory does not exist: {database}")
+    case.activate()
     saved = read_source(database, case.case_id, input_id)
     metadata = json.loads(saved["source_metadata"])
+    recovery_enabled = metadata.get("recover_archives") is True
+    recovering = recover_archives and not recovery_enabled
     original = urlsplit(saved["original_uri"])
     if original.scheme != "file":
         raise ValueError("The registered original must be a local file URI.")
@@ -355,16 +350,31 @@ def restore_input(case: CaseSession, input_source_id: UUID | str) -> EvidenceOpe
     inventory = recorded_inventory(database, case.case_id, saved["inventory_manifest_hash"])
 
     workspace = local_path(case.workspace_path / str(input_id))
-    if not (workspace.is_dir() and has_active_workspace(database, case.case_id, workspace)):
+    active = workspace.is_dir() and has_active_workspace(database, case.case_id, workspace)
+    if recovering and active:
+        raise ValueError("Close the current input workspace before recovering this inventory.")
+    if not active:
+        verify_source = None
+        if metadata["input_format"] == "img":
+            identity = verify_registered_image_source(
+                source, metadata.get("image_source_identity"), saved["source_sha256"],
+            )
+            verify_source = partial(verify_image_source, source, identity)
         workspace.mkdir()
         try:
             inventory = restore_workspace(
                 database, case.case_id, source, workspace, inventory,
-                lambda issue: iter_entries(
+                lambda issue, retained_windows_failures: iter_entries(
                     source, workspace, metadata["input_format"], report_issue=issue,
                     preserve_unreadable_partitions=metadata.get("preserve_unreadable_partitions") is True,
+                    expand_standalone_gzip=metadata.get("expand_standalone_gzip") is True,
+                    retained_windows_failures=retained_windows_failures,
+                    recover_archives=recovery_enabled or recovering,
+                    inspect_opaque_input=(recovery_enabled or recovering) and metadata["input_role"] != "dji_flight_record",
+                    expand_cpio=metadata.get("expand_cpio") is True,
                 ),
                 case_dir=case.case_dir, opened_at=case.opened_at,
+                recover_archives=recovering, verify_source=verify_source,
             )
         except BaseException:
             shutil.rmtree(local_path(workspace, must_exist=True))
