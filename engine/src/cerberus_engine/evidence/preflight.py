@@ -16,7 +16,10 @@ from ..workspaces.workspace import local_path
 from .limits import MAX_ARCHIVE_METADATA_BYTES as _MAX_ARCHIVE_METADATA_BYTES
 from .limits import MAX_INPUT_ENTRIES as _MAX_LISTED_ENTRIES
 from .limits import usable_space
-from .readers import _StrictTarInfo, _local_kind, _member_parts, _open_local
+from .readers import (
+    _SPECIAL_MODE_TYPES, _SPECIAL_TAR_TYPES, _StrictTarInfo, _gzip_payload_name, _local_kind, _member_parts,
+    _open_local, _validate_gzip_header,
+)
 
 
 _MAX_REPORTED_ERRORS = 100
@@ -159,7 +162,11 @@ def _inspect_source(role: str, source: Path, input_format: str, acquisition_sour
         if input_format == "img":
             scope = "image contents deferred"
             return report("not_checked", counts_available=False, size_complete=False)
-        if input_format not in {"fs", "zip", "tar", "tar.gz", "file"}:
+        if input_format in {"xz", "cpio"}:
+            work_bytes = st.st_size
+            scope = f"{input_format.upper()} payload deferred"
+            return report("not_checked", counts_available=False, size_complete=False)
+        if input_format not in {"fs", "zip", "tar", "tar.gz", "gzip", "file"}:
             raise ValueError(f"Unsupported input format: {input_format}")
 
         work_bytes = 0 if input_format == "fs" else st.st_size
@@ -171,7 +178,7 @@ def _inspect_source(role: str, source: Path, input_format: str, acquisition_sour
                 scanned += 1
                 if entry.error:
                     issue(f"{entry.name}: {entry.error}")
-                if input_format in {"zip", "tar", "tar.gz"} and entry.kind != "staging":
+                if input_format in {"zip", "tar", "tar.gz", "gzip"} and entry.kind != "staging":
                     try:
                         key = _member_parts(entry.name)
                         if not key and entry.kind != "directory":
@@ -199,7 +206,7 @@ def _inspect_source(role: str, source: Path, input_format: str, acquisition_sour
         scope += " (metadata limit reached)"
         issue(str(error))
         return report("partial" if scanned else "not_checked", counts_available=False, size_complete=False)
-    except (OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as error:
+    except (OSError, ValueError, EOFError, NotImplementedError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as error:
         issue(str(error))
         return report("partial" if scanned else "failed", counts_available=False, size_complete=False)
 
@@ -224,13 +231,21 @@ def _source_entries(source: Path, input_format: str, st: os.stat_result) -> Iter
             yield from _zip_entries(_BoundedReader(raw))
         elif input_format == "tar":
             yield from _tar_entries(_BoundedReader(raw), "r:")
-        else:
+        elif input_format == "tar.gz":
             with gzip.GzipFile(fileobj=_BoundedReader(raw), mode="rb") as gzip_stream:
                 expanded = _BoundedReader(gzip_stream)
                 yield from _tar_entries(expanded, "r|")
                 for _ in iter(lambda: expanded.read(65536), b""):
                     pass
                 yield _Entry("", "staging", expanded.bytes_read)
+        elif input_format == "gzip":
+            _validate_gzip_header(raw.read(4))
+            raw.seek(0)
+            with gzip.GzipFile(fileobj=_BoundedReader(raw), mode="rb") as gzip_stream:
+                expanded = _BoundedReader(gzip_stream)
+                for _ in iter(lambda: expanded.read(65536), b""):
+                    pass
+                yield _Entry(_gzip_payload_name(source.name), "file", expanded.bytes_read)
 
 
 def _folder_entries(root: Path) -> Iterator[_Entry]:
@@ -252,7 +267,9 @@ def _folder_entries(root: Path) -> Iterator[_Entry]:
                     kind = _local_kind(st)
                     if kind == "directory":
                         pending.append(path)
-                    error = "Unsupported filesystem entry type." if kind == "other" else None
+                    error = None
+                    if kind == "other" and stat.S_IFMT(st.st_mode) not in _SPECIAL_MODE_TYPES:
+                        error = "Unsupported filesystem entry type."
                     yield _Entry(name, kind, st.st_size if kind == "file" else 0, error)
         except (OSError, ValueError) as error:
             yield _Entry(folder.relative_to(root).as_posix(), "other", error=str(error))
@@ -270,8 +287,9 @@ def _zip_entries(raw: _BoundedReader) -> Iterator[_Entry]:
             elif stat.S_IFMT(mode) in (0, stat.S_IFREG):
                 kind = "file"
             else:
-                error = "Unsupported ZIP entry type."
                 kind = "other"
+                if member.file_size != 0 or stat.S_IFMT(mode) not in _SPECIAL_MODE_TYPES:
+                    error = "Unsupported ZIP entry type."
             if member.flag_bits & 1:
                 error = "ZIP member is encrypted."
             elif kind == "file" and member.compress_type not in _ZIP_COMPRESSION_METHODS:
@@ -290,6 +308,8 @@ def _tar_entries(raw: _BoundedReader, mode: str) -> Iterator[_Entry]:
                 kind = "link"
             else:
                 kind = "other"
-            error = "Unsupported TAR member type." if kind == "other" else None
+            error = None
+            if kind == "other" and (member.size != 0 or member.type not in _SPECIAL_TAR_TYPES):
+                error = "Unsupported TAR member type."
             yield _Entry(member.name, kind, member.size, error)
             archive.members.clear()

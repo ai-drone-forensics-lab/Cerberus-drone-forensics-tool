@@ -47,7 +47,9 @@ def main() -> int:
     original_file.add_argument("--flight-record-original-path", help="Original logical path within the source evidence")
     parser.add_argument("--flight-record-relation-basis", help="How the original file was identified")
     parser.add_argument("--preflight", action="store_true", help="Inspect source metadata without registering evidence")
-    parser.add_argument("--restore", metavar="INPUT_SOURCE_ID", help="Verify and recreate an existing input's copies")
+    existing_input = parser.add_mutually_exclusive_group()
+    existing_input.add_argument("--restore", metavar="INPUT_SOURCE_ID", help="Verify and recreate an existing input's copies")
+    existing_input.add_argument("--recover", metavar="INPUT_SOURCE_ID", help="Register verified recovery results in an existing input")
     args = parser.parse_args()
 
     inputs = {}
@@ -67,9 +69,10 @@ def main() -> int:
             original_file_entry_id=args.flight_record_original_file_id, original_file_path=args.flight_record_original_path,
             original_relation_basis=args.flight_record_relation_basis,
         )
-    if bool(inputs) == bool(args.restore):
-        parser.error("Provide source paths or an existing input ID with --restore.")
-    if args.preflight and args.restore:
+    existing_input_id = args.restore or args.recover
+    if bool(inputs) == bool(existing_input_id):
+        parser.error("Provide source paths or an existing input ID with --restore or --recover.")
+    if args.preflight and existing_input_id:
         parser.error("Preflight requires new source paths.")
 
     try:
@@ -79,8 +82,8 @@ def main() -> int:
             if args.preflight:
                 print(json.dumps(asdict(preflight_inputs(case, **inputs)), default=str, indent=2))
                 return 0
-            elif args.restore:
-                results = (restore_input(case, args.restore),)
+            elif existing_input_id:
+                results = (restore_input(case, existing_input_id, recover_archives=args.recover is not None),)
                 missing_inputs = ()
                 preflight = None
             else:

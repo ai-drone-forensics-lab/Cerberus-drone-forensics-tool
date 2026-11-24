@@ -11,14 +11,32 @@ from itertools import islice
 from pathlib import Path
 
 from ..workspaces.workspace import local_path
+from .cpio_reader import cpio_identification
 
 
 SIGNATURE_READ_BYTES = 8192
+ZIP_END_SIGNATURE = b"PK\x05\x06"
+ZIP_RECORD_SIGNATURES = (b"PK\x03\x04", ZIP_END_SIGNATURE, b"PK\x07\x08")
+XZ_MAGIC = b"\xfd7zXZ\x00"
 _PROBE_BYTES = 65536
-_PROBE_VERSION = "cerberus.file-format.v1"
+_PROBE_VERSION = "cerberus.file-format.v3"
 _XML_VERSION = re.compile(r"""<\?xml\s+version\s*=\s*['"](1\.[01])['"]""")
 _TAG_NAME = re.compile(r"<([A-Za-z_][\w.:\-]*)(?:\s|/?>)")
 _JSON_START = re.compile(r'\{\s*(?:["}]|\Z)|\[\s*(?:[\[{"\]0-9\-tfn]|\Z)')
+
+
+def plausible_zip_header(prefix: bytes) -> bool:
+    """Recognize a ZIP record beyond its four-byte signature."""
+    local, end, spanning = ZIP_RECORD_SIGNATURES
+    if prefix.startswith(spanning):
+        prefix = prefix[len(spanning):]
+    if prefix.startswith(local):
+        if len(prefix) < 10 or not 10 <= prefix[4] <= 99 or prefix[5] != 0:
+            return False
+        return len(prefix) < 30 or int.from_bytes(prefix[26:28], "little") > 0
+    if prefix.startswith(end) and len(prefix) >= 22:
+        return prefix[4:8] == bytes(4) and prefix[8:12] == bytes(4)
+    return False
 
 
 def detect_image(prefix: bytes, *, total_size: int | None = None) -> str | None:
@@ -144,10 +162,16 @@ def _classify(prefix: bytes, extension: str, total_size: int) -> tuple[str | Non
         return "sqlite", "3", "SQLite signature and a plausible header page size."
     if prefix.startswith(b"bplist") and prefix[6:8].isdigit():
         return "plist", prefix[6:8].decode("ascii"), "Binary property-list signature and header version."
-    if prefix.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08PK")):
-        return "zip", None, "ZIP record signature."
+    if plausible_zip_header(prefix):
+        return "zip", None, "Plausible ZIP record header."
     if prefix.startswith(b"\x1f\x8b\x08") and len(prefix) >= 10 and not prefix[3] & 0xE0:
         return "gzip", None, "GZIP magic, deflate method and reserved flag bits."
+    if prefix.startswith(XZ_MAGIC) and len(prefix) >= 12:
+        flags = prefix[6:8]
+        if flags[0] == 0 and not flags[1] & 0xF0 and zlib.crc32(flags) == int.from_bytes(prefix[8:12], "little"):
+            return "xz", None, "XZ stream signature, flags and header checksum."
+    if cpio_variant := cpio_identification(prefix):
+        return "cpio", cpio_variant, "CPIO archive header signature."
 
     if len(prefix) >= tarfile.BLOCKSIZE:
         header = prefix[:tarfile.BLOCKSIZE]
