@@ -1,6 +1,13 @@
 -- Align with the Evidence DB. A common run copies its Evidence input and parse run:
 -- source_platform is NULL when the platform is unconfirmed, parser_version is NULL when parse rules are not versioned separately.
--- Rebuilds common_run and source_record, so foreign keys stay off until the rebuild is checked.
+
+-- Runs only on user_version 2 (after 0002).
+CREATE TEMP TABLE migration_guard (user_version INTEGER CHECK (user_version = 2));
+INSERT INTO migration_guard SELECT user_version FROM pragma_user_version;
+DROP TABLE migration_guard;
+
+-- Rebuilds common_run and source_record with foreign keys off. PRAGMA foreign_key_check lists rows that break a
+-- foreign key, and stops the script when a foreign key no longer matches its parent table.
 PRAGMA foreign_keys = OFF;
 BEGIN IMMEDIATE;
 
@@ -91,23 +98,6 @@ ALTER TABLE new_source_record RENAME TO source_record;
 
 CREATE INDEX ix_source_record_file ON source_record (source_file_ref);
 CREATE INDEX ix_source_record_parent ON source_record (common_run_id, parent_record_id, source_file_ref);
-
--- A common run reads one Evidence input, so all of its records share one platform.
-CREATE TRIGGER trg_source_record_platform
-BEFORE INSERT ON source_record
-WHEN EXISTS (SELECT 1
-             FROM (SELECT platform FROM source_record WHERE common_run_id = NEW.common_run_id LIMIT 1)
-             WHERE platform IS NOT NEW.platform)
-BEGIN
-    SELECT RAISE(ABORT, 'source records of one common run share the platform of its Evidence input');
-END;
-
-CREATE TRIGGER trg_source_record_platform_fixed
-BEFORE UPDATE OF common_run_id, platform ON source_record
-WHEN NEW.common_run_id IS NOT OLD.common_run_id OR NEW.platform IS NOT OLD.platform
-BEGIN
-    SELECT RAISE(ABORT, 'source_record.common_run_id and platform are not changed');
-END;
 
 PRAGMA foreign_key_check;
 PRAGMA user_version = 3;

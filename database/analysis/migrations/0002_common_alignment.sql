@@ -2,7 +2,15 @@
 -- source_type follows COMMON source_record.platform and is NULL when the platform is unconfirmed.
 -- The takeoff origin is applied in normalization, so norm_record keeps the COMMON values and points at
 -- their COMMON value_basis rows (pos_basis_ref, height_basis_ref) instead of choosing its own height_origin.
--- Rebuilds time_basis, flight_session and norm_record, so foreign keys stay off until the rebuild is checked.
+-- Existing height_origin values are dropped.
+
+-- Runs only on user_version 1. A second run would clear pos_basis_ref and height_basis_ref.
+CREATE TEMP TABLE migration_guard (user_version INTEGER CHECK (user_version = 1));
+INSERT INTO migration_guard SELECT user_version FROM pragma_user_version;
+DROP TABLE migration_guard;
+
+-- Rebuilds time_basis, flight_session and norm_record with foreign keys off. PRAGMA foreign_key_check lists rows
+-- that break a foreign key, and stops the script when a foreign key no longer matches its parent table.
 PRAGMA foreign_keys = OFF;
 BEGIN IMMEDIATE;
 
