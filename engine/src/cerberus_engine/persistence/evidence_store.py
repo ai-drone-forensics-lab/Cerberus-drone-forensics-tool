@@ -32,6 +32,26 @@ class Inventory:
     manifest_hash: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class RegisteredWorkEntry:
+    file_id: UUID
+    parent_id: UUID | None
+    entry_type: str
+    original_path: str
+    archive_member_index: int | None
+    work_relative_path: str | None
+    sha256: str | None
+    size_bytes: int | None
+    access_state: str
+    uncompressed_tar: dict | None = None
+    image_child_index: int | None = None
+
+    @property
+    def has_registered_bytes(self) -> bool:
+        return (self.entry_type == "file" and self.access_state == "READY"
+                and bool(self.sha256) and self.size_bytes is not None)
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
@@ -390,7 +410,7 @@ def _hash_entry(manifest, entry: EvidenceEntry, locator: dict) -> None:
 
 def _hash_inventory_row(manifest, locator: dict, kind: str, status: str, sha256: str | None, size: int | None) -> None:
     metadata = locator["metadata"].copy()
-    # The timestamp label describes stat fields already in the manifest.
+    # The manifest already covers the underlying timestamps.
     metadata.pop("modified_at_source", None)
     if "uncompressed_tar" in metadata:
         metadata["uncompressed_tar"] = {
@@ -399,6 +419,7 @@ def _hash_inventory_row(manifest, locator: dict, kind: str, status: str, sha256:
     value = {**locator, "kind": kind, "size_bytes": size, "sha256": sha256, "status": status, "metadata": metadata}
     value.pop("work_relative_path", None)
     value.pop("error", None)
+    value.pop("restored_filesystem_metadata", None)
     manifest.update((_json(value) + "\n").encode("utf-8"))
 
 
@@ -463,16 +484,20 @@ def find_original_file(
     return UUID(bytes=rows[0][0])
 
 
+def _latest_inventory_event(db: sqlite3.Connection, case_id: bytes) -> sqlite3.Row | None:
+    return db.execute(
+        """SELECT audit_event_id, event_type, event_detail FROM audit_event WHERE case_id = ?
+             AND event_type IN ('input_open_finished', 'input_recovery_finished')
+           ORDER BY occurred_at DESC, event_type DESC, audit_event_id DESC LIMIT 1""", (case_id,),
+    ).fetchone()
+
+
 def recorded_inventory(path: Path, case_id: UUID, manifest_hash: str | None) -> Inventory:
     with _connect(path, read_only=True) as db:
-        row = db.execute(
-            """SELECT event_detail FROM audit_event WHERE case_id = ?
-                 AND event_type IN ('input_open_finished', 'input_recovery_finished')
-               ORDER BY occurred_at DESC, event_type DESC LIMIT 1""", (case_id.bytes,),
-        ).fetchone()
+        row = _latest_inventory_event(db, case_id.bytes)
     if row is None:
         raise ValueError("The original evidence registration is incomplete.")
-    detail = json.loads(row[0])
+    detail = json.loads(row["event_detail"])
     status = detail["status"]
     if status not in ("SUCCEEDED", "PARTIAL"):
         raise ValueError("The original evidence registration has no restorable inventory.")
@@ -497,6 +522,41 @@ def has_active_workspace(path: Path, case_id: UUID, workspace: Path) -> bool:
             (case_id.bytes, workspace.as_uri(), case_id.bytes, workspace.parent.as_uri()),
         ).fetchone()
     return row is not None
+
+
+def registered_work_entries(path: Path, input_id: UUID) -> dict[UUID, RegisteredWorkEntry]:
+    with _connect(path, read_only=True) as db:
+        rows = db.execute(
+            """SELECT file_entry_id, parent_file_id, entry_type, vfs_path_spec, sha256, size_bytes, access_state
+               FROM file_entry WHERE input_source_id = ?""", (input_id.bytes,),
+        )
+        entries = {}
+        for index, row in enumerate(rows, start=1):
+            check_entry_limit(index)
+            file_id = UUID(bytes=row["file_entry_id"])
+            parent = row["parent_file_id"]
+            locator = json.loads(row["vfs_path_spec"])
+            metadata = locator.get("metadata")
+            tar_cache = metadata.get("uncompressed_tar") if isinstance(metadata, dict) else None
+            entries[file_id] = RegisteredWorkEntry(
+                file_id, UUID(bytes=parent) if parent is not None else None, row["entry_type"],
+                locator["original_path"], locator.get("archive_member_index"), locator.get("work_relative_path"),
+                row["sha256"], row["size_bytes"], row["access_state"],
+                tar_cache if isinstance(tar_cache, dict) else None, image_child_index(metadata),
+            )
+    return entries
+
+
+def record_working_file_recovery(
+    path: Path, case_id: UUID, input_id: UUID, workspace: Path, recovered: tuple[UUID, ...], errors: dict[UUID, str],
+) -> None:
+    status = "PARTIAL" if recovered and errors else "FAILED" if errors else "SUCCEEDED"
+    with _connect(path) as db, db:
+        _audit(db, case_id.bytes, "working_file_recovery_finished", {
+            **_workspace_detail(workspace), "input_source_id": str(input_id), "status": status,
+            "recovered_file_ids": [str(file_id) for file_id in recovered],
+            "errors": {str(file_id): detail for file_id, detail in errors.items()},
+        })
 
 
 def restore_workspace(
@@ -595,8 +655,7 @@ def restore_workspace(
                 elif entry.status in {"failed", "unsupported"}:
                     entry_issue_count += 1
                 continue
-            # Some older inventories skipped entries in renamed archives.
-            # The stored archive hash verifies their source.
+            # Replay omissions from older inventories only under a verified archive.
             if legacy_inventory and entry.parent_sequence in verified_archive_parents:
                 ids[entry.sequence] = None
                 verified_archive_parents[entry.sequence] = verified_archive_parents[entry.parent_sequence]
@@ -608,7 +667,7 @@ def restore_workspace(
         current_special_type = entry.original_metadata.get("special_file_type")
         access_state = entry.status.upper()
         if entry.status == "metadata_only" and row["access_state"] == "UNSUPPORTED" and recorded_special_type is None:
-            # Older inventories reported known special nodes as unsupported.
+            # Legacy inventories stored special nodes as unsupported.
             recorded_mode = locator["metadata"].get("mode")
             if "archive_format" not in locator["metadata"] and recorded_mode is not None:
                 if stat.S_IFMT(recorded_mode) != stat.S_IFMT(entry.original_metadata["mode"]):
@@ -721,6 +780,15 @@ def _restore_locator(entry: EvidenceEntry, locator: dict, recover_archives: bool
         if recover_archives and old is None and new is not None and key != "archive_recovery":
             locator["metadata"][key] = new
             enriched = True
+    if entry.original_metadata.get("backend") == "dfvfs":
+        restored = {
+            key: entry.original_metadata[key]
+            for key in ("file_system_type", "fat_modified_at", "fat_directory_entry_offset")
+            if key in entry.original_metadata and key not in locator["metadata"]
+        }
+        if restored and restored != locator.get("restored_filesystem_metadata"):
+            locator["restored_filesystem_metadata"] = restored
+            changed = True
     return (_json(locator) if changed or enriched else None), enriched
 
 
@@ -771,7 +839,7 @@ def record_workspace_closed(path: Path, case_id: UUID, workspace: Path, error: s
             row = db.execute(
                 "SELECT workspace_uri FROM investigation_case WHERE case_id = ?", (case_id.bytes,),
             ).fetchone()
-            # Older databases stored the temporary directory on the case row.
+            # Legacy databases kept the temporary path on the case row.
             if row is None or not (row[0] == uri or row[0].startswith(uri + "/")):
                 return
         latest = db.execute(

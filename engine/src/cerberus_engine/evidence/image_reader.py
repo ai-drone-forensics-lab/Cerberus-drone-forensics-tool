@@ -3,8 +3,9 @@
 import json
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -40,7 +41,7 @@ class ImageEntry:
 
 
 def iter_image_entries(
-    source: Path, *, preserve_unreadable_partitions: bool = False,
+    source: Path, *, preserve_unreadable_partitions: bool = False, retry_fat_by_path: bool = True,
 ) -> Iterator[ImageEntry]:
     """Read image entries and optionally copy unreadable partitions."""
     try:
@@ -67,9 +68,19 @@ def iter_image_entries(
     if not volumes:
         raise ImageReadError("No supported filesystem was detected in the disk image.")
 
-    def file_object(path_spec: Any) -> Any:
-        entry = resolver.Resolver.OpenFileEntry(path_spec, resolver_context=resolver_context)
-        return entry.GetFileObject() if entry is not None else None
+    def file_object(path_spec: Any, *, fallback_location: str | None = None, expected_size: int | None = None) -> Any:
+        try:
+            entry = resolver.Resolver.OpenFileEntry(path_spec, resolver_context=resolver_context)
+            return entry.GetFileObject() if entry is not None else None
+        except errors.BackEndError as error:
+            if not retry_fat_by_path or not fallback_location or expected_size is None:
+                raise
+            location_spec = type(path_spec)(location=fallback_location, parent=path_spec.parent)
+            entry = resolver.Resolver.OpenFileEntry(location_spec, resolver_context=resolver_context)
+            if (entry is None or not entry.IsFile() or entry.GetFATFileEntry().identifier != path_spec.identifier
+                    or entry.size != expected_size):
+                raise ImageReadError("The FAT path resolved to a different native identifier or size.") from error
+            return entry.GetFileObject()
 
     def children_of(directory: Any) -> Iterator[tuple[int, Any]]:
         if directory.type_indicator != "FAT":
@@ -139,11 +150,80 @@ def iter_image_entries(
                     yield raw_entry
             continue
 
+        fat_type = _fat_type(root, backend_errors)
+        if fat_type is not None:
+            locator["file_system_type"] = fat_type
         yield ImageEntry(volume_name, "directory", None, locator, directory_id=(volume_number, 0))
-        yield from _walk_entries(
-            root, volume_name, volume_number, volume_chain, JsonPathSpecSerializer, backend_errors, file_object,
-            children_of,
-        )
+        with ExitStack() as stack:
+            fat_volume = None
+            tsk_fat_base = None
+            if fat_type is not None and path_spec.parent is not None:
+                try:
+                    fat_volume = stack.enter_context(_entry_opener(
+                        lambda: resolver.Resolver.OpenFileObject(path_spec.parent, resolver_context=resolver_context),
+                        backend_errors,
+                    )())
+                    if root.type_indicator == "TSK":
+                        tsk_fat_base = _tsk_fat_entry_base(fat_volume, fat_type)
+                except backend_errors:
+                    pass
+            yield from _walk_entries(
+                root, volume_name, volume_number, volume_chain, JsonPathSpecSerializer, backend_errors,
+                file_object, children_of,
+                fat_type=fat_type, fat_volume=fat_volume, tsk_fat_base=tsk_fat_base,
+            )
+
+
+def _fat_type(root: Any, backend_errors: tuple[type[Exception], ...]) -> str | None:
+    try:
+        if root.type_indicator == "FAT":
+            from pyfsfat import file_system_formats
+
+            value = root.GetFileSystem().GetFATVolume().get_file_system_format()
+            return {file_system_formats.FAT12: "fat12", file_system_formats.FAT16: "fat16",
+                    file_system_formats.FAT32: "fat32"}.get(value)
+        if root.type_indicator == "TSK":
+            import pytsk3
+
+            value = int(root.GetTSKFile().info.fs_info.ftype)
+            return {pytsk3.TSK_FS_TYPE_FAT12: "fat12", pytsk3.TSK_FS_TYPE_FAT16: "fat16",
+                    pytsk3.TSK_FS_TYPE_FAT32: "fat32"}.get(value)
+    except (*backend_errors, AttributeError, ImportError, TypeError):
+        pass
+    return None
+
+
+def _tsk_fat_entry_base(volume: BinaryIO, fat_type: str) -> int | None:
+    volume.seek(0)
+    boot = volume.read(512)
+    if len(boot) != 512 or boot[510:] != b"\x55\xaa":
+        return None
+    sector_size = int.from_bytes(boot[11:13], "little")
+    reserved = int.from_bytes(boot[14:16], "little")
+    fat_count = boot[16]
+    size_field = boot[36:40] if fat_type == "fat32" else boot[22:24]
+    fat_sectors = int.from_bytes(size_field, "little")
+    if sector_size not in {512, 1024, 2048, 4096} or not (reserved and fat_count and fat_sectors):
+        return None
+    return (reserved + fat_count * fat_sectors) * sector_size
+
+
+def _fat_modified_at(volume: BinaryIO, offset: int, file_size: int) -> str | None:
+    if offset <= 0 or offset % 32:
+        return None
+    volume.seek(offset)
+    entry = volume.read(32)
+    if (len(entry) != 32 or entry[0] in (0, 0xe5) or entry[11] & 0x18
+            or int.from_bytes(entry[28:32], "little") != file_size):
+        return None
+    # FAT records local time without a time zone.
+    time = int.from_bytes(entry[22:24], "little")
+    date = int.from_bytes(entry[24:26], "little")
+    try:
+        return datetime(1980 + (date >> 9), (date >> 5) & 15, date & 31,
+                        time >> 11, (time >> 5) & 63, (time & 31) * 2).isoformat()
+    except ValueError:
+        return None
 
 
 def _partition_path_spec(path_spec: Any) -> Any:
@@ -228,8 +308,9 @@ def _walk_entries(
     volume_chain: tuple[dict[str, Any], ...],
     serializer: Any,
     backend_errors: tuple[type[Exception], ...],
-    open_file: Callable[[Any], Any],
+    open_file: Callable[..., Any],
     children_of: Callable[[Any], Iterator[tuple[int, Any]]],
+    *, fat_type: str | None = None, fat_volume: BinaryIO | None = None, tsk_fat_base: int | None = None,
 ) -> Iterator[ImageEntry]:
     # Keep one iterator per ancestor to bound memory use.
     stack = [(root, volume_name, (volume_number, 0), children_of(root))]
@@ -258,11 +339,15 @@ def _walk_entries(
 
         data_path_spec = child.path_spec
         locator = _locator(data_path_spec, serializer, volume_number, volume_chain)
+        fallback_location = None
         if child.type_indicator == "FAT" and data_path_spec.identifier is not None:
-            # dfVFS prefers the location when a FAT path spec contains both fields.
+            # Use the FAT identifier to distinguish entries with the same name.
+            fallback_location = data_path_spec.location
             locator["path_spec"].pop("location", None)
             data_path_spec = type(data_path_spec)(identifier=data_path_spec.identifier, parent=data_path_spec.parent)
         locator["child_index"] = child_index
+        if fat_type is not None:
+            locator["file_system_type"] = fat_type
         logical_path = f"{directory_path}/.unreadable-entry-{child_index}"
         try:
             name = child.name
@@ -279,6 +364,7 @@ def _walk_entries(
             else:
                 entry_type = "file" if child.IsFile() else "other"
 
+            size = child.size if entry_type == "file" else None
             modified_at = None
             try:
                 modified = child.modification_time
@@ -287,19 +373,32 @@ def _walk_entries(
                     modified_at = modified.CopyToDateTimeStringISO8601()
             except (*backend_errors, AttributeError, TypeError) as exc:
                 locator["modified_time_error"] = str(exc)
+            if fat_volume is not None and size is not None:
+                try:
+                    offset = None
+                    if child.type_indicator == "FAT":
+                        offset = child.GetFATFileEntry().identifier
+                    elif tsk_fat_base is not None and child.type_indicator == "TSK":
+                        inode = child.GetTSKFile().info.meta.addr
+                        # TSK's first FAT directory slot is inode 3.
+                        if inode >= 3:
+                            offset = tsk_fat_base + (inode - 3) * 32
+                    if offset is not None and (fat_time := _fat_modified_at(fat_volume, offset, size)) is not None:
+                        locator.update(fat_modified_at=fat_time, fat_directory_entry_offset=offset)
+                except (*backend_errors, AttributeError, TypeError, OverflowError) as exc:
+                    locator["fat_modified_time_error"] = str(exc)
             directory_id = None
             if entry_type == "directory":
                 directory_id = (volume_number, next_directory_index)
                 next_directory_index += 1
                 stack.append((child, logical_path, directory_id, children_of(child)))
+            get_stream = partial(open_file, data_path_spec, fallback_location=fallback_location, expected_size=size)
             entry = ImageEntry(
                 logical_path,
                 entry_type,
-                child.size if entry_type == "file" else None,
+                size,
                 locator,
-                open_binary=(
-                    _entry_opener(partial(open_file, data_path_spec), backend_errors) if entry_type == "file" else None
-                ),
+                open_binary=_entry_opener(get_stream, backend_errors) if entry_type == "file" else None,
                 modified_at=modified_at,
                 link_target=_link_target(child) if entry_type == "link" else None,
                 parent_logical_path=directory_path,
