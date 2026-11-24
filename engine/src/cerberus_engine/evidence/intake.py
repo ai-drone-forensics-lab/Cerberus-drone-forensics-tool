@@ -21,6 +21,7 @@ from ..persistence.evidence_store import (
 )
 from ..workspaces.workspace import local_path
 from .format_probe import SIGNATURE_READ_BYTES, detect_image
+from .limits import ResourceLimitError, WorkspaceBudget
 from .preflight import EvidencePreflight, inspect_inputs
 from .readers import _OPAQUE_ZIP_SUFFIXES, _structured_zip, iter_entries
 
@@ -300,7 +301,14 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
     """Register aircraft, Android, iOS, and optional DJI FlightRecord inputs."""
     plans, missing_inputs = _prepare_batch(case, **inputs)
     preflight = _preflight(case, plans)
+    if preflight.insufficient_space is True:
+        raise ResourceLimitError(
+            "INSUFFICIENT_SPACE",
+            f"Estimated workspace size is {preflight.estimated_workspace_bytes} bytes. "
+            f"The workspace volume has {preflight.free_bytes} free bytes before the reserve.",
+        )
     case.activate()
+    budget = WorkspaceBudget(case.workspace_path)
     space = {
         "free_bytes": preflight.free_bytes, "estimated_workspace_bytes": preflight.estimated_workspace_bytes,
         "estimate_complete": preflight.estimate_complete, "insufficient_space": preflight.insufficient_space,
@@ -323,7 +331,7 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
             workspace=workspace, metadata=plan.metadata, preflight={"source": source_detail, "workspace": space},
             original_file=original,
             read_entries=lambda issue: iter_entries(
-                plan.source, workspace, plan.input_format, report_issue=issue,
+                plan.source, workspace, plan.input_format, report_issue=issue, budget=budget,
                 preserve_unreadable_partitions=plan.metadata.get("preserve_unreadable_partitions") is True,
             ),
         )

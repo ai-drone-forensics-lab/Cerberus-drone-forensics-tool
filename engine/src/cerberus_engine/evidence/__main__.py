@@ -12,6 +12,7 @@ from filelock import Timeout
 from ..cases.session import CaseSession
 from .errors import error_detail
 from .intake import INPUT_KINDS, SOURCE_PLATFORMS, EvidenceInput, open_inputs, preflight_inputs, restore_input
+from .limits import ResourceLimitError
 
 
 def _print_error(error: BaseException, detail: str) -> None:
@@ -87,7 +88,7 @@ def main() -> int:
                 results = batch.evidence
                 missing_inputs = batch.missing_inputs
                 preflight = asdict(batch.preflight)
-    except (OSError, ValueError, sqlite3.Error, Timeout) as error:
+    except (OSError, ValueError, sqlite3.Error, Timeout, ResourceLimitError) as error:
         _print_error(error, f"Could not open evidence: {error}")
         return 2
     except KeyboardInterrupt as error:

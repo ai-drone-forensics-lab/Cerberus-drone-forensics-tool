@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import gzip
@@ -17,6 +18,7 @@ import zlib
 
 from . import ileapp_file_seeker
 from .format_probe import _PROBE_BYTES, probe_file_format
+from .limits import WorkspaceBudget, check_entry_limit
 
 
 _BUFFER_SIZE = 1024 * 1024
@@ -98,9 +100,10 @@ def iter_entries(
     *,
     report_issue: Callable[[EvidenceReadError], None] | None = None,
     preserve_unreadable_partitions: bool = False,
+    budget: WorkspaceBudget | None = None,
 ) -> Iterator[EvidenceEntry]:
     """List evidence and copy regular files into the workspace."""
-    reader = _Reader(workspace, report_issue)
+    reader = _Reader(workspace, report_issue, budget or WorkspaceBudget(workspace))
     if input_format == "fs":
         if workspace.resolve().is_relative_to(source.resolve()):
             raise ValueError("The working directory must be outside the evidence folder.")
@@ -127,8 +130,11 @@ def iter_entries(
 
 
 class _Reader:
-    def __init__(self, workspace: Path, report_issue: Callable[[EvidenceReadError], None] | None):
+    def __init__(
+        self, workspace: Path, report_issue: Callable[[EvidenceReadError], None] | None, budget: WorkspaceBudget,
+    ):
         self.workspace = workspace
+        self.budget = budget
         self.report_issue = report_issue
         self.sequence = count()
         self.claimed: set[tuple[str, ...]] = set()
@@ -147,6 +153,7 @@ class _Reader:
         self.report_issue(issue)
 
     def claim(self, parent: Path, name: str) -> Path:
+        check_entry_limit(len(self.claimed) + 1)
         safe_name = _safe_component(name)
         parent_key = tuple(part.casefold() for part in parent.relative_to(self.workspace).parts)
         name_key = (*parent_key, safe_name.casefold())
@@ -179,6 +186,8 @@ class _Reader:
         format_path: Path | None = None,
         **metadata: Any,
     ) -> EvidenceEntry:
+        sequence = next(self.sequence)
+        check_entry_limit(sequence + 1)
         work_path = None
         digest = None
         read_error = error if isinstance(error, Exception) else None
@@ -201,7 +210,7 @@ class _Reader:
                 else:
                     prefix = bytearray()
                     size, digest = ileapp_file_seeker.stage_stream(
-                        opener, destination, size, sample=prefix, sample_limit=_PROBE_BYTES,
+                        opener, destination, size, budget=self.budget, sample=prefix, sample_limit=_PROBE_BYTES,
                     )
                     sample = (bytes(prefix), size)
                 if destination is not None:
@@ -225,7 +234,7 @@ class _Reader:
                     break
                 path = path.parent
         return EvidenceEntry(
-            next(self.sequence), parent.sequence if parent else None, original_path, kind, status,
+            sequence, parent.sequence if parent else None, original_path, kind, status,
             size=size, sha256=digest, work_relative_path=work_path, error=str(error) if error is not None else None,
             archive_header=archive_header, format_check=format_check, path_collision=path_collision,
             read_error=read_error, **metadata,
@@ -294,7 +303,7 @@ class _Reader:
 
             contents = self.claim(source.parent, f"{source.name}.contents")
             tar_copy = self.claim(contents, ".cerberus-work") / "source.tar"
-            size, sha256 = ileapp_file_seeker.stage_tar_gz(source, tar_copy)
+            size, sha256 = ileapp_file_seeker.stage_tar_gz(source, tar_copy, self.budget)
             locator = {
                 "work_relative_path": tar_copy.relative_to(self.workspace).as_posix(),
                 "size_bytes": size,
@@ -322,11 +331,12 @@ class _Reader:
                 members = self.walk_tar(archive.tar_copy or source, container, resolve_member_path, archive.format)
             else:
                 raise ValueError("Archive has no supported expansion format.")
-            for entry in members:
-                entry, child_archive = self.prepare_archive(entry, depth=depth + 1)
-                yield entry
-                if child_archive is not None:
-                    nested.append(child_archive)
+            with closing(members):
+                for entry in members:
+                    entry, child_archive = self.prepare_archive(entry, depth=depth + 1)
+                    yield entry
+                    if child_archive is not None:
+                        nested.append(child_archive)
         except _FILE_ERRORS as exc:
             self.issue(container, "expand_archive", exc)
         for child_archive in nested:
@@ -502,6 +512,7 @@ def _list_readable[T](entries: Iterator[T]) -> tuple[list[T], Exception | None]:
     listed: list[T] = []
     try:
         for entry in entries:
+            check_entry_limit(len(listed) + 1)
             listed.append(entry)
     except _FILE_ERRORS as error:
         return listed, error
@@ -535,12 +546,15 @@ def _check_folder(folder: _LocalItem) -> None:
 def _list_folder_tree(root: _LocalItem) -> _FolderListings:
     listings: _FolderListings = {}
     pending = [root]
+    entries_seen = 0
     while pending:
         folder = pending.pop()
         key = os.fspath(folder.path)
         try:
             _check_folder(folder)
             children = ileapp_file_seeker.directory_entries(folder.path)
+            entries_seen += len(children)
+            check_entry_limit(entries_seen)
             children.sort(key=lambda child: (child.name.casefold(), child.name))
             items = [_list_local(Path(child.path)) for child in children]
             _check_folder(folder)
@@ -614,7 +628,7 @@ def _has_tar_header(header: bytes) -> bool:
 
 
 def _structured_zip(source: Path) -> bool:
-    with zipfile.ZipFile(source) as archive:
+    with ileapp_file_seeker.open_zip(source) as archive:
         names = set(archive.namelist())
         if "[Content_Types].xml" in names and names.intersection(
             ("word/document.xml", "xl/workbook.xml", "xl/workbook.bin", "ppt/presentation.xml")

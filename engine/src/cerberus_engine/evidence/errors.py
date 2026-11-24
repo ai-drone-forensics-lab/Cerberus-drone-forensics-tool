@@ -3,6 +3,8 @@
 import sqlite3
 from datetime import UTC, datetime
 
+from .limits import ResourceLimitError
+
 
 _MESSAGES = {
     "INPUT_NOT_FOUND": "The input could not be opened because it was not found.",
@@ -20,6 +22,8 @@ _MESSAGES = {
 
 
 def _error_code(error: BaseException) -> str:
+    if isinstance(error, ResourceLimitError):
+        return "STORE_WRITE_FAILED" if error.reason == "INSUFFICIENT_SPACE" else "INPUT_READ_FAILED"
     if isinstance(error, FileNotFoundError):
         return "INPUT_NOT_FOUND"
     if isinstance(error, PermissionError):
@@ -42,6 +46,8 @@ def error_detail(
     """Build a common error object with a safe message and diagnostic details."""
     code = code if code is not None else _error_code(error)
     diagnostic = dict(details or {})
+    if isinstance(error, ResourceLimitError):
+        diagnostic.setdefault("reason", error.reason)
     detail = str(error)
     if detail:
         diagnostic.setdefault("detail", detail)

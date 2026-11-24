@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from ..evidence.errors import error_detail
 from ..evidence.format_probe import probe_file_format
+from ..evidence.limits import ResourceLimitError, check_entry_limit
 from ..evidence.readers import EvidenceEntry, EvidenceReadError
 
 
@@ -117,7 +118,7 @@ def create_evidence(
                 return _register_inventory(
                     db, case_id.bytes, input_id.bytes, source_kind, source, workspace, original_file, read_entries,
                 )
-        except (OSError, sqlite3.Error, KeyboardInterrupt) as error:
+        except (OSError, sqlite3.Error, KeyboardInterrupt, ResourceLimitError) as error:
             with db:
                 diagnostic = error_detail(
                     error, module=__name__, details={"input_source_id": str(input_id)},
@@ -373,7 +374,8 @@ def restore_workspace(
             """SELECT file_entry_id, parent_file_id, entry_type, vfs_path_spec, sha256, size_bytes, access_state
                FROM file_entry""",
         )
-        for row in rows:
+        for index, row in enumerate(rows, start=1):
+            check_entry_limit(index)
             locator = json.loads(row["vfs_path_spec"])
             key = (row["parent_file_id"], row["entry_type"], locator["original_path"], locator["archive_member_index"])
             expected[key] = (row, locator)

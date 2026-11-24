@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import BinaryIO
 
 from ..workspaces.workspace import local_path
+from .limits import MAX_ARCHIVE_METADATA_BYTES as _MAX_ARCHIVE_METADATA_BYTES
+from .limits import MAX_INPUT_ENTRIES as _MAX_LISTED_ENTRIES
+from .limits import usable_space
 from .readers import _StrictTarInfo, _local_kind, _member_parts, _open_local
 
 
-_MAX_ARCHIVE_METADATA_BYTES = 8 * 1024 * 1024
-_MAX_LISTED_ENTRIES = 100_000
 _MAX_REPORTED_ERRORS = 100
 _LINKS = {"link", "hardlink", "symlink", "reparse_point"}
 _ZIP_COMPRESSION_METHODS = {
@@ -100,7 +101,7 @@ def inspect_inputs(
     free_bytes, workspace_error = _remaining_space(workspace_root)
     insufficient = None
     if estimate is not None and free_bytes is not None:
-        if estimate > free_bytes:
+        if estimate > usable_space(free_bytes):
             insufficient = True
         elif complete:
             insufficient = False
