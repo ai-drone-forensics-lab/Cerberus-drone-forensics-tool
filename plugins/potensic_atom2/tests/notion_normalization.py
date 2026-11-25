@@ -98,7 +98,6 @@ UNIT = 'NORMALIZATION_UNIT_UNCONFIRMED'
 #   convert: 변환 필요, from the raw value alone
 #   video:   경과 시간(SRT): UTC start of the same video + elapsed time
 #   frame:   다중 시계: phone time in the header of the same file + tick difference to its first frame
-#   field:   mm 높이: raw / 1000 minus the takeoff height, which is raw / 1000 - the named field of the same record
 #   direct:  그대로 저장
 ROWS = {
     # 2-2 시각과 경과시간
@@ -116,7 +115,7 @@ ROWS = {
     ('android.app_log', 'FlightRevGps', 'raw_longitude'): [('longitude_deg', 'direct', None)],
     # 2-5 높이
     ('aircraft.srt', 'state_sample', 'raw_altitude'): [('height_m', 'convert', 'metres')],
-    ('android.app_log', 'FlightRevGps', 'raw_altitude'): [('height_m', 'field', 'FlightRevGps.verticalDistance')],
+    ('android.app_log', 'FlightRevGps', 'raw_altitude'): [('height_m', 'convert', 'number')],
     ('ios.flight_log', 'state_sample', 'raw_altitude'): [('height_m', 'convert', 'dm')],
     # 2-6 자세와 속도
     ('aircraft.srt', 'state_sample', 'horizontal_speed'): [('horizontal_speed_m_s', 'convert', 'speed')],
@@ -222,6 +221,8 @@ def convert(how, raw):
         return Fraction(raw, 10)
     elif how == 'centi' and type(raw) is int:
         return Fraction(raw, 100)
+    elif how == 'number' and type(raw) in (int, float) and raw == raw and abs(raw) != float('inf'):
+        return Fraction(str(raw))
     elif how == 'kst_ms' and type(raw) is int:
         return Fraction(raw, 1000) - KST_S
     elif how == 'kst_calendar' and isinstance(raw, str) and len(raw) == 19 and (raw[4], raw[7], raw[10], raw[13],

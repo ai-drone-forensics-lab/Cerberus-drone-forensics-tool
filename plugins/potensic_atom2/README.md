@@ -150,7 +150,7 @@ Values written:
 | iOS `latitude_raw`, `longitude_raw` | `latitude_deg`, `longitude_deg` | raw / 10^7, WGS84 |
 | SRT `H` | `height_m` | number of the `m` text, `height_ref` = `takeoff_relative` |
 | iOS `relative_height_raw` | `height_m` | raw / 10, `height_ref` = `takeoff_relative` |
-| Android `FlightRevGps.altitude` | `height_m` | raw / 1000 minus the takeoff height (below), `height_ref` = `takeoff_relative` |
+| Android `FlightRevGps.verticalDistance` | `height_m` | the app's decoded metres above the takeoff point, `height_ref` = `takeoff_relative` |
 | SRT `DS`, `HS` | `horizontal_speed_m_s`, `vertical_speed_m_s` | number of the `m/s` text; `DS` is 0 or more, `HS` is up positive |
 | iOS `horizontal_speed_raw`, `vertical_speed_raw` | `horizontal_speed_m_s`, `vertical_speed_m_s` | raw / 10; vertical is up positive |
 | Android `FlightRevRecord.yaw` | `behavior.yaw_deg` | raw / 100, -180 to 180 |
@@ -168,11 +168,10 @@ input and `warning` when it is there and was turned down. The anchor (field, val
 from (`evidence_refs`) are written into the definition of the time basis; `anchor_record_ref` stays null because
 the start of a video lies in another parsing target than its subtitle file.
 
-The Android height: `altitude` is the height above mean sea level in mm, and the same entry carries
-`verticalDistance`, the height above the takeoff point. The takeoff point therefore lies at
-`altitude / 1000 - verticalDistance`, and `altitude / 1000` minus that is the value stored, which equals
-`verticalDistance`. An entry without `verticalDistance` keeps `height_m` empty
-(`NORMALIZATION_HEIGHT_ORIGIN_UNAVAILABLE`). The quality entry names both source fields.
+The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
+is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
+mapped: it would need the height of the takeoff point above mean sea level, and against `verticalDistance` it
+wanders by 0.9 to 73 m within one flight file.
 
 What the rules rest on, measured on the test set (SD image, Android and iOS extraction of the same flights):
 

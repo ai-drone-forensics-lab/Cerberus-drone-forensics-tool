@@ -62,9 +62,6 @@ class Here:
     def clock(self):
         return self.facts.clock(self.file_ref)
 
-    def field(self, path):
-        return _field(self.line, path)[0]
-
 
 class Facts:
     def __init__(self, source_input_ref=None):

@@ -127,8 +127,6 @@ def check_result(r, d, refs, observations, c, file_ref, used):
         bad.append(f'record {name}: source_location')
     if 'height_m' in values and values.get('height_ref') != (N.HEIGHT_REF if values['height_m'] is not None else None):
         bad.append(f'record {name}: height_ref')
-    snap = d['parsed_snapshot']
-    parsed_paths = {f['field_path'] for f in snap['fields'] + snap['captures']}
     row_utc = any(col.endswith('_utc_s') and isinstance(q, dict) and q.get('status') == 'valid'
                   for col, q in quality.items())
     for column, q in quality.items():
@@ -138,16 +136,12 @@ def check_result(r, d, refs, observations, c, file_ref, used):
             bad.append(f'{at}: quality fields')
             continue
         for s in q['source_refs']:
-            # an observation of the line, or a field of the same record named by its path
-            named = s.get('observation_id') in observations or (
-                s.get('observation_id') is None and s.get('path') in parsed_paths)
-            if set(s) != N.SOURCE_REF_KEYS or not named or s['source_input_ref'] != c.mapped['input_source_id'] \
+            o = observations.get(s.get('observation_id'))
+            if set(s) != N.SOURCE_REF_KEYS or o is None or s['source_input_ref'] != c.mapped['input_source_id'] \
                     or s['source_file_ref'] != file_ref or (s['run_id'], s['record_id']) != (d['run_id'], rid) \
                     or (s['profile_id'], s['profile_revision']) != (d['profile_id'], d['profile_revision']) \
                     or s['snapshot_id'] != d['record_ref']['snapshot_id']:
                 bad.append(f'{at}: source_refs')
-        if not any(s.get('observation_id') in observations for s in q['source_refs']):
-            bad.append(f'{at}: no observation among its source_refs')
         unit = next((u for s, u in N.UNIT_OF.items() if column.endswith(s)), None)
         if q['status'] == 'valid':
             kind = columns[column]
@@ -237,7 +231,6 @@ def expected_columns(d, anchors, file_ref):
     loaded as mapped, common fields without a row).
     """
     profile, kind = d['profile_id'].replace('potensic.atom2.', ''), kind_of(d['record_ref'])
-    snap = d['parsed_snapshot']
     per_observation, pair, unlisted = [], {}, []
     for o in d['observations']:
         rows = N.rows_for(profile, kind, o['common_field'])
@@ -250,7 +243,7 @@ def expected_columns(d, anchors, file_ref):
                 entries.append([table, column, 'unavailable', None, arg])
             elif how == 'direct':
                 entries.append([table, column, 'direct', o['raw_value'], None])
-            elif how in ('video', 'frame', 'field'):
+            elif how in ('video', 'frame'):
                 raw, x, reason = o['raw_value'], None, None
                 if how == 'video':
                     start, cue = anchors.video(file_ref), N.convert('timecode', raw)
@@ -260,7 +253,7 @@ def expected_columns(d, anchors, file_ref):
                         reason = INVALID
                     else:
                         x = Fraction(start, 1000) + cue - N.KST_S
-                elif how == 'frame':
+                else:
                     clock = anchors.frame(file_ref)
                     if clock is None:
                         reason = N.ANCHOR
@@ -270,15 +263,6 @@ def expected_columns(d, anchors, file_ref):
                         reason = RANGE
                     else:
                         x = Fraction(clock[0] * 1000 + raw - clock[1], 10 ** 6)
-                else:
-                    above = next((f['value'] for f in snap['fields'] + snap['captures']
-                                  if f['field_path'] == arg and f['presence'] == 'present'), None)
-                    if type(raw) is not int:
-                        reason = INVALID
-                    elif type(above) not in (int, float):
-                        reason = N.HEIGHT_ORIGIN
-                    else:       # raw / 1000 - (raw / 1000 - above)
-                        x = Fraction(raw, 1000) - (Fraction(raw, 1000) - Fraction(str(above)))
                 entries.append([table, column, 'valid', float(x), None] if reason is None
                                else [table, column, 'unavailable', None, reason])
             else:
@@ -419,8 +403,7 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
                 bad.append(f'no Notion row for {unlisted[:3]}')
             if sorted(map(repr, want_columns)) != sorted(map(repr, actual_columns(n))):
                 bad.append(f'columns differ from the Notion rows: expected {sorted(map(repr, want_columns))[:2]}')
-            used = {s['observation_id'] for r in n['records'] for q in r['quality'].values() for s in q['source_refs']
-                    if s['observation_id'] is not None}
+            used = {s['observation_id'] for r in n['records'] for q in r['quality'].values() for s in q['source_refs']}
             if len(used) + direct != len(d['observations']):
                 bad.append(f'{len(d["observations"])} observations, {len(used)} normalized, {direct} loaded as mapped')
             if bad and len(line_bad) < 5:
@@ -547,15 +530,6 @@ def drop(common):
     return change
 
 
-def drop_field(path):
-    """Takes a parsed field that is no observation out of the record."""
-    def change(d):
-        snap = d['parsed_snapshot']
-        for area in ('fields', 'captures'):
-            snap[area] = [f for f in snap[area] if f['field_path'] != path]
-    return change
-
-
 def other_record(d):
     """Gives a copied line an identity of its own."""
     d['record_ref']['record_id'] = hashlib.sha256(d['record_ref']['record_id'].encode()).hexdigest()
@@ -611,10 +585,8 @@ CHANGES = [
      {'latitude_deg': None, 'longitude_deg': (U, PAIR), 'height_m': (V, None)}, PAIR),
     ('direct latitude above 90', 'android-001', AGPS, 'raw_latitude', set_raw('raw_latitude', 123.5), 'partial',
      {'latitude_deg': (U, RANGE), 'longitude_deg': (U, PAIR), 'height_m': (V, None)}, RANGE),
-    ('altitude given as text', 'android-001', AGPS, 'raw_latitude', set_raw('raw_altitude', '171.5'), 'partial',
+    ('height given as text', 'android-001', AGPS, 'raw_latitude', set_raw('raw_altitude', '1.5m'), 'partial',
      {'height_m': (U, INVALID)}, INVALID),
-    ('entry without the height above the takeoff point', 'android-001', AGPS, 'raw_latitude',
-     drop_field('FlightRevGps.verticalDistance'), 'partial', {'height_m': (U, N.HEIGHT_ORIGIN)}, N.HEIGHT_ORIGIN),
     ('direct longitude is text', 'android-001', AGPS, 'raw_longitude', set_raw('raw_longitude', 'abc'), 'partial',
      {'longitude_deg': (U, INVALID), 'latitude_deg': (U, PAIR)}, INVALID),
 ]

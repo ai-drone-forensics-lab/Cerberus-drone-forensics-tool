@@ -32,7 +32,7 @@ def _dispositions(line, result):
     if any('observation_id' not in i for i in rejected):     # the record itself was refused
         return {'excluded': total}
     used = {r['observation_id'] for rec in result['records'] for q in rec['quality'].values()
-            for r in q['source_refs'] if r['observation_id'] is not None}
+            for r in q['source_refs']}
     return {'normalized': len(used), 'excluded': len(rejected), 'direct': total - len(used) - len(rejected)}
 
 
