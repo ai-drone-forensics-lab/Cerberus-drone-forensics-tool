@@ -125,6 +125,21 @@ def expected_type(k, path):
     return N.APP_LOG_SPECIAL.get(path)
 
 
+CLOCK = re.compile(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}')
+
+
+def clock_problem(d):
+    """Why the log_clock of an entry record is not the calendar time its entry starts with; None when it is."""
+    clock = [f for f in values(d, ('captures',)) if f['field_path'] == N.LOG_CLOCK]
+    if len(clock) != 1 or clock[0]['presence'] != 'present' or not CLOCK.fullmatch(clock[0]['value']):
+        return f'{kind(d)}: log_clock is not read once as YYYY-MM-DD hh:mm:ss.mmm'
+    start = d['record_ref']['locator']['file_byte_start']
+    at = clock[0]['locator']
+    if (at['file_byte_start'], at['file_byte_end']) != (start, start + len(clock[0]['value'])):
+        return f'{kind(d)}: log_clock does not lie at the start of its entry'
+    return None
+
+
 def check_android_log(recs, raw, union):
     bad, text = [], raw.decode('utf-8')
     by_kind = collections.Counter(kind(d) for d in recs)
@@ -146,6 +161,9 @@ def check_android_log(recs, raw, union):
         bad.append('header labels 手机型号 / 系统版本 / App版本号 not read once each')
     for d in recs:
         k = kind(d)
+        if d['record_ref']['record_kind'] == 'app_log_message' and clock_problem(d):
+            bad.append(clock_problem(d))
+            return bad
         for f in values(d):
             if f['presence'] == 'missing':
                 continue
@@ -172,13 +190,16 @@ def check_android_log(recs, raw, union):
 
 def check_app_log_union(union):
     basic = {f'{c}.{p}' for c in N.BASIC_GROUPS for p in N.APP_LOG_CLASSES[c]}
-    ext = {f'{c}.{p}' for c in N.APP_LOG_CLASSES if c not in N.BASIC_GROUPS for p in N.APP_LOG_CLASSES[c]}
-    bad = []
-    if (len(basic), len(ext)) != N.NOTION_PATH_COUNTS:
-        bad.append(f'harness copy has {len(basic)} / {len(ext)} paths, Notion says {N.NOTION_PATH_COUNTS}')
-    if union != basic | ext:
-        bad.append(f'paths read {len(union)}, Notion {len(basic | ext)}: missing {sorted((basic | ext) - union)[:3]}, '
-                   f'extra {sorted(union - basic - ext)[:3]}')
+    clock = {f'{c}.{p}' for c in N.CLOCK_CLASSES for p in N.APP_LOG_CLASSES[c]}
+    ext = {f'{c}.{p}' for c in N.APP_LOG_CLASSES if c not in N.BASIC_GROUPS + N.CLOCK_CLASSES
+           for p in N.APP_LOG_CLASSES[c]}
+    bad, every = [], basic | ext | clock
+    if (len(basic), len(ext), len(clock)) != N.NOTION_PATH_COUNTS:
+        bad.append(f'harness copy has {len(basic)} / {len(ext)} / {len(clock)} paths, Notion says '
+                   f'{N.NOTION_PATH_COUNTS}')
+    if union != every:
+        bad.append(f'paths read {len(union)}, Notion {len(every)}: missing {sorted(every - union)[:3]}, '
+                   f'extra {sorted(union - every)[:3]}')
     return bad
 
 
@@ -199,9 +220,19 @@ def check_ios_log(recs, raw, kept):
         n = len(re.findall(ENTRY_I + rf'\[{direction}_(?:camera|flight)\] msgID:\({msg}\)', text, re.M))
         if n != by_kind[k]:
             bad.append(f'{k}: {n} lines, {by_kind[k]} records')
+    kind_name, stamp = N.IOS_REQUEST
+    n = len(re.findall(ENTRY_I + r'jsonExtra Optional\(".*?\\"timestamp\\" : \d+', text, re.M))
+    if n != by_kind[kind_name]:
+        bad.append(f'{kind_name} with a {stamp}: {n} lines, {by_kind[kind_name]} records')
     for d in recs:
         k, loc = kind(d), d['record_ref']['locator']
         got = {f['field_path']: f for f in values(d)}
+        if clock_problem(d):                    # every record of this log is a timestamped entry
+            bad.append(clock_problem(d))
+            return bad
+        if k == kind_name and (got[stamp]['value_type'] != 'int' or not isinstance(plain(got[stamp]), int)):
+            bad.append(f'{k} {stamp} is not read as an integer')
+            return bad
         for f in values(d, ('captures',)):
             if not token_ok(raw, f):
                 bad.append(f'{k} {f["field_path"]}: value differs from the bytes at its range')

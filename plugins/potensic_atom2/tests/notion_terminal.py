@@ -92,14 +92,20 @@ APP_LOG_CLASSES = {
     'CamRevFunctionEnable': {'isRidEnable': 'int'},
     'CamRevSetTarget': {'isSelect': 'bool', 'isSuccess': 'bool'},
     'CamRevVisionError': {'Error': 'str', 'isSuccess': 'bool'},
+    'RemoterSyncBean': {k: 'int' for k in ('timeZone', 'year', 'month', 'day', 'week', 'hour', 'minute',
+                                           'second')},
+    'CameraDateTime': {k: 'int' for k in ('year', 'month', 'day', 'hour', 'min', 'second', 'timeZone1',
+                                          'timeZone')},
 }
+CLOCK_CLASSES = ('RemoterSyncBean', 'CameraDateTime')    # 시각 기준 2개 클래스
 BASIC_GROUPS = ('FlightRevGps', 'FlightRevRecord', 'FlightRevRcValue', 'FlightRevHomePoint', 'FlightRevSetting',
                 'CamRevVisionTarget', 'CamRevExecuteAIParam', 'FlightRevFlyCtrl', 'ExecuteAIParam', 'CamExecuteType')
-NOTION_PATH_COUNTS = (104, 21)   # "기본 10개 메시지 그룹 104경로와 확장 7개 클래스 21경로"
+NOTION_PATH_COUNTS = (104, 21, 16)   # "기본 10개 메시지 그룹 104경로와 확장 7개 클래스 21경로", 시각 기준 2개 클래스 16경로
+LOG_CLOCK = 'log_clock'           # 항목 첫 줄 앞의 YYYY-MM-DD hh:mm:ss.mmm
 APP_LOG_SPECIAL = {'display_lines': 'list[str]', 'position_text': 'str', 'mode_text': 'str', 'flight_text': 'str',
                    'unlock_text': 'str', 'ai_text': 'str', 'action': 'str', 'code': 'str', 'ai_state_0': 'str',
                    'ai_state_1': 'str', 'event_text': 'str', 'deleteBox': 'str', 'CameraKey': 'str', '发送链路': 'str',
-                   '手机型号': 'str', '系统版本': 'str', 'App版本号': 'str'}
+                   '手机型号': 'str', '系统版本': 'str', 'App版本号': 'str', 'log_clock': 'str'}
 STATE_TEXT = {'position_text': 'GPS位置有效', 'mode_text': 'gps模式', 'flight_text': '飞行中', 'unlock_text': '解锁',
               'ai_text': 'AI 执行中'}
 
@@ -131,6 +137,7 @@ MMKV = {'valid_length': 22035, 'records': 249, 'key': 'key_login_account'}
 PACKAGE = 'com.ipotensic.atom'
 
 IOS_LABELS = ('appVersion', 'phoneType', 'clientType', 'phoneSystems', 'timesZone', 'languageType')
+IOS_REQUEST = ('jsonExtra', 'timestamp')     # jsonExtra 항목의 timestamp(유닉스 초)
 IOS_WIRE = {
     ('Send', 'cam_msg_0x68'): {'mode_code': 7, 'parameter0': 8, 'parameter1': 9},
     ('Receive', 'cam_msg_0x68'): {'result_code': 7, 'mode_code': 8},

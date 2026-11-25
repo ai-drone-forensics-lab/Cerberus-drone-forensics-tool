@@ -45,6 +45,7 @@ ROWS = {
     ],
     'android': [
         ('android.flight_replay', 'flight_log_header', 'dsn', 'aircraft_sn', None),
+        ('android.flight_replay', 'flight_log_header', 't', 'raw_sample_time', None),
         ('android.flight_replay', 'state_sample', 'tick_raw', 'raw_sample_time', None),
         ('android.app_log', '手机型号', '手机型号', 'device_model', None),
         ('android.app_log', 'App版本号', 'App版本号', 'app_version', None),
@@ -86,6 +87,17 @@ ROWS = {
         ('android.app_log', 'CamExecuteType_UI',
          'CamExecuteType.code=CamExecuteType.code, CamExecuteType.param=CamExecuteType.param', 'flight_task',
          'UI 선택과 실제 수행의 연결 확인 전'),
+        # 항목 첫 줄 앞의 시각(log_clock)
+        ('android.app_log', 'FlightRevGps', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'FlightRevRcValue', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'FlightRevRecord', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'FlightRevState', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'CamRevVisionTarget', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'CameraKey', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'CamRevExecuteAIParam', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'CameraAiControl', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'FlightRevFlyCtrl', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'WarningFragment', 'log_clock', 'raw_sample_time', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.id', 'media_id', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.oldname', 'file_name', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.localabspath', 'file_path', None),
@@ -97,6 +109,7 @@ ROWS = {
     'ios': [
         ('ios.flight_log', 'flight_log_header', 'dsn', 'aircraft_sn', None),
         ('ios.flight_log', 'flight_log_header', 'av', 'app_version', None),
+        ('ios.flight_log', 'flight_log_header', 't', 'raw_sample_time', None),
         ('ios.flight_log', 'state_sample', 'sample_tick_us', 'raw_sample_time', None),
         ('ios.flight_log', 'state_sample', 'latitude_raw', 'raw_latitude', None),
         ('ios.flight_log', 'state_sample', 'longitude_raw', 'raw_longitude', None),
@@ -116,6 +129,15 @@ ROWS = {
         ('ios.app_log', 'cam_msg_0x68_rx', 'result_code=result_code, mode_code=mode_code', 'request_result', None),
         ('ios.app_log', 'cam_msg_0xCC_rx',
          'bboxes[].x=x, bboxes[].y=y, bboxes[].width=width, bboxes[].height=height', 'target_bbox', None),
+        # 항목 첫 줄 앞의 시각(log_clock)
+        ('ios.app_log', 'phoneType', 'log_clock', 'raw_sample_time', None),
+        ('ios.app_log', '飞机飞行状态变化', 'log_clock', 'raw_sample_time', None),
+        ('ios.app_log', '告警刷新', 'log_clock', 'raw_sample_time', None),
+        ('ios.app_log', 'cam_msg_0x68_tx', 'log_clock', 'raw_sample_time', None),
+        ('ios.app_log', 'cam_msg_0x68_rx', 'log_clock', 'raw_sample_time', None),
+        ('ios.app_log', 'cam_msg_0xCC_rx', 'log_clock', 'raw_sample_time', None),
+        ('ios.app_log', 'file_list', 'log_clock', 'raw_sample_time', None),
+        ('ios.app_log', 'GalleryData_file_name', 'log_clock', 'raw_sample_time', None),
         ('ios.app_log', 'file_list', 'file_list[].filepath', 'file_path', None),
         ('ios.app_log', 'file_list', 'file_list[].mediatype', 'media_type', None),
         ('ios.app_log', 'file_list', 'file_list[].timeinfo', 'media_endtime', None),
@@ -131,9 +153,10 @@ ROWS = {
 # Row conditions of the "행" column that the record kind alone does not express.
 ROW_CONDITIONS = {
     ('android.app_log', 'WarningFragment', 'warning_event'): ('action', '添加告警'),
+    ('android.app_log', 'WarningFragment', 'raw_sample_time'): ('action', '添加告警'),
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): ('subMsgID', '4'),
 }
-NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 41, 'ios': 28}   # rows above (CAMLinux rows are not parsed yet)
+NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 52, 'ios': 37}   # rows above (CAMLinux rows are not parsed yet)
 
 # Examples written in the Notion page (5. JSONL 전달 구조): locator -> {common field: raw value}.
 EXAMPLES = {
