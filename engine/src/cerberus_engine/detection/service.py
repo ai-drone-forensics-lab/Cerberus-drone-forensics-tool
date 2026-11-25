@@ -66,7 +66,7 @@ def detect_artifacts(
     available_profiles: Collection[ProfileVersion] = (),
     prefix_budget_bytes: int = _DEFAULT_PREFIX_BUDGET,
 ) -> DetectionResult:
-    """Save detection results using the profile versions reported by the runtime."""
+    """Audit candidates and save targets with a selected profile."""
     if prefix_budget_bytes < 0:
         raise ValueError("The structure search budget cannot be negative.")
     case.require_open()
@@ -918,8 +918,10 @@ def _inspect_candidate(
         return _outcome(file, detail, "UNCONFIRMED", "FORMAT_UNCONFIRMED")
 
     model_observation = input_conditions.get(rule.model_condition) if rule.model_condition else None
+    format_variant = probe.details.get("format_variant")
     profile, profile_issue, profile_candidates = select_profile(
         rule.key, probe.version, aircraft_model, profiles, available_profiles, model_observation=model_observation,
+        data_format=probe.format, format_variant=format_variant,
     )
     members, relations, gaps = _companions(
         file, rule.companions, profile.companions if profile is not None else (), probe, inventory, workspace, siblings,
@@ -930,6 +932,8 @@ def _inspect_candidate(
         profile_available=profile_issue is None,
         companions=gaps,
     )
+    if format_variant is not None:
+        detail["format_variant"] = format_variant
     if model_observation is not None:
         detail["model_evidence"] = model_observation
     confirmed_model = model_observation.get("model") if model_observation and model_observation.get("status") == "identified" else None

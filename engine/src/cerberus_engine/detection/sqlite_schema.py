@@ -19,10 +19,12 @@ _PROGRESS_CHECKS = 200
 _WAL_COPY_LIMIT = 128 * 1024 * 1024
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
+type DeclaredTypes = Mapping[str, Mapping[str, str | tuple[str, ...]]]
+
 
 def _schema_gaps(
     path: Path, required: dict[str, tuple[str, ...]],
-    declared_types: Mapping[str, Mapping[str, str]],
+    declared_types: DeclaredTypes,
     primary_keys: Mapping[str, Collection[str]],
     not_null: Mapping[str, Collection[str]],
 ) -> tuple[list[str], dict[str, list[str]], dict[str, list[str]]]:
@@ -62,8 +64,10 @@ def _schema_gaps(
             differences = []
             for column, expected in declared_types.get(table, {}).items():
                 actual = definitions.get(column.translate(_ASCII_LOWER), ("", 0, 0))[0]
-                if " ".join(actual.upper().split()) != " ".join(expected.upper().split()):
-                    differences.append(f"{column} requires declared type {expected}.")
+                allowed = (expected,) if isinstance(expected, str) else expected
+                actual_type = " ".join(actual.upper().split())
+                if not any(actual_type == " ".join(declaration.upper().split()) for declaration in allowed):
+                    differences.append(f"{column} requires declared type {' or '.join(allowed)}.")
             if table in primary_keys:
                 actual_pk = tuple(name for name, values in sorted(definitions.items(), key=lambda item: item[1][2])
                                   if values[2])
@@ -83,7 +87,7 @@ def sqlite_schema_rule(
     tables: Mapping[str, Collection[str]],
     version: str | None = None,
     match: Callable[[str, tuple[str, ...]], MatchStage | Sequence[MatchStage] | None] | None = None,
-    declared_types: Mapping[str, Mapping[str, str]] | None = None,
+    declared_types: DeclaredTypes | None = None,
     primary_keys: Mapping[str, Collection[str]] | None = None,
     not_null: Mapping[str, Collection[str]] | None = None,
 ) -> DetectionRule:

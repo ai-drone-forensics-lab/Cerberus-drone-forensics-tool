@@ -178,7 +178,7 @@ def _malformed_plist_probe() -> FormatProbe:
 
 def plist_preferences_check(
     *, embedded_key: str, embedded_fields: Mapping[str, type], preference_groups: tuple[Mapping[str, type], ...],
-    container_identifier: str, integer_list: str | None = None,
+    container_identifier: str, integer_list: str | None = None, identify_variant: bool = False,
 ) -> Callable[[BinaryIO, Path], FormatProbe]:
     def check(stream: BinaryIO, _path: Path) -> FormatProbe:
         value = _load_plist(stream)
@@ -198,12 +198,17 @@ def plist_preferences_check(
             items = value.get(integer_list)
             if isinstance(items, list) and all(type(item) is int for item in items):
                 matched.append(integer_list)
-        if value.get("MCMMetadataIdentifier") == container_identifier:
+        has_preferences = bool(matched)
+        has_container_identifier = value.get("MCMMetadataIdentifier") == container_identifier
+        if has_container_identifier:
             matched.append("MCMMetadataIdentifier")
         if matched:
+            details: dict[str, object] = {"matched_keys": sorted(set(matched))}
+            if identify_variant and has_preferences != has_container_identifier:
+                details["format_variant"] = "preferences" if has_preferences else "container_metadata"
             return FormatProbe(
                 "plist", None, "identified", "The plist contains supported properties of the expected type.",
-                details={"matched_keys": sorted(set(matched))},
+                details=details,
             )
         return FormatProbe(None, None, "unknown", "The plist has no matching typed property or container identifier.")
 
@@ -348,10 +353,14 @@ def plist_array_check(
 
 
 def timed_caption_check(
-    *, measurements: tuple[tuple[str, str], ...], coordinate_key: str,
+    *, measurements: tuple[tuple[str, str], ...], coordinate_key: str, allow_surrounding_text: bool = False,
 ) -> Callable[[BinaryIO, Path], FormatProbe]:
     measurements_re = "[ \t]+".join(rf"{re.escape(key)}:[ \t]*{_NUMBER}[ \t]*{re.escape(unit)}" for key, unit in measurements)
-    body = re.compile(rf"{measurements_re}[ \t]+{re.escape(coordinate_key)}:[ \t]*\({_NUMBER},[ \t]*{_NUMBER}\)")
+    telemetry = rf"{measurements_re}[ \t]+{re.escape(coordinate_key)}:[ \t]*\({_NUMBER},[ \t]*{_NUMBER}\)"
+    if allow_surrounding_text:
+        matches_body = re.compile(rf"(?<!\S){telemetry}(?!\S)").search
+    else:
+        matches_body = re.compile(telemetry).fullmatch
 
     def check(stream: BinaryIO, _path: Path) -> FormatProbe:
         sample = stream.read(_LIMIT + 1)
@@ -369,7 +378,7 @@ def timed_caption_check(
                 lines = lines[1:]
             if len(lines) < 2 or not (time := _CUE_LINE.fullmatch(lines[0])) or time[1] > time[2]:
                 continue
-            if any(body.fullmatch(line.strip()) for line in lines[1:]):
+            if any(matches_body(line.strip()) for line in lines[1:]):
                 return FormatProbe(
                     "srt", None, "identified", "A timed caption contains all required telemetry tokens in one cue.",
                     details={"sample_limited": limited},

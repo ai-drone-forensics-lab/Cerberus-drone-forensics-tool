@@ -191,6 +191,12 @@ def settings_probe(*paths: str) -> Callable[[BinaryIO, Path], FormatProbe]:
     return probe
 
 
+def has_account_signature(prefix: bytes) -> bool:
+    if not prefix.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{"):
+        return False
+    return any(f'"{key.split(".", 1)[0]}"'.encode("utf-8") in prefix for key in _ACCOUNT_KEYS)
+
+
 def probe_account(stream: BinaryIO, _path: Path) -> FormatProbe:
     sample = stream.read(_SAMPLE_BYTES + 1)
     if len(sample) > _SAMPLE_BYTES:

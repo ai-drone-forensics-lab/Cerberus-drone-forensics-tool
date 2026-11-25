@@ -79,6 +79,8 @@ class DetectionRule:
 
 @dataclass(frozen=True, slots=True)
 class ParserProfile:
+    """Bind a parser to an artifact format."""
+
     key: str
     version: str
     artifact_key: str
@@ -86,6 +88,9 @@ class ParserProfile:
     aircraft_model: str | None = None
     manufacturer: str | None = None
     companions: tuple[CompanionRule, ...] = ()
+    # None leaves that selector unrestricted.
+    data_format: str | None = None
+    format_variant: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

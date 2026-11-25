@@ -22,6 +22,9 @@ from .tracking_settings import tracking_settings_check, tracking_settings_signat
 _HOVER_PACKAGE = "com.zerozerorobotics.hover"
 _ATOM_ANDROID = "com.ipotensic.atom"
 _ATOM_IOS = "com.ipotensic.potensiceve"
+_ATOM_DUMPSYS_HEADER = re.compile(
+    rb"^[ \t]*Package \[com\.ipotensic\.atom\](?: \([0-9a-fA-F]+\))?:[ \t]*\r?$", re.M,
+)
 _URL_CACHE_TABLES = {
     "cfurl_cache_response": ["entry_ID", "version", "hash_value", "storage_policy", "request_key", "time_stamp",
                              "partition"],
@@ -36,8 +39,9 @@ def _native_signature(prefix: bytes) -> bool:
     return len(prefix) >= 4 and prefix[0] == 0 and prefix[3:].lstrip().startswith(b"{")
 
 
-def _incoming_apk(prefix: bytes) -> bool:
-    return prefix.startswith((b"\x03\x00\x08\x00", b"PK\x03\x04")) or b"Package [com.ipotensic.atom]" in prefix
+def _dumpsys_signature(prefix: bytes) -> bool:
+    text = prefix.removeprefix(b"\xef\xbb\xbf")
+    return not text.startswith(b"PK") and b"\0" not in text and _ATOM_DUMPSYS_HEADER.search(text) is not None
 
 
 def _url_cache_context(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
@@ -287,7 +291,6 @@ ARTIFACTS = (
     Artifact(
         "POT03",
         paths=("storage/emulated/0/android/data/com.ipotensic.atom/files/flightreplay/*.txt", "files/flightreplay/*.txt"),
-        names=("*.txt",),
         kind="binary",
         evidence={"frames": [{
             "magic_hex": "00", "header_size": 3, "length_offset": 1, "length_size": 2, "body_prefixes": ["7b"],
@@ -297,6 +300,7 @@ ARTIFACTS = (
         check=native_log_check(header_values={"lv": 2, "av": "3.4.2", "fv": "4.5.2"},
                                lengths={1: 52, 3: 34, 4: 68}, version="native-lv2"),
         note="Observed av=3.4.2, fv=4.5.2, and a 68-byte type 4 body. The type 0 length is variable.",
+        version="2",
     ),
     Artifact(
         "POT04",
@@ -344,7 +348,6 @@ ARTIFACTS = (
     Artifact(
         "POT08",
         paths=("documents/flightlogfiles/*/*.txt",),
-        names=("*.txt",),
         kind="binary",
         evidence={"frames": [{
             "magic_hex": "00", "header_size": 3, "length_offset": 1, "length_size": 2, "body_prefixes": ["7b"],
@@ -354,18 +357,16 @@ ARTIFACTS = (
         check=native_log_check(header_values={"lv": 0, "av": "2.0.4(501)", "fv": "4.5.2"},
                                lengths={1: 52, 3: 34, 4: 71}, version="native-lv0"),
         note="Observed av=2.0.4(501), fv=4.5.2, and a 71-byte type 4 body. The type 0 length is variable.",
+        version="2",
     ),
     Artifact(
         "POT09",
-        paths=(
-            "data/app/~~*/com.ipotensic.atom-*/base.apk",
-            "data/app/~~*/com.ipotensic.atom-*/base.apk/androidmanifest.xml", "meta/dumpsys_package.txt",
-        ),
-        names=("base.apk", "dumpsys_package.txt"),
+        paths=("meta/dumpsys_package.txt",),
+        names=("dumpsys_package.txt",),
         kind="text",
-        formats=("zip", "xml"),
-        signature=_incoming_apk,
-        check=android_package_check(_ATOM_ANDROID),
+        signature=_dumpsys_signature,
+        check=android_package_check(_ATOM_ANDROID, include_manifest=False),
+        version="2",
     ),
     Artifact(
         "POT10",
@@ -376,10 +377,11 @@ ARTIFACTS = (
         check=plist_preferences_check(
             embedded_key="accountUserInfo", embedded_fields={"mail": str, "userId": int},
             preference_groups=({"preAcount": str}, {"preAccountWay": int}),
-            container_identifier=_ATOM_IOS, integer_list="connectDeviceID",
+            container_identifier=_ATOM_IOS, integer_list="connectDeviceID", identify_variant=True,
         ),
         context_check=_ATOM_IOS_CONTEXT,
         note="The stored-location settings shape is outside the typed account and container checks.",
+        version="2",
     ),
     Artifact(
         "POT11",
@@ -436,7 +438,8 @@ ARTIFACTS = (
         kind="text",
         evidence={"marker_groups": [[" --> ", "H:", "D:", "HS:", "DS:", "GPS:("]]},
         check=timed_caption_check(measurements=(("H", "m"), ("D", "m"), ("HS", "m/s"), ("DS", "m/s")),
-                                  coordinate_key="GPS"),
+                                  coordinate_key="GPS", allow_surrounding_text=True),
+        version="2",
     ),
     Artifact(
         "POT16",
@@ -446,9 +449,10 @@ ARTIFACTS = (
         evidence={
             "tables": {"media_info": ["ID", "key", "mtype", "time", "path"]},
             "declared_types": {"media_info": {"ID": "INTEGER", "key": "INT", "mtype": "INT",
-                                               "time": "UNSIGNED BIGINT", "path": "VARCHAR"}},
+                                               "time": "UNSIGNED BIGINT", "path": ("VARCHAR", "VARCHAR(255)")}},
             "primary_keys": {"media_info": ("ID",)}, "not_null": {"media_info": ("path",)},
         },
+        version="2",
     ),
     Artifact(
         "POT17",

@@ -130,12 +130,14 @@ def _apk_manifest(stream: BinaryIO) -> bytes | None:
         return None
 
 
-def android_package_check(package: str) -> Callable[[BinaryIO, Path], FormatProbe]:
+def android_package_check(package: str, *, include_manifest: bool = True) -> Callable[[BinaryIO, Path], FormatProbe]:
     header = re.compile(rf"^(?P<indent>[ \t]*)Package \[{re.escape(package)}\](?: \([0-9a-fA-F]+\))?:[ \t]*$")
     property_line = re.compile(r"^[ \t]+[A-Za-z][\w.]*[ \t]*=")
 
     def check(stream: BinaryIO, _path: Path) -> FormatProbe:
         prefix = stream.read(4)
+        if not include_manifest and (prefix.startswith(b"PK") or prefix == _BINARY_XML):
+            return FormatProbe(None, None, "unknown", "No supported dumpsys Package block matched the package.")
         if prefix == b"PK\x03\x04":
             manifest = _apk_manifest(stream)
             if manifest is not None and manifest.startswith(_BINARY_XML) and _manifest_package(manifest) == package:
@@ -148,8 +150,8 @@ def android_package_check(package: str) -> Callable[[BinaryIO, Path], FormatProb
         if prefix == _BINARY_XML:
             if len(data) <= _LIMIT and _manifest_package(data) == package:
                 return FormatProbe("android-binary-xml", None, "identified", "The compiled manifest root names the package.")
-        elif data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<") and len(data) <= _LIMIT:
-            if b"<!DOCTYPE" not in data.upper():
+        elif (len(data) <= _LIMIT or not include_manifest) and data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<"):
+            if include_manifest and b"<!DOCTYPE" not in data.upper():
                 try:
                     root = ET.fromstring(data)
                 except ET.ParseError:
@@ -179,6 +181,8 @@ def android_package_check(package: str) -> Callable[[BinaryIO, Path], FormatProb
                         return FormatProbe(
                             "text", None, "identified", "An exact dumpsys Package block names the package.",
                         )
-        return FormatProbe(None, None, "unknown", "No supported manifest or dumpsys block matched the package.")
+        basis = ("No supported manifest or dumpsys block matched the package." if include_manifest
+                 else "No supported dumpsys Package block matched the package.")
+        return FormatProbe(None, None, "unknown", basis)
 
     return check

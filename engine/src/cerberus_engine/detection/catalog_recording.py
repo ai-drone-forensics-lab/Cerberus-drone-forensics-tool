@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 from .catalog_types import Artifact
 from .models import DetectionContext, FormatProbe
 from .recording_checks import (
-    has_box_signature, json_signature, probe_account, probe_account_plist, probe_additional_log, probe_box,
+    has_account_signature, has_box_signature, json_signature, probe_account, probe_account_plist, probe_additional_log, probe_box,
     probe_playback, settings_probe,
 )
 from .recording_media_checks import has_realm_signature, probe_image_or_video, probe_jpeg, probe_realm
@@ -55,16 +55,21 @@ def _source_paths(context: DetectionContext) -> tuple[tuple[str, ...], ...]:
     return (source + current, current, *linked)
 
 
-def _app_scope(platform: str, *roles: str) -> Callable[[DetectionContext, FormatProbe], FormatProbe]:
+def _app_scope(
+    platform: str, *roles: str, structure_requires_package: bool = False,
+) -> Callable[[DetectionContext, FormatProbe], FormatProbe]:
     package = _ANDROID_PACKAGE if platform == "android" else _IOS_DOMAIN
     directories = tuple(dict.fromkeys(role.rsplit("/", 1)[0] + "/*" for role in roles))
 
     def check(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
-        paths = _source_paths(context)
-        if any(package in path and any(_matches(path, directory) for directory in directories) for path in paths):
+        package_paths = tuple(path for path in _source_paths(context) if package in path)
+        if any(_matches(path, directory) for path in package_paths for directory in directories):
             return replace(probe, confirmed_platform=platform, details={**probe.details, "app_scope": package})
+        details = {**probe.details, "hold_kind": "missing_acquisition_context"}
+        if structure_requires_package and not package_paths:
+            details["condition_structure_match"] = False
         return replace(probe, status="pending", basis="The registered path does not establish the expected app scope.",
-                       details={**probe.details, "hold_kind": "missing_acquisition_context"})
+                       details=details)
 
     return check
 
@@ -127,11 +132,14 @@ ARTIFACTS = (
         requirements=_PROCESSING, context_check=_app_scope("ios", _IOS_SETTINGS),
     ),
     Artifact(
-        "FIM06", paths=("shared_prefs/spstoremanager.xml",), names=("spstoremanager.xml",), kind="xml",
-        formats=("xml", "json"),
+        "FIM06",
+        paths=("shared_prefs/spstoremanager.xml", f"{_ANDROID_PACKAGE}/shared_prefs/*.xml",
+               f"*_{_ANDROID_PACKAGE}/shared_prefs/*.xml"),
+        names=("spstoremanager.xml",), kind="xml",
         check=probe_account,
-        signature=lambda prefix: prefix.removeprefix(b"\xef\xbb\xbf").lstrip().startswith((b"<", b"{")),
+        signature=has_account_signature,
         note="A file-level original link does not establish the corresponding account entry.",
+        version="2",
     ),
     Artifact(
         "FIM07", paths=_IOS_PREFERENCES, names=("setting.plist", "userinfo.plist"), kind="plist",
@@ -149,8 +157,10 @@ ARTIFACTS = (
     ),
     Artifact(
         "FIM10", paths=(_IOS_MEDIA,), names=("media-v1.0.0-db.realm",), kind="realm",
-        check=probe_realm, signature=has_realm_signature, context_check=_app_scope("ios", _IOS_MEDIA),
+        check=probe_realm, signature=has_realm_signature,
+        context_check=_app_scope("ios", _IOS_MEDIA, structure_requires_package=True),
         note="Preserve the Realm file reference and format evidence. The specification selects no object fields.",
+        version="2",
     ),
     Artifact(
         "FIM11", paths=_ADDITIONAL_PATHS, names=("*.fc", "*.relay", "*.ar1002"), kind="binary",

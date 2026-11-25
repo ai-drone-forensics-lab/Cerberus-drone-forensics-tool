@@ -39,11 +39,17 @@ def select_profile(
     profiles: Sequence[ParserProfile],
     available: Collection[ProfileVersion],
     *, model_observation: dict | None = None,
+    data_format: str | None = None,
+    format_variant: str | None = None,
 ) -> tuple[ParserProfile | None, str | None, list[ProfileVersion]]:
     observed = model_observation.get("model") if model_observation and model_observation.get("status") == "identified" else None
     observed_name = _model_name(observed) if observed else None
-    profiles_for_format = [profile for profile in profiles
-                           if profile.artifact_key == artifact_key and profile.format_version == format_version]
+    profiles_for_format = [
+        profile for profile in profiles
+        if profile.artifact_key == artifact_key and profile.format_version == format_version
+        and (profile.data_format is None or profile.data_format == data_format)
+        and (profile.format_variant is None or profile.format_variant == format_variant)
+    ]
     model_restricted = []
     matching = []
     for profile in profiles_for_format:
@@ -71,6 +77,10 @@ def select_profile(
     eligible = installed or matching
     model_specific = [profile for profile in eligible if profile.aircraft_model is not None]
     preferred = model_specific or eligible
+    format_specific = [profile for profile in preferred if profile.data_format is not None]
+    preferred = format_specific or preferred
+    variant_specific = [profile for profile in preferred if profile.format_variant is not None]
+    preferred = variant_specific or preferred
     candidates = [(profile.key, profile.version) for profile in preferred]
     if len(preferred) != 1:
         return None, "PROFILE_AMBIGUOUS", candidates
