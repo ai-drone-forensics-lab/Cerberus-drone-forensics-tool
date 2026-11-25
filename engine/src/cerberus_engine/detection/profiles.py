@@ -42,6 +42,7 @@ def select_profile(
     data_format: str | None = None,
     format_variant: str | None = None,
 ) -> tuple[ParserProfile | None, str | None, list[ProfileVersion]]:
+    """Rank matches by availability, model, format, then variant."""
     observed = model_observation.get("model") if model_observation and model_observation.get("status") == "identified" else None
     observed_name = _model_name(observed) if observed else None
     profiles_for_format = [
