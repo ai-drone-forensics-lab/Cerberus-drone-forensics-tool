@@ -105,7 +105,8 @@ def record_parse_runs(evidence_path, mapped):
 def expected_rows(d, profile, kind):
     """{(table, occurrence): {column: (처리, observation)}} by the row rule of Notion 3-5.
 
-    An array element forms its own row and a column that occurs again starts the next row; occurrence counts
+    An array element forms its own row, so does an entry time that is kept apart, and a column that occurs again
+    starts the next row; occurrence counts
     the rows of a table inside the record from 0. Written here apart from normalization/rows.py.
     """
     tables, unlisted = {}, []
@@ -116,11 +117,12 @@ def expected_rows(d, profile, kind):
             continue
         f = o['source_fields'][0]
         element = (canonical(f.get('parent_ref')), f['array_index']) if 'array_index' in f else None
-        for table, column, how, _ in listed:
+        for table, column, how, arg in listed:
             same = tables.setdefault(table, [])
-            row = next((r for r in same if r[0] == element and column not in r[1]), None)
+            group = (element, arg if how == 'entry' else None)
+            row = next((r for r in same if r[0] == group and column not in r[1]), None)
             if row is None:
-                row = (element, {})
+                row = (group, {})
                 same.append(row)
             row[1][column] = (how, o)
     return {(t, i): cols for t, rows in tables.items() for i, (_, cols) in enumerate(rows)}, unlisted
