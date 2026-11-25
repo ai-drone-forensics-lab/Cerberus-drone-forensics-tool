@@ -1,11 +1,22 @@
-# Reads Evidence DB file entries through dfVFS using only file_entry.vfs_path_spec.
+# Reads the files of a parsing target. DfvfsReader opens them through dfVFS using only
+# file_entry.vfs_path_spec.
 import json
+from dataclasses import dataclass
 
 from dfvfs.lib import definitions
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context, resolver
 
-from .checks import Sample
+
+@dataclass
+class Sample:
+    data: bytes | None
+    link: str | None
+    is_file: bool
+    is_link: bool
+    modification_time: str | None = None   # as recorded by the source file system, read through dfVFS
+    type_chain: tuple = ()                 # dfVFS type indicators from the file up to the OS layer
+
 
 _TYPES = {
     'OS': definitions.TYPE_INDICATOR_OS,

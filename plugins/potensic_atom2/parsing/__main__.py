@@ -5,8 +5,8 @@ import json
 import sqlite3
 import sys
 
-from ..detection.file_access import DfvfsReader
 from . import ParseFailed, parse_target, targets_from_db
+from .file_access import DfvfsReader
 
 
 def main():
@@ -18,7 +18,7 @@ def main():
     reader, fat_cache = DfvfsReader(), {}
     out = open(args.out, 'w', encoding='utf-8', newline='\n') if args.out else None
     failed = 0
-    for t in targets_from_db(con, reader):
+    for t in targets_from_db(con):
         if t.status != 'READY':
             print(f'  skip  {t.status:28s}  {t.primary.logical_path}')
             continue

@@ -1,6 +1,7 @@
 # Identity of the Atom2 parsing profiles (spec 5.5): profile_id and profile_revision by profile key.
-# Kept apart from parsing/profiles.py so that detection writes parsing_target.profile_key and profile_version
-# without loading the parsers. The strings are plugin-defined; no shared registry exists yet.
+# Kept apart from parsing/profiles.py so that the ids can be read without loading the parsers. The engine's
+# detection writes them to parsing_target.profile_key and profile_version. The strings are plugin-defined; no
+# shared registry exists yet.
 PREFIX = 'potensic.atom2.'
 
 # profile key -> profile_revision. A revision goes up when the fields, types or record boundaries that are read change.
