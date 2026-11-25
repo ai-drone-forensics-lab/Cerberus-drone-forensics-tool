@@ -186,8 +186,11 @@ def source_ref(con, target):
     return src
 
 
-def parse_target(con, target, reader, fat_cache=None, notes=None):
-    """Yields ParsedRecord objects of one READY target. Raises ParseFailed when the input must stop."""
+def finisher(con, target):
+    """complete(sequence, raw) -> ParsedRecord for the records of one READY target: identity, order and source.
+
+    Raises ParseFailed when the target cannot be read at all.
+    """
     if target.status != 'READY':
         raise ParseFailed('UNSUPPORTED_FORMAT', f'target is {target.status}', target_fingerprint=target.fingerprint)
     if target.profile is None:
@@ -203,17 +206,31 @@ def parse_target(con, target, reader, fat_cache=None, notes=None):
                 'read_roles': [m.role for m in sorted(target.members, key=lambda m: m.role != 'primary')
                                if m.role.lower() in ('primary', 'wal')]}
     is_db = target.profile.db
-    src = _Source(target, reader, {} if fat_cache is None else fat_cache)
     source = source_ref(con, target)
     prof = target.profile
+
+    def complete(sequence, raw):
+        return finish(raw, profile_id=prof.profile_id, profile_revision=prof.revision, sequence=sequence, source=source,
+                      file_entry_id=target.primary.file_entry_id.hex(),
+                      content_id=target.fingerprint if (multi or is_db) else target.primary.sha256,
+                      snapshot_id=target.fingerprint if is_db else None, snapshot=snapshot if is_db else None)
+    return complete
+
+
+def raw_records(target, reader, fat_cache=None, notes=None):
+    """The RawRecord objects of one target as its profile parser yields them."""
+    src = _Source(target, reader, {} if fat_cache is None else fat_cache)
     try:
-        for seq, raw in enumerate(prof.parse(src)):
-            yield finish(raw, profile_id=prof.profile_id, profile_revision=prof.revision, sequence=seq, source=source,
-                         file_entry_id=target.primary.file_entry_id.hex(),
-                         content_id=target.fingerprint if (multi or is_db) else target.primary.sha256,
-                         snapshot_id=target.fingerprint if is_db else None, snapshot=snapshot if is_db else None)
+        yield from target.profile.parse(src)
     except FileRejected as ex:
         raise ParseFailed(ex.code, str(ex), file=target.primary.logical_path, **ex.details) from None
     finally:
         if notes is not None:
             notes.extend(src.notes)
+
+
+def parse_target(con, target, reader, fat_cache=None, notes=None):
+    """Yields ParsedRecord objects of one READY target. Raises ParseFailed when the input must stop."""
+    complete = finisher(con, target)
+    for seq, raw in enumerate(raw_records(target, reader, fat_cache, notes)):
+        yield complete(seq, raw)

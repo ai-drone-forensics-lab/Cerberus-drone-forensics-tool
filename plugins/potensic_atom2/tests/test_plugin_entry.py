@@ -28,8 +28,10 @@ class PluginEntryTest(unittest.TestCase):
         self.assertEqual({(p.profile_key, p.profile_version) for p in loaded}, expected)
         for plugin in loaded:
             self.assertEqual(plugin.plugin_id, 'potensic_atom2')
-            self.assertEqual([(e.file_role, e.reader_id, callable(e.file_decoder)) for e in plugin.extractions],
-                             [('primary', 'decoder-v1', True)])
+            extractions = [(e.file_role, e.reader_id, callable(e.file_decoder)) for e in plugin.extractions]
+            # the main file last; before it only the WAL of a SQLite target
+            self.assertEqual(extractions[-1], ('primary', 'decoder-v1', True))
+            self.assertIn(extractions[:-1], ([], [('wal', 'decoder-v1', True)]))
             self.assertEqual(len(plugin.detection_bindings), 1)
             self.assertRegex(plugin.detection_bindings[0].artifact_key, r'^POT\d\d$')
 
