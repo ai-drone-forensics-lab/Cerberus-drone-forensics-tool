@@ -1,0 +1,2 @@
+"""DJI plugin tests."""
+
