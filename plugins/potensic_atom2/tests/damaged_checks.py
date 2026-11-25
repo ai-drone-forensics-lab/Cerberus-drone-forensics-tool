@@ -2,10 +2,18 @@
 # them, and the result must follow the rules: the damaged record carries the problem (or the input stops when its
 # records cannot be found or a limit is passed), every other record stays as in the clean run, and all records still
 # satisfy the JSONL contract.
+#
+# The [engine DB] checks at the end give a real target the shape it has in an Evidence DB written by the engine.
+import json
 import re
+import tempfile
 from dataclasses import replace
 
+from dfvfs.path import factory as path_spec_factory
+from dfvfs.serializer.json_serializer import JsonPathSpecSerializer
+
 from potensic_atom2.parsing import ParseFailed, parse_target
+from potensic_atom2.parsing.file_access import EngineReader, path_spec_from_json
 
 
 class PatchedReader:
@@ -184,3 +192,96 @@ def run(rep, fixture, ready, by_target, reader, con, check_record):
                 note = f'record {idx}: {status}, {code}; other {len(got) - 1} records unchanged'
         rep.row(fixture, f'[damaged] {name}', 'FAIL' if problems else 'PASS', '-', '-',
                 f'{problems[:2]}' if problems else note)
+    engine_layout(rep, fixture, ready, by_target, reader, con)
+
+
+# ---- Evidence DB written by the engine ----
+# The engine writes companion roles in lower case (wal), names a file read from a disk image by an identifier and
+# keeps its path inside the volume in the locator, and serves content from working copies. Each check gives a real
+# target that shape in memory and runs the profile on it.
+
+class _VolumeFromLocator:
+    """Reader whose volume() goes through EngineReader with an engine locator of the same file."""
+
+    def __init__(self, base, locator):
+        self.base, self.locator, self.engine = base, locator, EngineReader('.')
+
+    def volume(self, vfs_path_spec):
+        return self.engine.volume(self.locator)
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+
+def _engine_locator(vfs_path_spec, with_path):
+    spec = path_spec_from_json(vfs_path_spec)
+    by_identifier = path_spec_factory.Factory.NewPathSpec(spec.type_indicator, inode=1, parent=spec.parent)
+    metadata = {'path_spec': json.loads(JsonPathSpecSerializer.WriteSerialized(by_identifier))}
+    if with_path:
+        metadata['internal_path'] = spec.location.replace('/', '\\')
+    return json.dumps({'link_target': None, 'work_relative_path': None, 'metadata': metadata})
+
+
+def _attempt(con, target, reader):
+    try:
+        return [r.to_dict() for r in parse_target(con, target, reader, {})], None
+    except ParseFailed as ex:
+        return None, ex.error()
+
+
+def _first(ready, key):
+    return next((t for t in ready if t.profile and t.profile.key == key), None)
+
+
+def engine_layout(rep, fixture, ready, by_target, reader, con):
+    def row(name, problems, note):
+        rep.row(fixture, f'[engine DB] {name}', 'FAIL' if problems else 'PASS', '-', '-',
+                f'{problems[:2]}' if problems else note)
+
+    if fixture == 'ios-001':
+        t, problems, note = _first(ready, 'ios.cache_db'), [], ''
+        if t is None or not any(m.role == 'WAL' for m in t.members):
+            problems.append('no Cache.db target with a WAL member')
+        else:
+            clean = [d['parsed_snapshot'] for d in by_target[t.target_id]]
+            lower, error = _attempt(con, replace(t, members=[replace(m, role=m.role.lower()) for m in t.members]), reader)
+            alone, _ = _attempt(con, replace(t, members=[m for m in t.members if m.role == 'primary']), reader)
+            if error or [d['parsed_snapshot'] for d in lower] != clean:
+                problems.append(f'records differ from the run with role WAL: {error or ""}')
+            elif 'wal' not in lower[0]['record_ref']['snapshot']['read_roles']:
+                problems.append(f'read_roles {lower[0]["record_ref"]["snapshot"]["read_roles"]}')
+            differs = sum(a['parsed_snapshot'] != c for a, c in zip(alone or [], clean))
+            if not differs:
+                problems.append('the main file alone gives the same records, so the WAL is not shown to be read')
+            note = f'{len(clean)} records as with role WAL; the main file alone differs in {differs}'
+        row('companion role wal', problems, note)
+    if fixture == 'aircraft-001':
+        t, problems, note = _first(ready, 'aircraft.single_value'), [], ''
+        if t is None:
+            problems.append('no single value target')
+        else:
+            locator = json.dumps({'link_target': None, 'work_relative_path': 'missing/' + t.primary.logical_path[-12:],
+                                  'metadata': {}})
+            moved = replace(t, members=[replace(m, vfs_path_spec=locator) for m in t.members])
+            with tempfile.TemporaryDirectory() as empty:
+                got, error = _attempt(con, moved, EngineReader(empty))
+            if error is None or error['code'] != 'INPUT_READ_FAILED':
+                problems.append(f'expected the input to stop with INPUT_READ_FAILED, got {error or f"{len(got)} records"}')
+            note = f'input stopped: {error["code"]}: {error["message"][:70]}' if error else ''
+        row('working copy missing', problems, note)
+    if fixture == 'aircraft-002':
+        t = _first(ready, 'aircraft.dcim_mp4')
+        problems, note = ([], '') if t else (['no MP4 target'], '')
+        if t:
+            got, error = _attempt(con, t, _VolumeFromLocator(reader, _engine_locator(t.primary.vfs_path_spec, True)))
+            if error or got != by_target[t.target_id]:
+                problems.append(f'records differ from the clean run: {error or ""}')
+            note = 'directory entry found by metadata.internal_path, record as in the clean run'
+        row('path in the volume from the locator', problems, note)
+        problems, note = ([], '') if t else (['no MP4 target'], '')
+        if t:
+            got, error = _attempt(con, t, _VolumeFromLocator(reader, _engine_locator(t.primary.vfs_path_spec, False)))
+            if error is None or error['code'] != 'UNSUPPORTED_FORMAT':
+                problems.append(f'expected the input to stop with UNSUPPORTED_FORMAT, got {error or "records"}')
+            note = f'input stopped: {error["code"]}: {error["message"][:70]}' if error else ''
+        row('no path in the volume', problems, note)
