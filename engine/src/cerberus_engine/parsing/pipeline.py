@@ -87,7 +87,7 @@ def detect_and_parse_inputs(case, input_source_ids, registry, consume_record, *,
         raise fail("DETECTION_UNAVAILABLE", "Artifact detection must be installed in the engine.",
                    "parsing.pipeline") from error
     profiles = available_profiles(registry, runner=runner)
-    if parser_profiles is None and any(p.detection_bindings for p in registry.available()):
+    if parser_profiles is None:
         from cerberus_engine.plugin_runtime.detection import parser_profiles as bound_profiles
         parser_profiles = bound_profiles(registry, profiles)
     results = []

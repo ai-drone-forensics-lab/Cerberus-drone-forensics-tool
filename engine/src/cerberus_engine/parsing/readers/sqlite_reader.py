@@ -5,6 +5,9 @@ from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
+import json
+import struct
+import shutil
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -60,6 +63,40 @@ def _storage(value):
     if isinstance(value, bytes):
         return "blob"
     return "integer" if isinstance(value, int) else "real"
+
+
+def _query_digest(query, params):
+    def typed(value):
+        if value is None:
+            return ["null", None]
+        if type(value) is bool:
+            return ["boolean", value]
+        if type(value) is int:
+            return ["integer", str(value)]
+        if type(value) is float:
+            return ["float64", struct.pack(">d", value).hex()]
+        if isinstance(value, str):
+            return ["text", value]
+        if isinstance(value, bytes):
+            return ["blob", value.hex()]
+        raise fail("READER_INVALID_OPTIONS", "SQLite parameters must be scalar values.", "parser.readers.sqlite")
+    if isinstance(params, Mapping):
+        if any(not isinstance(k, str) for k in params):
+            raise fail("READER_INVALID_OPTIONS", "SQLite parameter names must be strings.", "parser.readers.sqlite")
+        values = ["named", [[k, typed(params[k])] for k in sorted(params)]]
+    else:
+        values = ["positional", [typed(v) for v in params]]
+    return hashlib.sha256(json.dumps([query, values], ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _value_bytes(value):
+    if isinstance(value, _UnreadableText):
+        return len(value.raw)
+    if isinstance(value, bytes):
+        return len(value)
+    if isinstance(value, str):
+        return len(value.encode("utf-8"))
+    return 8
 
 
 class SqliteReader:
@@ -118,17 +155,37 @@ class SqliteReader:
                        "parser.readers.sqlite")
         params = dict(params) if hasattr(params, "keys") else tuple(params)
         custom_query = query is not None
+        budgets = {
+            "max_cell_bytes": source.max_document_bytes,
+            "max_row_bytes": source.max_document_bytes,
+            "max_result_bytes": 256 * 1024**2,
+            "max_scratch_bytes": 2 * 1024**3,
+            "scratch_reserve_bytes": 256 * 1024**2,
+        }
+        for name, default in tuple(budgets.items()):
+            value = options.get(name, default)
+            if type(value) is not int or value <= 0:
+                raise fail("READER_INVALID_OPTIONS", "SQLite budgets must be positive integers.", "parser.readers.sqlite")
+            budgets[name] = value
+        budgets["max_cell_bytes"] = min(budgets["max_cell_bytes"], source.max_document_bytes)
+        budgets["max_row_bytes"] = min(budgets["max_row_bytes"], source.max_document_bytes)
+        result_bytes = 0
         source.check_cancel()
         cancelled = None
         try:
             with TemporaryDirectory(prefix="cerberus-sqlite-") as scratch:
                 scratch_main = Path(scratch) / source.path.name
-                source.copy_to(scratch_main)
+                expected_size = source.size + sum(Path(p).stat().st_size for p in source.companions.values())
+                if expected_size > budgets["max_scratch_bytes"]:
+                    raise fail("SQLITE_SCRATCH_LIMIT", "SQLite input exceeds the scratch budget.", "parser.readers.sqlite")
+                if shutil.disk_usage(scratch).free < expected_size + budgets["scratch_reserve_bytes"]:
+                    raise fail("SQLITE_SCRATCH_SPACE", "SQLite scratch storage has insufficient free space.", "parser.readers.sqlite")
+                copied = source.copy_to(scratch_main, max_bytes=budgets["max_scratch_bytes"])
                 companions = {}
                 for role in ("wal", "shm"):
                     companion = source.companions.get(role)
                     if companion is not None:
-                        source.copy_to(Path(str(scratch_main) + "-" + role), role)
+                        copied += source.copy_to(Path(str(scratch_main) + "-" + role), role, max_bytes=budgets["max_scratch_bytes"] - copied)
                         companions[role] = {"provided": True, "included_in_snapshot": True,
                                             "file_ref": source.companion_refs.get(role),
                                             "availability": source.companion_states.get(role, "registered-and-available")}
@@ -138,6 +195,7 @@ class SqliteReader:
                 companions["wal"]["page_use"] = "not_independently_measured"
                 with closing(sqlite3.connect(scratch_main.as_uri() + "?mode=ro", uri=True,
                                              isolation_level=None)) as db:
+                    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(budgets["max_cell_bytes"], budgets["max_row_bytes"]))
                     db.execute("PRAGMA query_only=ON")
                     db.execute("BEGIN")
                     if custom_query:
@@ -179,9 +237,17 @@ class SqliteReader:
                                 identity_positions = tuple(range(len(identity_columns)))
                                 names = columns
                                 field_start = len(identity_columns)
-                            query_hash = hashlib.sha256(query.encode("utf-8")).hexdigest()
+                            query_hash = _query_digest(query, params)
                             for row_index, row in enumerate(cursor):
                                 source.check_cancel()
+                                sizes = tuple(_value_bytes(v) for v in row)
+                                if any(size > budgets["max_cell_bytes"] for size in sizes):
+                                    raise fail("SQLITE_CELL_LIMIT", "SQLite cell exceeds the memory budget.", "parser.readers.sqlite")
+                                if sum(sizes) > budgets["max_row_bytes"]:
+                                    raise fail("SQLITE_ROW_LIMIT", "SQLite row exceeds the memory budget.", "parser.readers.sqlite")
+                                result_bytes += sum(sizes)
+                                if result_bytes > budgets["max_result_bytes"]:
+                                    raise fail("SQLITE_RESULT_LIMIT", "SQLite result exceeds the configured budget.", "parser.readers.sqlite")
                                 row_identity = {name: self._identity_value(row[position])
                                                 for name, position in zip(identity_columns, identity_positions)}
                                 locator = {"kind": "sqlite", "table": table, "row_index": row_index,
@@ -221,6 +287,9 @@ class SqliteReader:
         except sqlite3.Error as error:
             if cancelled is not None:
                 raise cancelled from error
+            if isinstance(error, sqlite3.DataError) or "too big" in str(error).lower():
+                raise fail("SQLITE_CELL_LIMIT" if budgets["max_cell_bytes"] < budgets["max_row_bytes"] else "SQLITE_ROW_LIMIT",
+                           "SQLite values exceed the memory budget.", "parser.readers.sqlite") from error
             code = "SQLITE_QUERY_NOT_READ_ONLY" if isinstance(error, sqlite3.DatabaseError) and (
                 "not authorized" in str(error) or "readonly" in str(error).lower()
             ) else "SQLITE_READ_FAILED"

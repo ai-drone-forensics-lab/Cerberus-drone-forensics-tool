@@ -2,6 +2,7 @@
 
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from collections.abc import Mapping
 import sys
 from uuid import uuid4
 
@@ -32,6 +33,11 @@ class PluginRegistry:
                (item.decoder is not None and not callable(item.decoder)) for item in plugin.extractions):
             raise fail("PLUGIN_INVALID_CONTRACT", "Extraction definition is invalid.", "plugin_runtime")
         for item in plugin.extractions:
+            if not isinstance(item.options, Mapping) or not isinstance(item.context, Mapping):
+                raise fail("PLUGIN_INVALID_CONTRACT", "Plugin options and context must be mappings.", "plugin_runtime")
+            companions = item.options.get("companions", {})
+            if (not isinstance(companions, Mapping) or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v for k, v in companions.items())):
+                raise fail("PLUGIN_INVALID_CONTRACT", "Companion roles must be named strings.", "plugin_runtime")
             callbacks = (item.decoder, item.decoder_with_context, item.file_decoder)
             if any(callback is not None and not callable(callback) for callback in callbacks) or sum(callback is not None for callback in callbacks) > 1:
                 raise fail("PLUGIN_INVALID_CONTRACT", "Choose one valid decoder interface per extraction.", "plugin_runtime")
@@ -93,6 +99,8 @@ class PluginRegistry:
             from cerberus_engine.parsing.errors import ParserError
             if isinstance(error, ParserError):
                 raise
+            if isinstance(error, (TypeError, ValueError, AttributeError)):
+                raise fail("PLUGIN_INVALID_CONTRACT", "Plugin definitions violate the runtime contract.", "plugin_runtime") from error
             raise fail("PLUGIN_LOAD_FAILED", "Plugin module could not be loaded.", "plugin_runtime") from error
 
     def load_directory(self, directory: Path):

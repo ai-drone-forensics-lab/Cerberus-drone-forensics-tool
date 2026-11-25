@@ -58,6 +58,10 @@ class Diagnostic:
     error_id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self):
+        if (self.scope not in {"field", "record", "target", "run", "system"}
+                or self.severity not in {"info", "warning", "error"}
+                or not isinstance(self.details, Mapping) or not isinstance(self.locator, Mapping)):
+            raise ValueError("Invalid diagnostic contract")
         object.__setattr__(self, "details", freeze(self.details))
         object.__setattr__(self, "locator", freeze(self.locator))
 

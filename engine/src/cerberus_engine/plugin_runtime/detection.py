@@ -7,19 +7,17 @@ from cerberus_engine.parsing.errors import fail
 
 
 def parser_profiles(registry, available):
-    """Derive keys from plugins and replace matching default descriptors."""
+    """Build descriptors only from runnable plugins with explicit bindings."""
+    plugins = tuple(p for p in registry.available()
+                    if (p.profile_key, p.profile_version) in available and p.detection_bindings)
+    if not plugins:
+        return ()
     from cerberus_engine.detection.models import CompanionRule, ParserProfile
-    from cerberus_engine.detection.profiles import DEFAULT_PARSER_PROFILES
 
-    bound_keys = set()
     result = []
     parameters = signature(ParserProfile).parameters
     supports_format = "data_format" in parameters
-    for plugin in registry.available():
-        identity = (plugin.profile_key, plugin.profile_version)
-        if identity not in available or not plugin.detection_bindings:
-            continue
-        bound_keys.add(identity)
+    for plugin in plugins:
         for binding in plugin.detection_bindings:
             if binding.data_format is not None and not supports_format:
                 raise fail("DETECTION_CONTRACT_UNSUPPORTED",
@@ -39,5 +37,4 @@ def parser_profiles(registry, available):
                 companions=tuple(CompanionRule(**asdict(item)) for item in binding.companions),
                 **format_selector,
             ))
-    defaults = [item for item in DEFAULT_PARSER_PROFILES if (item.key, item.version) not in bound_keys]
-    return tuple(defaults + result)
+    return tuple(result)

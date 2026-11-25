@@ -74,7 +74,26 @@ class ParsedField:
     origin: str = "source_value"
     field_id: UUID = field(default_factory=uuid4)
 
+    def validate(self):
+        if (not isinstance(self.field_path, str) or not self.field_path
+                or type(self.occurrence) is not int or self.occurrence < 0
+                or not isinstance(self.field_id, UUID)
+                or not isinstance(self.locator, Mapping) or not isinstance(self.context, Mapping)
+                or not isinstance(self.data_type, str) or not self.data_type
+                or self.value_encoding not in {"json", "base64", "hex", "json-number-lexeme", "structured-components-v1"}
+                or not isinstance(self.origin, str) or not self.origin
+                or (self.diagnostic is not None and not isinstance(self.diagnostic, Diagnostic))):
+            raise ValueError("Invalid parsed field contract")
+        if self.value_state not in {"present", "null", "absent", "unreadable"}:
+            raise ValueError("Invalid field value state")
+        if ((self.value_state == "present" and (self.value is MISSING or self.value is None))
+                or (self.value_state == "null" and self.value is not None)
+                or (self.value_state in {"absent", "unreadable"} and self.value is not MISSING)
+                or (self.value_state == "unreadable" and self.diagnostic is None)):
+            raise ValueError("Invalid value for field state")
+
     def __post_init__(self):
+        self.validate()
         if self.value_state not in {"present", "null", "absent", "unreadable"}:
             raise ValueError("Invalid field value state")
         if self.value_state in {"absent", "unreadable"} and self.value is not MISSING:

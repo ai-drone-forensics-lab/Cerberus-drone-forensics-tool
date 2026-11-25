@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError, fail, thaw
@@ -72,7 +74,12 @@ class ParseStream:
 class ParserRunner:
     def __init__(self, registry, readers=None, max_file_bytes=None,
                  max_document_bytes=8 * 1024 * 1024, max_records=1_000_000,
-                 max_retained_records=10_000, max_retained_bytes=32 * 1024 * 1024):
+                 max_retained_records=10_000, max_retained_bytes=32 * 1024 * 1024,
+                 max_snapshot_bytes=32 * 1024**3, snapshot_reserve_bytes=256 * 1024**2):
+        self.max_snapshot_bytes = max_snapshot_bytes
+        self.snapshot_reserve_bytes = snapshot_reserve_bytes
+        if type(max_snapshot_bytes) is not int or max_snapshot_bytes <= 0 or type(snapshot_reserve_bytes) is not int or snapshot_reserve_bytes < 0:
+            raise ValueError("Snapshot budgets must be nonnegative integers with a positive size limit")
         self.registry = registry
         self.readers = dict(default_readers() if readers is None else readers)
         self.max_file_bytes = max_file_bytes
@@ -208,6 +215,10 @@ class ParserRunner:
         for item in raw.fields:
             if not isinstance(item, ParsedField):
                 raise fail("PLUGIN_INVALID_OUTPUT", "The decoder returned an invalid field.")
+            try:
+                item.validate()
+            except (TypeError, ValueError) as error:
+                raise fail("PLUGIN_INVALID_OUTPUT", "The decoder returned an invalid field contract.") from error
             key = (item.field_path, item.occurrence)
             if key in seen or item.field_id in ids:
                 raise fail("PLUGIN_INVALID_OUTPUT", "Field identities must be unique within a record.")
@@ -229,7 +240,7 @@ class ParserRunner:
     def _file_error(error, file):
         if isinstance(error, ParserError):
             return replace(error.diagnostic, file_ref=error.diagnostic.file_ref or file.file_entry_id)
-        code = ("INPUT_NOT_FOUND" if isinstance(error, FileNotFoundError) else
+        code = ("PLUGIN_INVALID_OUTPUT" if isinstance(error, (TypeError, ValueError, AttributeError)) else "INPUT_NOT_FOUND" if isinstance(error, FileNotFoundError) else
                 "INPUT_ACCESS_DENIED" if isinstance(error, PermissionError) else
                 "INPUT_READ_FAILED" if isinstance(error, OSError) else "INTERNAL_UNEXPECTED")
         return Diagnostic(code, "The selected file could not be processed.",
@@ -252,6 +263,43 @@ class ParserRunner:
         return replace(stream.result, records=tuple(records) if stream.result.status == "SUCCEEDED" else ())
 
     def _execute(self, target, store, cancel, state):
+        with TemporaryDirectory(prefix="cerberus-verified-") as scratch:
+            current_file = None
+            try:
+                _, available, _ = self._preflight(target, lambda: self._check_cancel(cancel))
+                total = sum(available.values())
+                if total > self.max_snapshot_bytes or shutil.disk_usage(scratch).free < total + self.snapshot_reserve_bytes:
+                    raise fail("INPUT_SNAPSHOT_LIMIT", "Verified input snapshots exceed the disk budget.")
+                paths = {}
+                files = []
+                for file in target.files:
+                    current_file = file
+                    if file.file_entry_id in available:
+                        if file.file_entry_id not in paths:
+                            path = Path(scratch) / (file.file_entry_id.hex + Path(file.path).suffix)
+                            self._source(file, lambda: self._check_cancel(cancel)).copy_to(path, max_bytes=available[file.file_entry_id])
+                            path.chmod(0o400)
+                            paths[file.file_entry_id] = path
+                        file = replace(file, path=paths[file.file_entry_id])
+                    files.append(file)
+            except Exception as error:
+                if isinstance(error, ParserError):
+                    diagnostic = error.diagnostic
+                elif current_file is not None:
+                    diagnostic = self._file_error(error, current_file)
+                else:
+                    diagnostic = Diagnostic("INPUT_READ_FAILED", "Verified snapshots could not be prepared.", "parser.runner")
+                if store is not None and not diagnostic.code.startswith("STORE_"):
+                    store.record_preflight_failure(target.target_id, diagnostic, case_id=target.case_id)
+                raise ParserError(diagnostic) from error
+            yield from self._execute_verified(replace(target, files=tuple(files)), store, cancel, state, target)
+
+    @staticmethod
+    def _check_cancel(cancel):
+        if cancel is not None and cancel.is_set():
+            raise fail("PARSE_CANCELLED", "Parser execution was cancelled.", scope="run")
+
+    def _execute_verified(self, target, store, cancel, state, original_target):
         def check_cancel():
             if cancel is not None and cancel.is_set():
                 raise fail("PARSE_CANCELLED", "Parser execution was cancelled.", scope="run")
@@ -362,6 +410,8 @@ class ParserRunner:
                             for item in raw.fields:
                                 if item.diagnostic:
                                     diagnostic = replace(item.diagnostic, file_ref=file.file_entry_id)
+                                    if diagnostic.severity == "error" and diagnostic.scope in {"record", "target", "run", "system"}:
+                                        raise ParserError(diagnostic)
                                     diagnostics.append(diagnostic)
                                     item = replace(item, diagnostic=diagnostic)
                                     if len(diagnostics) > 1000:
@@ -404,6 +454,9 @@ class ParserRunner:
                         self._verify_file(file, check_cancel)
                     except Exception as error:
                         raise ParserError(self._file_error(error, file)) from error
+            for original in original_target.files:
+                if original.file_entry_id in available:
+                    self._verify_file(original, check_cancel)
             check_cancel()
         except GeneratorExit:
             status = "CANCELLED"
@@ -436,7 +489,11 @@ class ParserRunner:
             if store:
                 attempted_status = status
                 try:
-                    store.finish_run(run_id, status, produced, tuple(diagnostics))
+                    final_status = store.finish_run(run_id, status, produced, tuple(diagnostics))
+                    if final_status == "FAILED" and status == "SUCCEEDED":
+                        status = "FAILED"
+                        diagnostics.append(Diagnostic("INPUT_TARGET_CHANGED", "The stored target changed during parsing.",
+                                                      "parser.runner", scope="target"))
                 except Exception as error:
                     persistence_confirmed = False
                     if status not in {"CANCELLED", "INTERRUPTED"}:

@@ -80,7 +80,7 @@ class DetectionBindingTests(unittest.TestCase):
         self.assertEqual(specification.detection_bindings, (binding,))
         self.assertEqual(specification.extractions, (extraction,))
 
-    def test_multiple_artifacts_preserve_companions_and_replace_same_default_pair(self):
+    def test_only_explicit_bindings_are_converted(self):
         companion = CompanionBinding(
             None, "verified_companion", True, "same_recording",
             require_adjacent_name=True, block_if_registered=True,
@@ -98,7 +98,6 @@ class DetectionBindingTests(unittest.TestCase):
         with detection_stub((old, old, other_version, other_key)):
             result = parser_profiles(registry, frozenset({("test.fixture.aircraft.bound", "1")}))
         self.assertEqual(result, (
-            other_version, other_key,
             ParserProfile("test.fixture.aircraft.bound", "1", "test.factory", "factory-v2", "test-model", "test-vendor", (
                 CompanionRule(None, "verified_companion", True, "same_recording", True, True, "probe.companion"),
             )),
@@ -106,13 +105,13 @@ class DetectionBindingTests(unittest.TestCase):
         ))
         self.assertNotIn(old, result)
 
-    def test_unavailable_pair_adds_no_binding_and_preserves_its_default(self):
+    def test_unavailable_pair_adds_no_binding_or_default(self):
         registry = PluginRegistry()
         registry.register(plugin((DetectionBinding("test.custom", None),)))
         old = ParserProfile("test.fixture.aircraft.bound", "1", "default.artifact", None)
         for available in (frozenset(), frozenset({("test.fixture.aircraft.bound", "2")})):
             with self.subTest(available=available), detection_stub((old,)):
-                self.assertEqual(parser_profiles(registry, available), (old,))
+                self.assertEqual(parser_profiles(registry, available), ())
 
     def test_invalid_binding_metadata_is_rejected_without_registering(self):
         companion = CompanionBinding("-wal", "wal", False, "sidecar")
@@ -206,14 +205,14 @@ class DetectionBindingPipelineTests(unittest.TestCase):
         adapter.assert_not_called()
         self.assertIs(forwarded["parser_profiles"], explicit)
 
-    def test_unbound_plugins_leave_detection_defaults_to_the_detector(self):
+    def test_unbound_plugins_explicitly_disable_profile_selection(self):
         registry = PluginRegistry()
         registry.register(plugin())
         with detection_stub() as detector, patch(
-                "cerberus_engine.plugin_runtime.detection.parser_profiles") as adapter:
+                "cerberus_engine.plugin_runtime.detection.parser_profiles", wraps=parser_profiles) as adapter:
             forwarded = self.run_pipeline(registry, detector)
-        adapter.assert_not_called()
-        self.assertIsNone(forwarded["parser_profiles"])
+        adapter.assert_called_once()
+        self.assertEqual(forwarded["parser_profiles"], ())
 
     def test_bound_plugins_forward_derived_profiles_and_loadable_pairs(self):
         registry = PluginRegistry()
@@ -230,7 +229,7 @@ class DetectionBindingPipelineTests(unittest.TestCase):
         adapter.assert_called_once_with(registry, available)
         self.assertEqual(forwarded["available_profiles"], available)
         self.assertEqual(forwarded["parser_profiles"], (
-            default, ParserProfile("test.fixture.aircraft.bound", "1", "test.artifact", "format-v2"),
+            ParserProfile("test.fixture.aircraft.bound", "1", "test.artifact", "format-v2"),
         ))
 
 

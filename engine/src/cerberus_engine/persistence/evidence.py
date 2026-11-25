@@ -7,6 +7,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+import hashlib
 from pathlib import Path
 import re
 import sqlite3
@@ -40,22 +41,49 @@ def _error(code: str, message: str, **details: object) -> ParserError:
     ))
 
 
-def _public(value: object) -> object:
-    """Keep local host paths out of diagnostic audit payloads."""
+def _public(value: object, *, logical=False) -> object:
+    """Redact host paths without erasing logical evidence locations."""
     if isinstance(value, Mapping):
-        return {str(key): _public(item) for key, item in value.items()}
+        result = {}
+        for key, item in value.items():
+            name = str(key)
+            if name in {"work_path", "workspace_path", "database_path", "scratch_path", "host_path", "workspace_uri", "work_uri"}:
+                result[name] = "[local path redacted]"
+            else:
+                result[name] = _public(item, logical=logical or name in {
+                    "locator", "record_locator", "logical_path", "source_file", "original_path", "pointer", "json_pointer"})
+        return result
     if isinstance(value, (list, tuple)):
-        return [_public(item) for item in value]
+        return [_public(item, logical=logical) for item in value]
     if isinstance(value, UUID):
         return str(value)
     if isinstance(value, Path):
         return "[local path redacted]"
-    if isinstance(value, str) and (
-        re.search(r"(?i)[a-z]:[\\/]|file://|\\\\", value)
-        or value.startswith("/")
-    ):
+    if isinstance(value, str) and not logical and re.search(r"(?i)[a-z]:[\\/]|file://|\\\\", value):
         return "[local path redacted]"
     return value
+
+
+def _execution_snapshot(connection, target_id):
+    row = connection.execute("SELECT * FROM parsing_target WHERE target_id=?", (target_id,)).fetchone()
+    if row is None:
+        return None
+    target = {key: row[key].hex() if isinstance(row[key], bytes) else row[key]
+              for key in ("case_id", "target_fingerprint", "profile_key", "profile_version", "target_status",
+                          "manufacturer", "device_model", "data_format", "format_version")}
+    members = connection.execute(
+        """SELECT tf.file_entry_id, tf.file_role, tf.is_required, tf.content_hash_snapshot,
+                  fe.input_source_id, fe.logical_path, fe.sha256, fe.size_bytes, fe.access_state,
+                  fe.entry_type, fe.hash_status, fe.vfs_path_spec
+           FROM target_file tf JOIN file_entry fe ON fe.file_entry_id=tf.file_entry_id
+           WHERE tf.target_id=? ORDER BY tf.file_entry_id,tf.file_role""", (target_id,)).fetchall()
+    target["members"] = []
+    for member in members:
+        value = {key: member[key].hex() if isinstance(member[key], bytes) else member[key]
+                 for key in member.keys() if key != "vfs_path_spec"}
+        value["provenance_sha256"] = hashlib.sha256((member["vfs_path_spec"] or "").encode()).hexdigest()
+        target["members"].append(value)
+    return target
 
 
 def _parser_context(value):
@@ -341,6 +369,7 @@ class EvidenceStore:
             self._audit(
                 connection, case_id=row["case_id"], target_id=target.target_id.bytes,
                 run_id=run_id.bytes, event_type="parse_started", details={
+                    "target_snapshot": _execution_snapshot(connection, target.target_id.bytes),
                     "attempt_number": attempt,
                     "plugin_id": plugin.plugin_id,
                     "plugin_version": plugin.plugin_version,
@@ -371,6 +400,17 @@ class EvidenceStore:
             if row is None or row["parse_status"] != "RUNNING":
                 raise _error("STORE_INVALID_STATE", "Only a running attempt can be finished.",
                              parse_run_id=str(run_id))
+            if status == "SUCCEEDED":
+                started = connection.execute(
+                    "SELECT event_detail FROM audit_event WHERE parse_run_id=? AND event_type='parse_started'",
+                    (run_id.bytes,)).fetchone()
+                expected = json.loads(started[0]).get("target_snapshot") if started else None
+                if expected is None or expected != _execution_snapshot(connection, row["target_id"]):
+                    status = "FAILED"
+                    diagnostics = (*diagnostics, Diagnostic("INPUT_TARGET_CHANGED",
+                        "The target or members changed during parsing.", "persistence.evidence", scope="target"))
+                elif any(d.severity == "error" and d.scope in {"record", "target", "run", "system"} for d in diagnostics):
+                    status = "FAILED"
             error_code = None
             if status == "FAILED":
                 fatal = next((item for item in reversed(diagnostics)
@@ -402,3 +442,5 @@ class EvidenceStore:
                     "parsed_record_count": count, "diagnostic_count": len(diagnostics),
                 }, reason_code=error_code,
             )
+
+        return status

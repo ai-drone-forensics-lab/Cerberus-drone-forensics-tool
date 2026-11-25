@@ -4,6 +4,8 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import hashlib
+import io
+import os
 from pathlib import Path
 import stat
 from types import MappingProxyType
@@ -51,16 +53,41 @@ class ReaderSource:
             raise fail("INPUT_SIZE_LIMIT", "The work file exceeds the configured limit.", "parser.readers.source")
 
     @contextmanager
+    def _open_path(self, path):
+        self._validate(path)
+        before = path.stat()
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            self._validate(path)
+            current = path.stat()
+            if (not stat.S_ISREG(opened.st_mode)
+                    or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                    or (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)):
+                raise fail("INPUT_IDENTITY_CHANGED", "The work file changed while opening.", "parser.readers.source")
+            witness = os.dup(stream.fileno())
+            try:
+                yield stream
+                after = os.fstat(witness)
+                if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    raise fail("INPUT_IDENTITY_CHANGED", "The opened file changed while reading.", "parser.readers.source")
+            finally:
+                os.close(witness)
+
+    @contextmanager
     def open_binary(self):
-        self._validate(self.path)
-        with self.path.open("rb") as stream:
+        with self._open_path(self.path) as stream:
             yield stream
 
     @contextmanager
     def open_text(self, encoding="utf-8", newline=None):
-        self._validate(self.path)
-        with self.path.open("r", encoding=encoding, errors="strict", newline=newline) as stream:
-            yield stream
+        with self.open_binary() as stream:
+            text = io.TextIOWrapper(stream, encoding=encoding, errors="strict", newline=newline)
+            try:
+                yield text
+            finally:
+                if not text.closed:
+                    text.detach()
 
     def read_document(self):
         with self.open_binary() as stream:
@@ -74,9 +101,9 @@ class ReaderSource:
                 chunks.append(chunk)
             return b"".join(chunks)
 
-    def copy_to(self, destination, role=None):
+    def copy_to(self, destination, role=None, max_bytes=None):
         try:
-            return self._copy_to(destination, role)
+            return self._copy_to(destination, role, max_bytes)
         except Exception as error:
             if role is None:
                 raise
@@ -92,19 +119,22 @@ class ReaderSource:
                                  details={**diagnostic.details, "companion_role": role})
             raise ParserError(diagnostic) from error
 
-    def _copy_to(self, destination, role=None):
+    def _copy_to(self, destination, role=None, max_bytes=None):
         path = self.path if role is None else Path(self.companions[role])
         expected = self.expected_hash if role is None else self.companion_hashes.get(role)
         self._validate(path)
         digest = hashlib.sha256()
         length = 0
-        with path.open("rb") as source, Path(destination).open("xb") as output:
+        with self._open_path(path) as source, Path(destination).open("xb") as output:
             while chunk := source.read(64 * 1024):
                 self.check_cancel()
                 length += len(chunk)
                 if self.max_file_bytes is not None and length > self.max_file_bytes:
                     raise fail("INPUT_SIZE_LIMIT", "The work file exceeds the configured limit.", "parser.readers.source")
+                if max_bytes is not None and length > max_bytes:
+                    raise fail("INPUT_COPY_LIMIT", "The verified copy exceeds its byte budget.", "parser.readers.source")
                 digest.update(chunk)
                 output.write(chunk)
         if expected is not None and digest.hexdigest() != expected.lower():
             raise fail("INPUT_HASH_MISMATCH", "The reader copy does not match the registered hash.", "parser.readers.source")
+        return length
