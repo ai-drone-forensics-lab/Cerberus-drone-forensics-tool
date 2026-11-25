@@ -16,6 +16,8 @@ import os
 import shutil
 import sqlite3
 import sys
+import uuid
+import types
 import tempfile
 from pathlib import Path
 
@@ -27,8 +29,9 @@ import damaged_checks as D  # noqa: E402
 import notion_mapping as N  # noqa: E402
 from parsing_harness import ENCODINGS, FIXTURES, Report, check_record  # noqa: E402
 from engine_targets import detected_db  # noqa: E402
-from potensic_atom2.parsing import parse_target, targets_from_db  # noqa: E402
-from potensic_atom2.pipeline import parse_and_map  # noqa: E402
+from potensic_atom2.parsing import (PLUGIN_ID, RECORD_KEY, parse_target, raw_records, raw_to_json,  # noqa: E402
+                                    targets_from_db)
+from potensic_atom2.pipeline import EngineRecords, parse_and_map  # noqa: E402
 
 MESSAGE_KINDS = ('app_log_message', 'log_header_label')
 
@@ -267,6 +270,7 @@ def run_fixture(rep, fixture, platform, fdir, reader, work):
     rep.row(fixture, '[rerun]', 'PASS' if same else 'FAIL', '-', '-', 'same run_id gives a byte-identical file'
             if same else 'file differs between runs')
     shutil.rmtree(work / f'{fixture}-rerun', ignore_errors=True)
+    run_engine_records(rep, fixture, con, reader, ready, m, path, work)
     run_damaged(rep, fixture, platform, con, reader, ready, rows, work)
     shutil.rmtree(out, ignore_errors=True)
 
@@ -288,6 +292,62 @@ STOPS = [('header lv 2 -> 3', 'android-001', 'android.flight_replay', '179195991
 
 def _find(ready, profile, file_name):
     return next((t for t in ready if t.profile.key == profile and t.primary.logical_path.endswith(file_name)), None)
+
+
+def _without_seq(path):
+    """The lines of a mapped JSONL without their place in the file, sorted."""
+    out = []
+    with open(path, encoding='utf-8') as f:
+        for text in f:
+            line = json.loads(text)
+            line.pop('record_seq')
+            out.append(json.dumps(line, sort_keys=True, ensure_ascii=False))
+    return sorted(out)
+
+
+def run_engine_records(rep, fixture, con, reader, ready, direct, direct_path, work):
+    """The records as the engine's common parser hands them over (plugin.py) give the same mapped file.
+
+    Then the same with one target left out: without a successful run it must be listed as failed and the lines of
+    the other targets must stay as they are.
+    """
+    execution = types.SimpleNamespace(plugin_id=PLUGIN_ID)
+
+    def feed(out, leave_out=None):
+        sink = EngineRecords(con, out, direct['run_id'])
+        for t in ready:
+            if t is leave_out:
+                continue
+            for seq, raw in enumerate(raw_records(t, reader, {})):
+                sink.consume(types.SimpleNamespace(target_id=uuid.UUID(bytes=t.target_id), source_sequence=seq,
+                                                   context={RECORD_KEY: raw_to_json(raw)}, execution=execution))
+        return sink.close()
+
+    out = work / f'{fixture}-engine'
+    m = feed(out)
+    problems = []
+    if m['status'] != 'completed' or {e['status'] for e in m['targets']} - {'parsed', 'skipped'}:
+        problems.append(f'status {m["status"]}')
+    if m['file']['sha256'] != direct['file']['sha256']:
+        problems.append('file differs from the direct run')
+    rep.row(fixture, '[engine records]', 'FAIL' if problems else 'PASS', len(ready), len(ready),
+            f'{problems[:2]}' if problems else 'fed record by record: file byte-identical to the direct run')
+    shutil.rmtree(out, ignore_errors=True)
+
+    left = ready[-1]
+    m = feed(out, left)
+    entry = next(e for e in m['targets'] if e['target_id'] == left.target_id.hex())
+    want = {e['target_id']: e['records'] for e in direct['targets'] if e['target_id'] != left.target_id.hex()}
+    got = {e['target_id']: e['records'] for e in m['targets'] if e['target_id'] != left.target_id.hex()}
+    lines = _without_seq(out / m['file']['name'])
+    problems = []
+    if m['status'] != 'incomplete' or entry['status'] != 'failed' or entry['records'] != 0 or 'code' not in entry.get('error', {}):
+        problems.append(f'status {m["status"]}, target {entry["status"]}')
+    if got != want or len(lines) != sum(want.values()) or not set(lines) <= set(_without_seq(direct_path)):
+        problems.append('lines of the other targets changed')
+    rep.row(fixture, '[engine records] target without a run', 'FAIL' if problems else 'PASS', 'failed', entry['status'],
+            f'{problems[:2]}' if problems else f'{left.profile.key}: listed as failed, the other {len(lines)} lines unchanged')
+    shutil.rmtree(out, ignore_errors=True)
 
 
 def run_damaged(rep, fixture, platform, con, reader, ready, rows, work):

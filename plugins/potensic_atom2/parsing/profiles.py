@@ -8,6 +8,7 @@ from .. import profile_ids
 from . import aircraft, android, framelog, ios
 
 PARSER_VERSION = '0.1.0'
+PLUGIN_ID = 'potensic_atom2'
 MANUFACTURER = 'Potensic'
 ATOM2 = 'Atom2'
 

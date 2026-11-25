@@ -35,9 +35,11 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   parsing profile: the detection rule it is bound to (POT01 to POT23, with `data_format`, `format_variant` or
   `format_version` where one rule holds several profiles) and a file decoder that runs the profile parser on the
   bytes the runtime hands over and returns its records as runtime records. A file decoder gets the content of
-  one file, so two rules are limited there: the WAL of a SQLite target is taken from the companion paths of the
-  runtime's source object (the decoder input has no accessor yet), and the DCIM entry of an MP4, which is read
-  from the FAT volume, stops the target with `UNSUPPORTED_FORMAT`. The plugin's own runner reads both.
+  one file. The WAL of a SQLite target therefore has an extraction of its own, listed first: its decoder keeps the
+  bytes and returns no records, and the decoder of the main file reads main + WAL. The DCIM entry of an MP4, read
+  from the FAT volume, stops the target with `UNSUPPORTED_FORMAT` until the engine hands the entry over.
+  Every record carries the parser's own record as text in its context (`atom2_record`), which
+  `pipeline.EngineRecords` (stage 2) maps without parsing the file again.
 - `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
   `last_index`, link target, raw byte, RemoteID process line, SRT cues, `media_info` rows and DCIM directory entries.
 - `framelog.py`: Android FlightReplay (lv=2) and iOS FlightLogFiles (lv=0) type / length / payload frames. Frame
@@ -79,6 +81,11 @@ python -m potensic_atom2.parsing <evidence_detected.db> [--out records.jsonl]
 `pipeline.parse_and_map` parses every READY target, maps each record in memory and writes one mapped JSONL
 (`cerberus.mapped.v4`, `normalization` = null) with a manifest. The Evidence DB is only read; `parse_run` rows are
 left to the executor, which finds per-target status, record count, record_seq range and error object in the manifest.
+
+`pipeline.EngineRecords` writes the same two files from the records of the engine's common parser (`plugin.py`):
+`consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
+again; a READY target it has no successful run for is listed as failed (the DCIM entry of an MP4, until the engine
+hands the directory entry over with the file).
 
 - `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 41 Android, 28 iOS
   rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
@@ -206,6 +213,8 @@ engine's common parser is importable and is skipped otherwise.
   gives; nothing outside the 넣음 rows is mapped; every 보류 row leaves an issue with its reason
 - `[Notion 예시]`: the two example records of the Notion page (PTSC_0014.SRT lines 677-679, iOS 10.txt frame 2261)
 - `[rerun]`: the same run id gives a byte-identical file
+- `[engine records]`: the records as the common parser hands them over, fed to `EngineRecords`, give a file
+  byte-identical to the direct run; a target that is not fed and has no successful run is listed as failed
 - `[damaged] ...`: unread source values, a cut frame, a failing wire checksum, an input that stops and a mapper
   that raises; only the affected line changes and it carries the expected status
 
