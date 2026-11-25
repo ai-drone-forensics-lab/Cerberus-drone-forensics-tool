@@ -7,25 +7,10 @@ from .models import ParserProfile
 
 type ProfileVersion = tuple[str, str]
 
-_OBSERVED_MODEL_REQUIRED = {
-    "fly.android.external.air2.v1": "mavic air 2",
-    "fly.ios.external.air2.v1": "mavic air 2",
-}
 _OBSERVED_MODEL_ARTIFACTS = frozenset({"FLY02", "FLY03"})
 
-
-DEFAULT_PARSER_PROFILES = (
-    ParserProfile(
-        key="hover_x1_pro.gps_log_ubx",
-        version="1",
-        artifact_key="ubx.nav_pvt",
-        format_version="NAV-PVT-92",
-        aircraft_model="Hover X1 Pro",
-        manufacturer="Hover",
-    ),
-    ParserProfile("fly.android.external.air2.v1", "1", "FLY02", None, "Mavic Air 2", "DJI"),
-    ParserProfile("fly.ios.external.air2.v1", "1", "FLY03", None, "Mavic Air 2", "DJI"),
-)
+# The runtime adapter still imports this name.
+DEFAULT_PARSER_PROFILES: tuple[ParserProfile, ...] = ()
 
 
 def _model_name(model: str) -> str:
@@ -54,10 +39,8 @@ def select_profile(
     model_restricted = []
     matching = []
     for profile in profiles_for_format:
-        required_model = _OBSERVED_MODEL_REQUIRED.get(profile.key)
-        if required_model is None and artifact_key in _OBSERVED_MODEL_ARTIFACTS and profile.aircraft_model is not None:
+        if artifact_key in _OBSERVED_MODEL_ARTIFACTS and profile.aircraft_model is not None:
             required_model = _model_name(profile.aircraft_model)
-        if required_model is not None:
             model_restricted.append((profile, required_model))
             if required_model != observed_name:
                 continue

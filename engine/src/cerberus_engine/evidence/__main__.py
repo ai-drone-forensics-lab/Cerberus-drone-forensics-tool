@@ -10,6 +10,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from ..cases.session import CaseSession
+from ..detection.cli_profiles import add_profile_arguments, load_cli_profiles
 from .errors import error_detail
 from .intake import INPUT_KINDS, SOURCE_PLATFORMS, EvidenceInput, open_inputs, preflight_inputs, restore_input
 from .limits import ResourceLimitError
@@ -51,10 +52,7 @@ def main() -> int:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--preflight", action="store_true", help="Inspect source metadata without registering evidence")
     action.add_argument("--detect", action="store_true", help="Detect artifacts and prepare ready targets in this session")
-    parser.add_argument(
-        "--available-profile", action="append", nargs=2, metavar=("KEY", "VERSION"), default=[],
-        help="Report a loadable parser profile version when using --detect (repeatable)",
-    )
+    add_profile_arguments(parser)
     existing_input = parser.add_mutually_exclusive_group()
     existing_input.add_argument("--restore", metavar="INPUT_SOURCE_ID", help="Verify and recreate an existing input's copies")
     existing_input.add_argument("--recover", metavar="INPUT_SOURCE_ID", help="Register verified recovery results in an existing input")
@@ -83,13 +81,15 @@ def main() -> int:
         parser.error("Provide source paths or an existing input ID with --restore or --recover.")
     if args.preflight and existing_input_id:
         parser.error("Preflight requires new source paths.")
-    if args.available_profile and not args.detect:
-        parser.error("--available-profile requires --detect.")
-    if any(not part.strip() for pair in args.available_profile for part in pair):
-        parser.error("Profile keys and versions must be nonempty.")
+    if (args.available_profile or args.plugin or args.plugin_dir) and not args.detect:
+        parser.error("Parser profile options require --detect.")
 
     operation = "open evidence"
     try:
+        if args.detect:
+            operation = "load parser profiles"
+            profiles, available = load_cli_profiles(args)
+            operation = "open evidence"
         case = CaseSession(args.case_dir, aircraft_model=args.model, case_name=args.case_name,
                            workspace_root=args.workspace_root)
         with case:
@@ -111,7 +111,7 @@ def main() -> int:
 
                 detections = detect_and_prepare_inputs(
                     case, (result.input_source_id for result in results),
-                    available_profiles=tuple(dict.fromkeys(tuple(pair) for pair in args.available_profile)),
+                    parser_profiles=profiles, available_profiles=available,
                 )
     except (OSError, ValueError, sqlite3.Error, Timeout, ResourceLimitError) as error:
         _print_error(error, f"Could not {operation}: {error}")

@@ -169,7 +169,7 @@ ARTIFACTS = (
         version="2",
         note=(
             "The external Android record has no fixed filename or suffix. Retain TAR/member/hash, decoder version, "
-            "output location and hash. The documented profile is fly.android.external.air2.v1."
+            "output location and hash."
         ),
     ),
     Artifact(
@@ -181,7 +181,7 @@ ARTIFACTS = (
         requirements=("processing_provenance", "processing_tool_version"),
         model_condition="FLY08",
         version="3",
-        note="The output has no fixed name or suffix. The documented iOS profile is fly.ios.external.air2.v1.",
+        note="The output has no fixed name or suffix.",
     ),
     Artifact(
         "FLY04",

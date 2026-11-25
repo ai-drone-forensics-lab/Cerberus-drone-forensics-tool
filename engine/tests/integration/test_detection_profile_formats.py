@@ -1,5 +1,7 @@
+from contextlib import closing
 from pathlib import Path
 import plistlib
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -8,6 +10,7 @@ from engine.src.cerberus_engine.detection.catalog import catalog_rules
 from engine.src.cerberus_engine.detection.models import ParserProfile
 from engine.src.cerberus_engine.detection.profiles import select_profile
 from engine.src.cerberus_engine.detection.service import detect_artifacts, prepare_parsing_targets
+from engine.src.cerberus_engine.detection.ubx import UBX_NAV_PVT_RULE
 from engine.src.cerberus_engine.evidence.intake import EvidenceInput, open_inputs
 
 
@@ -35,6 +38,61 @@ def _select(profiles, *, data_format=None, installed=None):
 
 
 class DetectionProfileFormatTest(unittest.TestCase):
+    def test_available_keys_require_a_binding_and_preserve_previous_target_history(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        source = root / "flight.ubx"
+        message = b"\x01\x07\x5c\x00" + bytes(92)
+        checksum_a = checksum_b = 0
+        for value in message:
+            checksum_a = (checksum_a + value) % 256
+            checksum_b = (checksum_b + checksum_a) % 256
+        source.write_bytes(b"\xb5\x62" + message + bytes((checksum_a, checksum_b)))
+        profile = ParserProfile("fixture.hover.aircraft.ubx", "1", "ubx.nav_pvt", "NAV-PVT-92")
+        available = {(profile.key, profile.version), ("hover_x1_pro.gps_log_ubx", "1")}
+        options = {"rules": (UBX_NAV_PVT_RULE,), "available_profiles": available}
+
+        with CaseSession(root / "case", aircraft_model="Hover X1 Pro") as case:
+            evidence, = open_inputs(case, aircraft=EvidenceInput(source)).evidence
+            unbound, = detect_artifacts(case, evidence.input_source_id, **options).candidates
+            self.assertEqual((unbound.status, unbound.reason, unbound.target_id),
+                             ("BLOCKED", "NO_COMPATIBLE_PROFILE", None))
+            self.assertEqual(prepare_parsing_targets(case, evidence.input_source_id), ())
+
+            ready, = detect_artifacts(case, evidence.input_source_id, parser_profiles=(profile,), **options).candidates
+            self.assertEqual((ready.status, ready.reason), ("READY", "TARGET_READY"))
+            target, = prepare_parsing_targets(case, evidence.input_source_id)
+            self.assertEqual((target.target_id, target.profile_key, target.profile_version),
+                             (ready.target_id, profile.key, profile.version))
+            with closing(sqlite3.connect(evidence.database_path)) as db:
+                snapshot = db.execute(
+                    "SELECT target_id, profile_key, profile_version, target_fingerprint FROM parsing_target"
+                ).fetchone()
+
+            unbound, = detect_artifacts(case, evidence.input_source_id, parser_profiles=(), **options).candidates
+            self.assertEqual((unbound.status, unbound.reason, unbound.target_id),
+                             ("BLOCKED", "NO_COMPATIBLE_PROFILE", None))
+            self.assertEqual(prepare_parsing_targets(case, evidence.input_source_id), ())
+
+        with closing(sqlite3.connect(evidence.database_path)) as db:
+            self.assertEqual(db.execute(
+                "SELECT target_id, profile_key, profile_version, target_fingerprint, target_status FROM parsing_target"
+            ).fetchall(), [(*snapshot, "BLOCKED")])
+            self.assertEqual(db.execute(
+                "SELECT target_id FROM audit_event WHERE event_type='artifact_target_not_reselected'"
+            ).fetchall(), [(ready.target_id.bytes,)])
+
+    def test_decoded_flight_profiles_use_observed_model_with_plugin_keys(self):
+        for rule, platform in (("FLY02", "android"), ("FLY03", "ios")):
+            with self.subTest(rule=rule):
+                model = "Mavic Air 2"
+                profile = ParserProfile(f"fixture.air2.{platform}.decoded_records", "1", rule, None, model)
+                args = (rule, None, model, (profile,), {(profile.key, profile.version)})
+                self.assertEqual(select_profile(*args)[:2], (None, "MODEL_UNCONFIRMED"))
+                mismatch = {"status": "identified", "model": "DJI Neo"}
+                self.assertEqual(select_profile(*args, model_observation=mismatch)[:2], (None, "MODEL_INCOMPATIBLE"))
+                observed = {"status": "identified", "model": "DJI Mavic Air 2"}
+                self.assertEqual(select_profile(*args, model_observation=observed)[:2], (profile, None))
+
     def test_tracking_configuration_formats_prepare_different_profiles(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         evidence_folder = root / "aircraft"
