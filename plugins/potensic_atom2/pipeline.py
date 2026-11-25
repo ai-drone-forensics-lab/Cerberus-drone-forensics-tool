@@ -13,11 +13,10 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
-from .detection import detector
 from .mapping.jsonl import SCHEMA_VERSION, JsonlWriter, write_json_atomic
 from .mapping.mapper import UNEXPECTED, map_record
 from .mapping.rules import MAPPING_VERSION
-from .parsing import PARSER_VERSION, ParseFailed, parse_target, targets_from_db
+from .parsing import PARSER_VERSION, ParseFailed, input_platform, parse_target, targets_from_db
 from .parsing.profiles import MANUFACTURER
 
 MANIFEST_VERSION = 'cerberus.mapped_manifest.v1'
@@ -52,12 +51,12 @@ def parse_and_map(con, reader, out_dir, run_id=None, *, targets=None, mapper=map
     run_id = run_id or str(uuid.uuid4())
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    case_id, platform = detector._platform(con)
+    case_id, platform = input_platform(con)
     input_source_id = bytes(con.execute('select input_source_id from input_source').fetchone()[0])
     writer = JsonlWriter(out_dir / f'{run_id}.mapped.jsonl')
     entries, counts, parse_counts, fat_cache, seq = [], Counter(), Counter(), {}, 0
     try:
-        for t in (targets_from_db(con, reader) if targets is None else targets):
+        for t in (targets_from_db(con) if targets is None else targets):
             entry = {'target_id': t.target_id.hex(), 'target_fingerprint': t.fingerprint,
                      'profile_id': t.profile.profile_id if t.profile else None,
                      'profile_revision': t.profile.revision if t.profile else None,
@@ -106,7 +105,7 @@ def main(argv=None):
     ap.add_argument('--out', required=True)
     ap.add_argument('--run-id')
     args = ap.parse_args(argv)
-    from .detection.file_access import DfvfsReader
+    from .parsing.file_access import DfvfsReader
     con = sqlite3.connect(f'file:{args.db}?mode=ro', uri=True)
     m = parse_and_map(con, DfvfsReader(), args.out, args.run_id)
     print(json.dumps({k: m[k] for k in ('run_id', 'status', 'file', 'mapping_status_counts', 'parse_status_counts')},
