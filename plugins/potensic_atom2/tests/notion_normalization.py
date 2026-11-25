@@ -98,14 +98,27 @@ UNIT = 'NORMALIZATION_UNIT_UNCONFIRMED'
 #   convert: 변환 필요, from the raw value alone
 #   video:   경과 시간(SRT): UTC start of the same video + elapsed time
 #   frame:   다중 시계: phone time in the header of the same file + tick difference to its first frame
+#   entry:   앱 로그 항목 시각: calendar time the entry starts with - UTC offset an entry of the same log gives
 #   direct:  그대로 저장
+# 3-5: an entry time stands on a row of its own where the record already has a time on another basis.
+OWN_ROW = {'FlightRevRecord': 'entry'}
 ROWS = {
     # 2-2 시각과 경과시간
     ('aircraft.srt', 'state_sample', 'raw_log_elapsed'): [('log_elapsed_s', 'convert', 'timecode'),
                                                           ('sample_time_utc_s', 'video', None)],
     ('android.flight_replay', 'state_sample', 'raw_sample_time'): [('sample_time_utc_s', 'frame', None)],
     ('ios.flight_log', 'state_sample', 'raw_sample_time'): [('sample_time_utc_s', 'frame', None)],
+    ('android.flight_replay', 'flight_log_header', 'raw_sample_time'): [('sample_time_utc_s', 'convert', 'ms')],
+    ('ios.flight_log', 'flight_log_header', 'raw_sample_time'): [('sample_time_utc_s', 'convert', 'ms')],
     ('android.app_log', 'FlightRevRecord', 'raw_flight_elapsed'): [('flight_elapsed_s', 'direct', None)],
+    **{(profile, kind, 'raw_sample_time'): [('sample_time_utc_s', 'entry', OWN_ROW.get(kind))]
+       for profile, kinds in (
+        ('android.app_log', ('FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState',
+                             'CamRevVisionTarget', 'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl',
+                             'FlightRevFlyCtrl', 'WarningFragment')),
+        ('ios.app_log', ('phoneType', '飞机飞行状态变化', '告警刷新', 'cam_msg_0x68_tx', 'cam_msg_0x68_rx',
+                         'cam_msg_0xCC_rx', 'file_list', 'GalleryData_file_name')),
+    ) for kind in kinds},
     # 2-3 위도와 경도
     ('aircraft.srt', 'state_sample', 'raw_latitude'): [('latitude_deg', 'convert', 'decimal')],
     ('aircraft.srt', 'state_sample', 'raw_longitude'): [('longitude_deg', 'convert', 'decimal')],
@@ -194,6 +207,13 @@ HEIGHT_REF = 'takeoff_relative'
 KST_S = 9 * 3600            # the camera clock of the aircraft: UTC+09:00
 TOLERANCE_S = 5             # FAT time of the MP4 against video start + last cue
 _KST = datetime.timezone(datetime.timedelta(hours=9))
+# 앱 로그 항목 시각: entries of the same log file that tell the UTC offset of the phone clock.
+#   Android: the app sends its calendar time and timeZone (hours) to the remote and the camera
+#   iOS:     a request printed with the Unix time the app put into it
+ZONE_ENTRIES = {'RemoterSyncBean': ('year', 'month', 'day', 'hour', 'minute', 'second'),
+                'CameraDateTime': ('year', 'month', 'day', 'hour', 'min', 'second')}
+ZONE_REQUEST = ('jsonExtra', 'timestamp')
+QUARTER_S = 900             # UTC offsets are whole quarters of an hour
 
 
 def _calendar(parts):
@@ -223,6 +243,8 @@ def convert(how, raw):
         return Fraction(raw, 100)
     elif how == 'number' and type(raw) in (int, float) and raw == raw and abs(raw) != float('inf'):
         return Fraction(str(raw))
+    elif how == 'ms' and type(raw) is int:
+        return Fraction(raw, 1000)
     elif how == 'kst_ms' and type(raw) is int:
         return Fraction(raw, 1000) - KST_S
     elif how == 'kst_calendar' and isinstance(raw, str) and len(raw) == 19 and (raw[4], raw[7], raw[10], raw[13],
@@ -230,6 +252,15 @@ def convert(how, raw):
         return _calendar([raw[0:4], raw[5:7], raw[8:10], raw[11:13], raw[14:16], raw[17:19]])
     elif how == 'kst_compact' and isinstance(raw, str) and len(raw) == 14:
         return _calendar([raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:12], raw[12:14]])
+    elif how == 'wall_ms' and isinstance(raw, str) and len(raw) == 23 and (
+            raw[4], raw[7], raw[10], raw[13], raw[16], raw[19]) == ('-', '-', ' ', ':', ':', '.'):
+        parts = [raw[0:4], raw[5:7], raw[8:10], raw[11:13], raw[14:16], raw[17:19], raw[20:23]]
+        if all(p.isdigit() and p.isascii() for p in parts):
+            try:
+                whole = datetime.datetime(*map(int, parts[:6]), tzinfo=datetime.timezone.utc).timestamp()
+            except ValueError:
+                return None
+            return Fraction(int(whole)) + Fraction(int(parts[6]), 1000)
     elif how == 'timecode' and isinstance(raw, str) and len(raw) == 12 and raw[2] == raw[5] == ':' and raw[8] == ',':
         parts = [raw[0:2], raw[3:5], raw[6:8], raw[9:12]]
         if all(p.isdigit() and p.isascii() for p in parts):
@@ -255,6 +286,41 @@ def _video(path, suffix):
     return parts[-3].lower(), parts[-2].lower(), parts[-1][:-len(suffix)].lower()
 
 
+def _present(d, path):
+    for area in ('fields', 'captures'):
+        for f in d['parsed_snapshot'][area]:
+            if f['field_path'] == path and f['presence'] == 'present':
+                return f['value']
+    return None
+
+
+def zone_of(d, kind):
+    """UTC offset in seconds an entry tells for the clock of its log; None when it tells none."""
+    wall = convert('wall_ms', _present(d, 'log_clock'))
+    if wall is None:
+        return None
+    if kind == ZONE_REQUEST[0]:
+        stamp = _present(d, ZONE_REQUEST[1])
+        if type(stamp) is not int:
+            return None
+        offset = QUARTER_S * round((wall - stamp) / QUARTER_S)
+        sent = stamp + offset
+    else:
+        parts = [_present(d, f'{kind}.{p}') for p in ZONE_ENTRIES[kind]]
+        hours = _present(d, f'{kind}.timeZone')
+        if any(type(p) is not int for p in parts + [hours]) \
+                or (kind == 'CameraDateTime' and _present(d, 'CameraDateTime.timeZone1') != 0):
+            return None
+        try:
+            sent = int(datetime.datetime(*parts, tzinfo=datetime.timezone.utc).timestamp())
+        except ValueError:
+            return None
+        offset = hours * 3600
+    if abs(wall - sent) > TOLERANCE_S or not -12 * 3600 <= offset <= 14 * 3600:
+        return None
+    return offset
+
+
 class Anchors:
     """What a value takes from other records of the same input (section 1: 경과 시간(SRT) and 다중 시계).
 
@@ -265,6 +331,7 @@ class Anchors:
         self.start, self.end, self.cue = {}, {}, {}          # video -> ms / FAT text; subtitle file -> (video, last ms)
         self.header, self.first, self.last = {}, {}, {}      # flight file -> header ms, first tick, last tick
         self.headers, self.back = collections.Counter(), collections.Counter()
+        self.zone = collections.defaultdict(set)             # app log file -> UTC offsets its entries tell
 
     def read(self, d, file_ref, profile, kind):
         raw = {o['common_field']: o['raw_value'] for o in d['observations']}
@@ -283,6 +350,11 @@ class Anchors:
             video, ms = _video(path, '.srt'), convert('timecode', raw.get('raw_log_elapsed'))
             if video is not None and ms is not None:
                 self.cue[file_ref] = (video, max(int(ms * 1000), self.cue.get(file_ref, (None, 0))[1]))
+        elif profile in ('android.app_log', 'ios.app_log'):
+            if kind in ZONE_ENTRIES or kind == ZONE_REQUEST[0]:
+                offset = zone_of(d, kind)
+                if offset is not None:
+                    self.zone[file_ref].add(offset)
         elif profile in ('android.flight_replay', 'ios.flight_log'):
             if kind == 'flight_log_header':
                 self.headers[file_ref] += 1
@@ -290,7 +362,7 @@ class Anchors:
                           if f['field_path'] == 't' and f['presence'] == 'present'), None)
                 if type(t) is int:
                     self.header.setdefault(file_ref, t)
-            tick = raw.get('raw_sample_time')
+            tick = raw.get('raw_sample_time') if kind == 'state_sample' else None
             if type(tick) is int:
                 if file_ref in self.first and tick < self.last[file_ref]:
                     self.back[file_ref] += 1
@@ -308,6 +380,11 @@ class Anchors:
             if fat is None or abs(fat + KST_S - Fraction(start + last, 1000)) > TOLERANCE_S:
                 return None
         return start
+
+    def entry(self, file_ref):
+        """UTC offset in seconds of the clock of an app log file; None when its entries tell none or several."""
+        offsets = self.zone.get(file_ref, ())
+        return next(iter(offsets)) if len(offsets) == 1 else None
 
     def frame(self, file_ref):
         """(header time in ms, first tick) of a flight file; None when the file gives no usable pair."""

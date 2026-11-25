@@ -8,6 +8,9 @@
 # epoch ms, and the FAT time of an MP4, capturetime and timeinfo are its calendar time. 32,400 s are subtracted.
 # A subtitle cue gets the start of its video (media_info.time of the same MP4) plus its elapsed time. A type1
 # frame gets the phone time in the header of its file (UTC ms) plus the tick difference to the first frame.
+# An app log entry starts with the calendar time of the phone. The UTC offset of that clock is taken from the
+# same log file: on Android the entries in which the app sends its calendar time and timeZone to the remote and
+# the camera, on iOS the requests that carry a Unix time next to the calendar time of their entry.
 # The values these rest on were measured on the test set; README "Normalization" lists them.
 import calendar
 import datetime
@@ -15,7 +18,7 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.2.0'
+NORMALIZATION_VERSION = '0.3.0'
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)|
@@ -118,7 +121,15 @@ FLIGHT_ELAPSED = Basis('flight_elapsed', 'time', 's', 'seconds since the start o
                        '(singleFlightStartTime of the same entry)', time_basis='relative', origin='flight_start')
 TAKEOFF_ENTRY = Basis('takeoff_entry', 'height', 'm', 'height above the takeoff point of the flight the entry '
                       'belongs to, metres, up positive', origin='takeoff', extra=(('positive', 'up'),))
-BASES = (WGS84, TAKEOFF, MEDIA_ELAPSED, CAMERA_UTC, VIDEO_UTC, FRAME_UTC, FLIGHT_ELAPSED, TAKEOFF_ENTRY)
+PHONE_UTC = Basis('phone_clock', 'time', 's', 'UTC seconds of the phone clock, which the app writes as epoch ms '
+                  'into the header of this flight file', time_basis='UTC', origin='file_header',
+                  extra=(('clock', 'phone clock at the file header'),))
+ENTRY_UTC = Basis('entry_clock', 'time', 's', 'UTC seconds of an app log entry: the calendar time the entry '
+                  'starts with, minus the UTC offset an entry of the same log file gives for the phone clock',
+                  time_basis='UTC', origin='zone_entry',
+                  extra=(('clock', 'wall clock of the phone that wrote the log'),))
+BASES = (WGS84, TAKEOFF, MEDIA_ELAPSED, CAMERA_UTC, VIDEO_UTC, FRAME_UTC, FLIGHT_ELAPSED, TAKEOFF_ENTRY,
+         ENTRY_UTC, PHONE_UTC)
 
 
 @dataclass(frozen=True)
@@ -135,6 +146,7 @@ class Target:
     limits: tuple | None = None     # inclusive (low, high); None leaves a side open
     reason: str | None = None       # reason code of an UNAVAILABLE target
     needs: str | None = None        # what the rule requires before a value may be stored
+    apart: str | None = None        # name of a row of its own: only targets with the same name share it
     aux: tuple = ()                 # auxiliary columns set together with a valid value
     context: tuple = ()             # quality.context of a valid value
     blank: float | None = None      # value both coordinates carry when the source recorded no position
@@ -176,6 +188,8 @@ _timecode = _text(r'(\d{2}):(\d{2}):(\d{2}),(\d{3})', 'an HH:MM:SS,mmm time code
 _calendar = _text(r'([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})',
                   'a YYYY-MM-DD hh:mm:ss calendar time')
 _compact = _text(r'([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})', 'a yyyyMMddHHmmss calendar time')
+_calendar_ms = _text(r'([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})\.([0-9]{3})',
+                     'a YYYY-MM-DD hh:mm:ss.mmm calendar time')
 
 
 def _srt_ms(raw):
@@ -195,6 +209,16 @@ def wall_seconds(match):
     return calendar.timegm(parts)
 
 
+def wall_ms(match):
+    """Milliseconds of a calendar time with a fraction, counted as if it were UTC."""
+    parts = tuple(int(x) for x in match.groups())
+    try:
+        datetime.datetime(*parts[:6])
+    except ValueError:
+        raise Unusable(VALUE_INVALID, 'value is not a date and time of the calendar') from None
+    return calendar.timegm(parts[:6]) * 1000 + parts[6]
+
+
 READERS = {
     'number': _number,
     'integer': _integer,
@@ -205,6 +229,7 @@ READERS = {
     'srt_ms': _srt_ms,
     'calendar': lambda raw: wall_seconds(_calendar(raw)),
     'compact_calendar': lambda raw: wall_seconds(_compact(raw)),
+    'calendar_ms': lambda raw: wall_ms(_calendar_ms(raw)),
 }
 
 
@@ -267,6 +292,19 @@ _AGPS, _AREC = 'atom2.android.app_log.FlightRevGps.', 'atom2.android.app_log.Fli
 _E7 = (('source_form', 'integer'), ('divisor', 10_000_000))
 _CUE = (('source_form', 'HH:MM:SS,mmm'), ('origin', 'media_start'))
 _ROLL, _PITCH, _NORTH = ('positive', 'right side down'), ('positive', 'nose up'), ('direction', 'clockwise from north')
+def _header_time():
+    return Target(TP, 'sample_time_utc_s', CONVERT, 'integer', divisor=1000, unit='s', basis=PHONE_UTC,
+                  limits=(0, None), context=(('source_form', 'integer, epoch ms of the phone clock'),
+                                             ('divisor', 1000)))
+
+
+def _entry_time(apart=None):
+    return Target(TP, 'sample_time_utc_s', CONVERT, 'calendar_ms', unit='s', basis=ENTRY_UTC, derive='entry_utc',
+                  reason=ANCHOR, needs='an entry of the same log file that gives the UTC offset of the phone clock',
+                  apart=apart,
+                  context=(('source_form', 'YYYY-MM-DD hh:mm:ss.mmm, calendar time of the phone'),))
+
+
 _UP = ('positive', 'up')
 _DM_S = (('source_form', 'integer, 0.1 m/s'), ('divisor', 10))
 
@@ -303,6 +341,9 @@ RULES = {
     'atom2.aircraft.dcim_mp4.dcim_entry.media_endtime': (_media_end('calendar', 'YYYY-MM-DD hh:mm:ss'),),
     'atom2.android.map_db.localfileitem_row.media_endtime': (_media_end('compact_calendar', 'yyyyMMddHHmmss'),),
     'atom2.ios.app_log.file_list.media_endtime': (_media_end('compact_calendar', 'yyyyMMddHHmmss'),),
+    # 2-2: the header of a flight file holds the phone time as epoch ms in UTC.
+    'atom2.android.flight_replay.flight_log_header.raw_sample_time': (_header_time(),),
+    'atom2.ios.flight_log.flight_log_header.raw_sample_time': (_header_time(),),
     # 2-2: the tick is the clock of the aircraft; the header of the same file gives the phone time in UTC.
     'atom2.android.flight_replay.state_sample.raw_sample_time': (_frame_time(),),
     _IOS + 'raw_sample_time': (_frame_time(),),
@@ -339,6 +380,19 @@ RULES = {
                context=(('origin', 'flight_start'),)),),
 }
 
+# 2-2: the calendar time an app log entry starts with. A FlightRevRecord entry already gives the seconds since
+# the start of its flight, which rest on another basis, so its entry time forms a row of its own.
+_ENTRY_KINDS = {
+    'android.app_log': ('FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState',
+                        'CamRevVisionTarget', 'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl',
+                        'FlightRevFlyCtrl', 'WarningFragment'),
+    'ios.app_log': ('phoneType', '飞机飞行状态变化', '告警刷新', 'cam_msg_0x68_tx', 'cam_msg_0x68_rx',
+                    'cam_msg_0xCC_rx', 'file_list', 'GalleryData_file_name'),
+}
+RULES.update((f'atom2.{profile}.{kind}.raw_sample_time',
+              (_entry_time('entry' if kind == 'FlightRevRecord' else None),))
+             for profile, kinds in _ENTRY_KINDS.items() for kind in kinds)
+
 _DEFAULTS = {}
 
 
@@ -367,7 +421,7 @@ def config():
     def one(t):
         return {'table': t.table, 'column': t.column, 'route': t.route, 'read': t.read, 'divisor': t.divisor,
                 'offset': t.offset, 'derive': t.derive, 'unit': t.unit, 'basis': t.basis.name if t.basis else None,
-                'limits': t.limits, 'reason': t.reason, 'aux': dict(t.aux), 'blank': t.blank}
+                'limits': t.limits, 'reason': t.reason, 'apart': t.apart, 'aux': dict(t.aux), 'blank': t.blank}
     return {'version': NORMALIZATION_VERSION,
             'kst_offset_s': KST_OFFSET_S, 'anchor_tolerance_s': ANCHOR_TOLERANCE_S,
             'rules': {k: [one(t) for t in v] for k, v in sorted(RULES.items())},

@@ -25,6 +25,8 @@ WARNING = re.compile(r'告警刷新\s+(?P<change>增加|减少)(?P<marker>\d+)\s
 GALLERY_NAME = re.compile(r'GalleryData 文件名 = (?P<filename>\S+) 文件类型 type = (?P<type>\d+) '
                           r'albumMediaType_(?P<albumMediaType>0x[0-9A-Fa-f]+) mediaAllType = (?P<mediaAllType>\d+) '
                           r'timeinfo = (?P<timeinfo>\d{14}) createtime = (?P<createtime>.+)$')
+# a request of the app, printed with the Unix time the app put into it
+JSON_EXTRA = re.compile(r'^jsonExtra Optional\(".*?\\"timestamp\\" : (?P<timestamp>\d+)')
 CALIBRATION = re.compile(r'点击飞机校准 = (?P<calib_state>true|false) = (?P<fly_mode_item>[^=\s]+) = '
                          r'(?P<calib_lat>-?\d+(?:\.\d+)?) = (?P<calib_lng>-?\d+(?:\.\d+)?)')
 FILE_INFO_KEYS = ('createtime', 'filesize', 'filetime', 'format', 'fps', 'height', 'lrv_filesize', 'venctype', 'width')
@@ -79,8 +81,15 @@ def _cap(rec, e, m, names, types=None):
         rec.add('captures', name, vtype, value, {'capture_name': name, 'file_byte_start': s, 'file_byte_end': t})
 
 
+def _clock(rec, e):
+    """Adds the calendar time the entry starts with."""
+    rec.add('captures', 'log_clock', 'str', e.text[:e.prefix_end - 1],
+            {'file_byte_start': e.start, 'file_byte_end': e.start + e.prefix_end - 1})
+    return rec
+
+
 def _message(e, kind):
-    return RawRecord('app_log_message', e.loc(), structure={'message_kind': kind})
+    return _clock(RawRecord('app_log_message', e.loc(), structure={'message_kind': kind}), e)
 
 
 def _xor(frame):
@@ -244,7 +253,7 @@ def app_log(src):
         body = e.body
         m = ADD_HEADER.match(body)
         if m:
-            rec = RawRecord('log_header_label', e.loc(), structure={'message_kind': m['label']})
+            rec = _clock(RawRecord('log_header_label', e.loc(), structure={'message_kind': m['label']}), e)
             s, t = e.span(m.start('value'), m.end('value'))
             rec.add('captures', m['label'], 'str', m['value'],
                     {'capture_name': m['label'], 'file_byte_start': s, 'file_byte_end': t})
@@ -258,8 +267,6 @@ def app_log(src):
         m = FLIGHT_STATE.search(body)
         if m:
             rec = _message(e, '飞机飞行状态变化')
-            rec.add('captures', 'log_clock', 'str', e.text[:e.prefix_end - 1],
-                    {'file_byte_start': e.start, 'file_byte_end': e.start + e.prefix_end - 1})
             _cap(rec, e, m, ['raw_state_bool'], {'raw_state_bool': 'bool'})
             yield rec
             continue
@@ -289,6 +296,12 @@ def app_log(src):
         if m:
             rec = _message(e, '点击飞机校准')
             _cap(rec, e, m, ['calib_state', 'fly_mode_item', 'calib_lat', 'calib_lng'])
+            yield rec
+            continue
+        m = JSON_EXTRA.match(body)
+        if m:
+            rec = _message(e, 'jsonExtra')
+            _cap(rec, e, m, ['timestamp'], {'timestamp': 'int'})
             yield rec
 
 

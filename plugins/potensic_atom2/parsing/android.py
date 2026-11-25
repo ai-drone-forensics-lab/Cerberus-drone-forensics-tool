@@ -62,6 +62,11 @@ CLASSES = {
     'CamRevFunctionEnable': {'isRidEnable': 'int'},
     'CamRevSetTarget': {'isSelect': 'bool', 'isSuccess': 'bool'},
     'CamRevVisionError': {'Error': 'str', 'isSuccess': 'bool'},
+    # the app sends the calendar time of the phone and its zone to the remote and to the camera
+    'RemoterSyncBean': {k: 'int' for k in ('timeZone', 'year', 'month', 'day', 'week', 'hour', 'minute',
+                                           'second')},
+    'CameraDateTime': {k: 'int' for k in ('year', 'month', 'day', 'hour', 'min', 'second', 'timeZone1',
+                                          'timeZone')},
 }
 CLASS_RE = re.compile(r'(?<![\w$])(' + '|'.join(CLASSES) + r')\(')
 EXECUTE_AI = {'ExecuteAIParam.executeType.code': 'int', 'ExecuteAIParam.executeType.param': 'int',
@@ -70,6 +75,7 @@ CAM_EXECUTE = {'CamExecuteType.code': 'int', 'CamExecuteType.param': 'int'}
 STATE_TEXT = (('position_text', 'GPS位置有效'), ('mode_text', 'gps模式'), ('flight_text', '飞行中'),
               ('unlock_text', '解锁'), ('ai_text', 'AI 执行中'))
 WARNING = re.compile(r'(?P<action>添加告警|移除告警)\s+(?P<code>[A-Z][A-Z0-9_]*)')
+CLOCK_CHARS = len('YYYY-MM-DD hh:mm:ss.mmm')    # the calendar time an entry starts with
 AI_STATE = re.compile(r'当前AI状态:\((?P<ai_state_0>[^,)]*),\s*(?P<ai_state_1>[^)]*)\)')
 
 
@@ -78,7 +84,7 @@ class Entry:
 
     def __init__(self, first, tag, body_col, rest):
         n, start, text = first
-        self.line_start, self.tag = n, tag
+        self.line_start, self.tag, self.clock = n, tag, text[:CLOCK_CHARS]
         self.line_end = (rest[-1] if rest else first)[0]
         body = text[body_col:]
         self.body = body
@@ -166,7 +172,10 @@ def _parse_at(rec, e, pos, prefix, selected, cls=None):
 
 
 def _message(e, kind, index):
-    return RawRecord('app_log_message', e.loc(match_index=index), structure={'message_kind': kind})
+    rec = RawRecord('app_log_message', e.loc(match_index=index), structure={'message_kind': kind})
+    rec.add('captures', 'log_clock', 'str', e.clock,
+            {'file_byte_start': e.byte_start, 'file_byte_end': e.byte_start + CLOCK_CHARS})
+    return rec
 
 
 def _text(rec, e, path, start, end):

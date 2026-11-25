@@ -148,13 +148,15 @@ def check_result(r, d, refs, observations, c, file_ref, used):
             if type(value) not in PYTHON_TYPE[kind] or q['unit'] != unit or q['reason_code'] is not None:
                 bad.append(f'{at}: valid value, type or unit')
             want = N.BASIS.get(column)
+            # the header of a flight file holds its time itself; every other sample time rests on an anchor
+            own_time = kind_of(d['record_ref']) == 'flight_log_header'
             if want is not None:
                 b = refs.get(q['basis_refs'][0]) if len(q['basis_refs']) == 1 else None
                 # one time basis per row: next to a UTC time an elapsed time rests on the UTC basis too
                 of_row = 'UTC' if want[0] == 'time' and row_utc else want[2]
                 if b is None or (b['kind'], b['unit'], b['time_basis'], b['coordinate_frame']) != (
                         want[0], want[1], of_row, want[3]) \
-                        or (column == 'sample_time_utc_s' and 'anchor' not in b['definition']) \
+                        or (column == 'sample_time_utc_s' and ('anchor' in b['definition']) == own_time) \
                         or (q['time_basis'], q['coordinate_frame']) != want[2:4] \
                         or links.get(N.BASIS_LINK[want[0]]) != b['basis_ref'] \
                         or (b['definition']['scope'].get('source_file_ref') == file_ref) != want[4] \
@@ -243,7 +245,7 @@ def expected_columns(d, anchors, file_ref):
                 entries.append([table, column, 'unavailable', None, arg])
             elif how == 'direct':
                 entries.append([table, column, 'direct', o['raw_value'], None])
-            elif how in ('video', 'frame'):
+            elif how in ('video', 'frame', 'entry'):
                 raw, x, reason = o['raw_value'], None, None
                 if how == 'video':
                     start, cue = anchors.video(file_ref), N.convert('timecode', raw)
@@ -253,6 +255,14 @@ def expected_columns(d, anchors, file_ref):
                         reason = INVALID
                     else:
                         x = Fraction(start, 1000) + cue - N.KST_S
+                elif how == 'entry':
+                    offset, wall = anchors.entry(file_ref), N.convert('wall_ms', raw)
+                    if offset is None:
+                        reason = N.ANCHOR
+                    elif wall is None:
+                        reason = INVALID
+                    else:
+                        x = wall - offset
                 else:
                     clock = anchors.frame(file_ref)
                     if clock is None:
@@ -368,7 +378,8 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
         anchors = read_anchors((load_line(raw), c.target(i)[2]) for i, raw in enumerate(g))
     c.at = 0
     kept = {'media': collections.defaultdict(list), 'mp4': {}, 'cues': collections.defaultdict(list), 'header': {},
-            'frames': collections.defaultdict(list)}
+            'frames': collections.defaultdict(list), 'zone': collections.defaultdict(list),
+            'entries': collections.defaultdict(list)}
     problems, line_bad, kept_bad, rule_bad = [], [], 0, []
     digest, size, seq = hashlib.sha256(), 0, 0
     statuses, column_counts, issue_counts = collections.Counter(), {}, collections.Counter()
@@ -425,6 +436,13 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
                     kept['header'][file_ref] = before
                 elif kind == 'state_sample' and len(kept['frames'][file_ref]) < SAMPLE:
                     kept['frames'][file_ref].append(before)
+            elif profile in ('android.app_log', 'ios.app_log'):
+                if kind in N.ZONE_ENTRIES or kind == N.ZONE_REQUEST[0]:
+                    if len(kept['zone'][file_ref]) < SAMPLE:
+                        kept['zone'][file_ref].append(before)
+                elif len(kept['entries'][file_ref]) < SAMPLE \
+                        and any(o['common_field'] == 'raw_sample_time' for o in d['observations']):
+                    kept['entries'][file_ref].append(before)
             for r in n['records']:
                 for col, q in r['quality'].items():
                     column_counts.setdefault(f'{r["table"]}.{col}', collections.Counter())[q['status']] += 1
@@ -777,6 +795,23 @@ def changed(raw, *changes):
     return dump(d)
 
 
+def other_zone(d):
+    """Makes a zone entry tell another UTC offset: one hour less, or a request sent one hour later."""
+    for f in d['parsed_snapshot']['fields'] + d['parsed_snapshot']['captures']:
+        if f['field_path'].endswith('.timeZone'):
+            f['value'] -= 1
+        elif f['field_path'] == N.ZONE_REQUEST[1]:
+            f['value'] += 3600
+
+
+def other_minute(d):
+    """Moves the calendar time an entry starts with by two minutes."""
+    for f in d['parsed_snapshot']['captures']:
+        if f['field_path'] == 'log_clock':
+            v = f['value']
+            f['value'] = f'{v[:14]}{(int(v[14:16]) + 2) % 60:02d}{v[16:]}'
+
+
 def run_anchored(rep, fixture, mapped, kept, samples, columns, work):
     """Inputs built from lines of the fixture so that a value has, lacks or is refused its reference."""
     run_id, cases = f'harness-norm-{fixture}-anchored', []
@@ -822,6 +857,20 @@ def run_anchored(rep, fixture, mapped, kept, samples, columns, work):
              N.ANCHOR, 'warning', None),
             ('a tick that steps back', [(flight, [header] + back)], flight, U_, N.ANCHOR, 'warning', None),
         ]
+    log = next((ref for ref, zone in kept['zone'].items() if len(kept['entries'][ref]) > 1), None)
+    if log is not None:
+        zone, entries = kept['zone'][log][:1], kept['entries'][log]
+        told = N.zone_of(load_line(zone[0]), kind_of(load_line(zone[0])['record_ref']))
+        cases += [
+            ('entry time from the zone entry of its log', [(log, zone + entries)], log, V_, None, None,
+             lambda b: told is not None and b['definition']['anchor']['utc_offset_s'] == told
+             and (b['definition']['anchor']['entries'], b['definition']['anchor']['entries_turned_down']) == (1, 0)),
+            ('log file without a zone entry', [(log, entries)], log, U_, N.ANCHOR, 'info', None),
+            ('zone entries that tell two offsets', [(log, zone + [changed(zone[0], other_record, other_zone)] + entries)],
+             log, U_, N.ANCHOR, 'warning', None),
+            ('zone entry two minutes from its own entry time', [(log, [changed(zone[0], other_minute)] + entries)],
+             log, U_, N.ANCHOR, 'warning', None),
+        ]
     for name, parts, of, status, reason, severity, basis_ok in cases:
         folder = work / 'anchored'
         path, manifest = write_parts(folder, mapped, parts)
@@ -837,7 +886,7 @@ def run_anchored(rep, fixture, mapped, kept, samples, columns, work):
             want_columns = expected_columns(d, anchors, file_ref)[0]
             if sorted(map(repr, want_columns)) != sorted(map(repr, actual_columns(n))):
                 bad.append(f'line {i}: columns differ from the Notion rows')
-            if file_ref != of:
+            if file_ref != of or kind_of(d['record_ref']) == 'flight_log_header':
                 continue
             for r in n['records']:
                 q = r['quality'].get('sample_time_utc_s')

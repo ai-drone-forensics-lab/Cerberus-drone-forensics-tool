@@ -499,7 +499,7 @@ def run_fixture(rep, fixture, platform, fdir, reader):
     if 'android.app_log' in by_profile:
         union = acc.get('union', set())
         problems = terminal_checks.check_app_log_union(union)
-        rep.row(fixture, '[Notion APP_LOG 104+21 경로]', 'FAIL' if problems else 'PASS', 125, len(union),
+        rep.row(fixture, '[Notion APP_LOG 104+21+16 경로]', 'FAIL' if problems else 'PASS', 141, len(union),
                 f'{problems}' if problems else 'every selected class path was read, nothing else')
     if 'ios.app_log' in by_profile:
         problems = terminal_checks.check_ios_facts(acc.get('ios_facts', []))

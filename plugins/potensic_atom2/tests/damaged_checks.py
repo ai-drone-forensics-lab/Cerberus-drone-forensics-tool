@@ -121,7 +121,7 @@ SCENARIOS = [
     ('invalid UTF-8 in a log value', 'android-001', 'android.app_log', 'APP_LOG_20261014141210.log',
      first_value_byte('FlightRevGps', 'lat'), ('record', 'first_changed', 'partial', 'UNSUPPORTED_FORMAT')),
     ('log object not closed', 'android-001', 'android.app_log', 'APP_LOG_20261014141210.log',
-     unclose_second('FlightRevGps', 'nedHeight'), ('record', 'first_changed', 'error', 'PARSE_TRUNCATED_RECORD')),
+     unclose_second('FlightRevGps', 'nedHeight'), ('record', 'first_changed', 'partial', 'PARSE_TRUNCATED_RECORD')),
     ('object nested too deep', 'android-001', 'android.app_log', 'APP_LOG_20261014165518.log', append(DEEP),
      ('stop', 'UNSUPPORTED_FORMAT')),
     ('entry over the size limit', 'android-001', 'android.app_log', 'APP_LOG_20261014165518.log', append(LONG),
