@@ -1,0 +1,2 @@
+# Python 3.12+. Disk images also require dfvfs.
+filelock>=3,<4
