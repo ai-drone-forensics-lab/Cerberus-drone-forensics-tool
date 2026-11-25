@@ -122,6 +122,57 @@ left to the executor, which finds per-target status, record count, record_seq ra
 python -m potensic_atom2.pipeline <evidence_detected.db> --out <dir> [--run-id ID]
 ```
 
+## Normalization (stage 3)
+
+`normalization.normalize_file` reads a published mapped JSONL through its manifest and writes
+`<normalization run id>.normalized.jsonl` with a manifest. Every line keeps its parsed and mapped parts and gets a
+`normalization` object (Notion "JSONL 필드" 7-1). The rules are those of Notion "정규화 규칙 정리(플러그인 3번)".
+
+- `normalization/rules.py`: table and column of each common field (4-3 of the page) and one entry per ATOM2 row of
+  the page. A target is `convert` (final value computed here), `unavailable` (the row keeps the column empty until
+  a basis or unit is confirmed), `direct` (loaded from the mapped observation as it is) or `missing` (a column with
+  a unit and no row for its source field; no ATOM2 field is in this state now).
+- `normalization/rows.py`: result rows of one record. Columns loaded as mapped and columns written here share the
+  table, the occurrence and the row; an array element forms its own row. Latitude and longitude are kept or
+  dropped together because COMMON stores them together.
+- `normalization/normalizer.py`: checks each observation against the parsed record, then writes result rows only
+  for columns that are converted or held. Observations loaded as mapped stay in `observations` and are not copied
+  into `normalization.records`.
+- `normalization/runner.py`: one pass over the file. A line that is not one JSON object, an unknown version, a
+  `record_seq` that does not follow the manifest or a file that differs from its manifest stops the run and
+  nothing is published.
+
+Values written now:
+
+| source | column | rule |
+|---|---|---|
+| SRT `cue_start` | `time_position.log_elapsed_s` | `HH:MM:SS,mmm` to seconds, relative to the start of the video |
+| SRT `gps_lat`, `gps_lng` | `latitude_deg`, `longitude_deg` | decimal text to number, WGS84 |
+| SRT `H` | `height_m` | number of the `m` text, `height_ref` = `takeoff_relative` |
+| iOS `latitude_raw`, `longitude_raw` | `latitude_deg`, `longitude_deg` | raw / 10^7, WGS84 |
+| iOS `relative_height_raw` | `height_m` | raw / 10, `height_ref` = `takeoff_relative` |
+| SRT `DS`, `HS` | `horizontal_speed_m_s`, `vertical_speed_m_s` | number of the `m/s` text; `DS` must be 0 or more, `HS` is up positive |
+
+Columns kept empty with status `unavailable` and a reason: sample UTC of SRT cues and of the app flight log ticks
+(no verified UTC anchor), Android `FlightRevGps.altitude` (MSL, takeoff height not recorded), the four media
+times (epoch form, time zone or recording role not confirmed), and attitude, speed and flight duration of the
+Android and iOS records (unit and scale not confirmed). Android `FlightRevGps.lat/lng` are decimal degrees already
+and are left to the direct load after a range check.
+
+A record whose latitude and longitude are both 0 recorded no position (SRT cues and Android `FlightRevGps`
+entries): the two columns are null with status `not_recorded`, and for Android they are taken out of the direct
+load. The ATOM2 rows are in sections 2-2 to 2-9 and 6-7 of the Notion page; 6-6 lists the figures they rest on.
+
+Line status: `completed` when nothing is open, `partial` when a column is `unavailable` or an observation was left
+out, `failed` when the record itself is refused (no result rows). The normalization `rule_id`
+(`<mapping_rule_id>.<column>`), `result_id` (`<record_id>.<table>.<occurrence>`), `observation_role` (the record
+kind), basis keys and `reference_key` are listed in spec 8.7, the output file names and
+`cerberus.normalized_manifest.v1` in spec 8.8, the `NORMALIZATION_*` reason codes in spec 10.5.
+
+```
+python -m potensic_atom2.normalization <dir>/<run>.mapped.manifest.json --out <dir> [--run-id ID]
+```
+
 ## Test set and harness
 
 The test set is kept outside the repo (real acquisitions). Point the harness at it with `--testset` or
@@ -188,3 +239,26 @@ and checks:
   that raises; only the affected line changes and it carries the expected status
 
 `tests/test_mapping.py` runs all fixtures.
+
+`tests/normalization_harness.py` (same options) runs `parse_and_map` and `normalize_file` on every fixture and checks:
+
+- `[run]`, `[file] 최종 JSONL과 manifest`: same line count as the mapped file; UTF-8, LF, no duplicate keys; hash,
+  size and the counts of the manifest recounted from the lines
+- `[stages 1-2 preserved]`: every line without `normalization` is byte-identical to its mapped line
+- `[contract] normalization`: object, basis, result row, quality, source_refs, links and issue fields of Notion
+  "JSONL 필드" 7-1; every `unavailable` column has its issue; status rules
+- `[Notion 정규화 규칙 N항목]`: for every observation, the columns the rows re-typed in
+  `tests/notion_normalization.py` give (one entry per mapped field, 74 in all), with the value recomputed in
+  exact fractions; observations of 그대로 저장 rows must not appear in `normalization.records`
+- `[COMMON] 결과 행 저장`: bases and result rows are inserted into an empty COMMON DB built from
+  `database/common/migrations` and must pass its types, CHECKs, triggers and foreign keys
+- `[Notion 예시]`: PTSC_0014.SRT lines 677-679 and iOS 10.txt frame 2261
+- `[rerun]`: the same run id gives a byte-identical file
+- `[changed] ...`: 30 real lines with one line changed (text that is not a number, out of range, another unit,
+  observation that differs from the parsed field, explicit null, missing partner of a coordinate, both or one
+  coordinate zero, speed without its unit, record without locator, a failing normalizer, a target listed as
+  failed); only that line changes and it carries the expected column states
+- `[stopped] ...`: inputs that must stop the run (unknown version, cut or empty line, duplicate key, record_seq
+  gap, file that differs from its manifest, missing file) give the error object and publish nothing
+
+`tests/test_normalization.py` runs all fixtures.

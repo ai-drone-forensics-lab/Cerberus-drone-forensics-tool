@@ -1,0 +1,288 @@
+# Stage 3 rules: the COMMON column of every mapped observation and how its value becomes the final one.
+# Source: Notion "정규화 규칙 정리(플러그인 3번)". Section 4-3 gives the table and column of each common field.
+# The ATOM2 rows of sections 2-2, 2-3, 2-5, 2-6 and 2-9 give the treatments in RULES. The 그대로 저장 rows of
+# 2-7, 2-8 and 2-9 (identifiers, codes, counts, raw control channels) need no entry: an observation that is not
+# listed is loaded as mapped, unless its column carries a unit, which then gets no value (1-3).
+import math
+import re
+from dataclasses import dataclass
+
+NORMALIZATION_VERSION = '0.1.0'
+
+# Routes of a target.
+DIRECT = 'direct'            # loaded from the mapped observation, no conversion
+CONVERT = 'convert'          # final value computed here
+UNAVAILABLE = 'unavailable'  # the rule keeps the column empty until a basis is confirmed
+MISSING = 'missing'          # no rule for a column that needs a unit
+
+# Reason codes (quality.reason_code and normalization.issues[].code).
+ANCHOR = 'NORMALIZATION_TIME_ANCHOR_UNAVAILABLE'
+TIME_BASIS = 'NORMALIZATION_TIME_BASIS_UNCONFIRMED'
+HEIGHT_ORIGIN = 'NORMALIZATION_HEIGHT_ORIGIN_UNAVAILABLE'
+UNIT_UNCONFIRMED = 'NORMALIZATION_UNIT_UNCONFIRMED'
+RULE_MISSING = 'NORMALIZATION_RULE_MISSING'
+VALUE_INVALID = 'NORMALIZATION_VALUE_INVALID'
+OUT_OF_RANGE = 'NORMALIZATION_VALUE_OUT_OF_RANGE'
+PAIR_INCOMPLETE = 'NORMALIZATION_PAIR_INCOMPLETE'
+INPUT_MISMATCH = 'NORMALIZATION_INPUT_MISMATCH'
+INPUT_INVALID = 'NORMALIZATION_INPUT_INVALID'
+INPUT_INCOMPLETE = 'NORMALIZATION_INPUT_INCOMPLETE'
+UNEXPECTED = 'INTERNAL_UNEXPECTED'
+
+TP, BEHAVIOR, CONTROL, MEDIA = 'time_position', 'behavior', 'control', 'media'
+
+# 4-3: common field -> (table, column).
+COLUMNS = {
+    'aircraft_sn': ('aircraft', 'serial_number'), 'device_model': ('device', 'model'),
+    'raw_sample_time': (TP, 'sample_time_utc_s'), 'raw_boot_elapsed': (TP, 'boot_elapsed_s'),
+    'raw_flight_elapsed': (TP, 'flight_elapsed_s'), 'raw_log_elapsed': (TP, 'log_elapsed_s'),
+    'raw_latitude': (TP, 'latitude_deg'), 'raw_longitude': (TP, 'longitude_deg'), 'raw_altitude': (TP, 'height_m'),
+    'raw_position_x': (TP, 'position_x_m'), 'raw_position_y': (TP, 'position_y_m'),
+    'raw_position_z': (TP, 'position_z_m'), 'raw_position_status': (TP, 'position_status'),
+    'raw_satellite_count': (TP, 'satellite_count'),
+    'flight_mode': (BEHAVIOR, 'flight_mode'), 'flight_state': (BEHAVIOR, 'flight_state'),
+    'flight_substate': (BEHAVIOR, 'flight_substate'), 'flight_task': (BEHAVIOR, 'flight_task'),
+    'motor_state': (BEHAVIOR, 'motor_state'), 'on_ground': (BEHAVIOR, 'on_ground'),
+    'roll': (BEHAVIOR, 'roll_deg'), 'pitch': (BEHAVIOR, 'pitch_deg'), 'yaw': (BEHAVIOR, 'yaw_deg'),
+    'heading': (BEHAVIOR, 'heading_deg'), 'horizontal_speed': (BEHAVIOR, 'horizontal_speed_m_s'),
+    'vertical_speed': (BEHAVIOR, 'vertical_speed_m_s'), 'velocity_x': (BEHAVIOR, 'velocity_x_m_s'),
+    'velocity_y': (BEHAVIOR, 'velocity_y_m_s'), 'velocity_z': (BEHAVIOR, 'velocity_z_m_s'),
+    'motor_rpm': (BEHAVIOR, 'motor_rpm_json'), 'tracking_state': (BEHAVIOR, 'tracking_state'),
+    'target_detection_state': (BEHAVIOR, 'target_detection_state'), 'target_bbox': (BEHAVIOR, 'target_bbox_json'),
+    'warning_event': (BEHAVIOR, 'warning_events_json'),
+    'request_command': (CONTROL, 'request_command'), 'request_parameters': (CONTROL, 'request_parameters_json'),
+    'request_result': (CONTROL, 'request_result'), 'command_state': (CONTROL, 'command_state'),
+    'flight_action': (CONTROL, 'flight_action'), 'control_source': (CONTROL, 'control_source'),
+    'control_aileron': (CONTROL, 'control_aileron'), 'control_elevator': (CONTROL, 'control_elevator'),
+    'control_throttle': (CONTROL, 'control_throttle'), 'control_rudder': (CONTROL, 'control_rudder'),
+    'manual_control_enabled': (CONTROL, 'manual_control_enabled'),
+    'gesture_control_available': (CONTROL, 'gesture_control_available'),
+    'media_id': (MEDIA, 'media_id'), 'file_name': (MEDIA, 'file_name'), 'file_path': (MEDIA, 'file_path'),
+    'media_type': (MEDIA, 'media_type'), 'media_starttime': (MEDIA, 'media_start_utc_s'),
+    'media_endtime': (MEDIA, 'media_end_utc_s'),
+    'app_id': ('app_info', 'app_id'), 'app_version': ('app_info', 'app_version'),
+    'account_email': ('app_info', 'account_email'),
+}
+UNIT_SUFFIXES = ('_utc_s', '_elapsed_s', '_deg', '_m', '_m_s')
+
+# links allowed per result table ("JSONL 필드" 7-1).
+_OWNERS = ('aircraft_result_ref', 'device_result_ref', 'session_key')
+LINKS = {
+    'aircraft': (), 'device': (), 'app_info': ('device_result_ref',),
+    TP: _OWNERS + ('time_basis_ref', 'pos_basis_ref', 'height_basis_ref'),
+    BEHAVIOR: _OWNERS + ('time_basis_ref',), CONTROL: _OWNERS + ('time_basis_ref',),
+    MEDIA: _OWNERS + ('time_basis_ref',),
+}
+BASIS_LINK = {'time': 'time_basis_ref', 'position': 'pos_basis_ref', 'height': 'height_basis_ref'}
+
+
+@dataclass(frozen=True)
+class Basis:
+    name: str
+    kind: str                       # time / position / height
+    unit: str
+    description: str
+    time_basis: str | None = None
+    frame: str | None = None
+    origin: str | None = None       # origin kind of a basis that is valid for one source file only
+    extra: tuple = ()               # further definition entries
+
+
+WGS84 = Basis('wgs84', 'position', 'deg', 'WGS84 latitude and longitude in decimal degrees', frame='WGS84',
+              extra=(('crs', 'EPSG:4326'),))
+TAKEOFF = Basis('takeoff', 'height', 'm', 'height above the takeoff point of the flight recorded in this file, '
+                'metres, up positive', origin='takeoff', extra=(('positive', 'up'),))
+MEDIA_ELAPSED = Basis('media_elapsed', 'time', 's', 'seconds since the start of the video this subtitle file '
+                      'belongs to', time_basis='relative', origin='media_start')
+
+
+@dataclass(frozen=True)
+class Target:
+    table: str
+    column: str
+    route: str
+    read: str | None = None         # reader of the raw value (READERS)
+    divisor: int | None = None      # final value = read value / divisor
+    unit: str | None = None
+    basis: Basis | None = None
+    limits: tuple | None = None     # inclusive (low, high); None leaves a side open
+    reason: str | None = None       # reason code of an UNAVAILABLE target
+    needs: str | None = None        # what the rule requires before a value may be stored
+    aux: tuple = ()                 # auxiliary columns set together with a valid value
+    context: tuple = ()             # quality.context of a valid value
+    blank: float | None = None      # value both coordinates carry when the source recorded no position
+
+
+class Unusable(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def _number(raw):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        raise Unusable(VALUE_INVALID, 'value is not a finite number')
+    return raw
+
+
+def _integer(raw):
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise Unusable(VALUE_INVALID, 'value is not an integer')
+    return raw
+
+
+def _text(pattern, what):
+    rx = re.compile(pattern)
+
+    def read(raw):
+        m = rx.fullmatch(raw) if isinstance(raw, str) else None
+        if m is None:
+            raise Unusable(VALUE_INVALID, f'value is not {what}')
+        return m
+    return read
+
+
+_decimal = _text(r'-?\d+(?:\.\d+)?', 'a decimal number')
+_metres = _text(r'(-?\d+(?:\.\d+)?)m', 'a number followed by m')
+_speed = _text(r'(-?\d+(?:\.\d+)?)m/s', 'a number followed by m/s')
+_timecode = _text(r'(\d{2}):(\d{2}):(\d{2}),(\d{3})', 'an HH:MM:SS,mmm time code')
+
+
+def _srt_seconds(raw):
+    h, m, s, ms = (int(x) for x in _timecode(raw).groups())
+    if m > 59 or s > 59:
+        raise Unusable(VALUE_INVALID, 'minutes or seconds of the time code are above 59')
+    return (((h * 60 + m) * 60 + s) * 1000 + ms) / 1000
+
+
+READERS = {
+    'number': _number,
+    'integer': _integer,
+    'decimal_text': lambda raw: float(_decimal(raw).group(0)),
+    'metres_text': lambda raw: float(_metres(raw).group(1)),
+    'speed_text': lambda raw: float(_speed(raw).group(1)),
+    'srt_timecode': _srt_seconds,
+}
+
+
+def final_value(target, raw):
+    """Final value of a DIRECT (check only) or CONVERT target. Raises Unusable."""
+    value = READERS[target.read](raw)
+    if target.divisor is not None:
+        value = value / target.divisor
+    if isinstance(value, float) and not math.isfinite(value):
+        raise Unusable(VALUE_INVALID, 'result is not a finite number')
+    low, high = target.limits or (None, None)
+    if (low is not None and value < low) or (high is not None and value > high):
+        raise Unusable(OUT_OF_RANGE, f'{target.column} is outside {low}..{high}')
+    return value
+
+
+def _lat(route, read, **kw):
+    return Target(TP, 'latitude_deg', route, read, unit='deg', basis=WGS84, limits=(-90, 90), **kw)
+
+
+def _lng(route, read, **kw):
+    return Target(TP, 'longitude_deg', route, read, unit='deg', basis=WGS84, limits=(-180, 180), **kw)
+
+
+def _height(read, **kw):
+    return Target(TP, 'height_m', CONVERT, read, unit='m', basis=TAKEOFF, aux=(('height_ref', 'takeoff_relative'),),
+                  **kw)
+
+
+def _held(table, column, reason, needs, **kw):
+    return Target(table, column, UNAVAILABLE, reason=reason, needs=needs, **kw)
+
+
+_UTC_ANCHOR = 'a verified UTC anchor of the same clock'
+_END_ROLE = 'the date, the time zone and the recording end role of this calendar time'
+_SRT, _IOS = 'atom2.aircraft.srt.state_sample.', 'atom2.ios.flight_log.state_sample.'
+_AGPS = 'atom2.android.app_log.FlightRevGps.'
+_E7 = (('source_form', 'integer'), ('divisor', 10_000_000))
+
+# mapping_rule_id -> targets. Comments name the section of the Notion page the row is in.
+RULES = {
+    # 2-2: the cue time is the elapsed time of the video; its UTC needs the video start as anchor.
+    _SRT + 'raw_log_elapsed': (
+        Target(TP, 'log_elapsed_s', CONVERT, 'srt_timecode', unit='s', basis=MEDIA_ELAPSED, limits=(0, None),
+               context=(('source_form', 'HH:MM:SS,mmm'), ('origin', 'media_start'))),
+        _held(TP, 'sample_time_utc_s', ANCHOR, 'the UTC time of the start of the same video'),
+    ),
+    # 2-3: a cue whose two coordinates are both 0 recorded no position.
+    _SRT + 'raw_latitude': (_lat(CONVERT, 'decimal_text', context=(('source_form', 'decimal text'),), blank=0),),
+    _SRT + 'raw_longitude': (_lng(CONVERT, 'decimal_text', context=(('source_form', 'decimal text'),), blank=0),),
+    # 2-5
+    _SRT + 'raw_altitude': (_height('metres_text', context=(('source_form', 'metres text'),)),),
+    # 2-6: the text carries its unit; the sign of HS follows the change of H (up positive).
+    _SRT + 'horizontal_speed': (
+        Target(BEHAVIOR, 'horizontal_speed_m_s', CONVERT, 'speed_text', unit='m/s', limits=(0, None),
+               context=(('source_form', 'm/s text'),)),),
+    _SRT + 'vertical_speed': (
+        Target(BEHAVIOR, 'vertical_speed_m_s', CONVERT, 'speed_text', unit='m/s',
+               context=(('source_form', 'm/s text'), ('positive', 'up'))),),
+    # 2-9
+    'atom2.aircraft.media_db.media_info_row.media_starttime': (
+        _held(MEDIA, 'media_start_utc_s', TIME_BASIS, 'the epoch form and the recording start role of this value'),),
+    'atom2.aircraft.dcim_mp4.dcim_entry.media_endtime': (_held(MEDIA, 'media_end_utc_s', TIME_BASIS, _END_ROLE),),
+    'atom2.android.map_db.localfileitem_row.media_endtime': (_held(MEDIA, 'media_end_utc_s', TIME_BASIS, _END_ROLE),),
+    'atom2.ios.app_log.file_list.media_endtime': (_held(MEDIA, 'media_end_utc_s', TIME_BASIS, _END_ROLE),),
+    # 2-2
+    'atom2.android.flight_replay.state_sample.raw_sample_time': (
+        _held(TP, 'sample_time_utc_s', ANCHOR, _UTC_ANCHOR),),
+    _IOS + 'raw_sample_time': (_held(TP, 'sample_time_utc_s', ANCHOR, _UTC_ANCHOR),),
+    # 2-3: decimal degrees already, loaded as mapped after the range check; 0 and 0 is no position here too.
+    _AGPS + 'raw_latitude': (_lat(DIRECT, 'number', blank=0),),
+    _AGPS + 'raw_longitude': (_lng(DIRECT, 'number', blank=0),),
+    _IOS + 'raw_latitude': (_lat(CONVERT, 'integer', divisor=10_000_000, context=_E7),),
+    _IOS + 'raw_longitude': (_lng(CONVERT, 'integer', divisor=10_000_000, context=_E7),),
+    # 2-5: mm above mean sea level; the takeoff height it must be reduced by is not recorded.
+    _AGPS + 'raw_altitude': (
+        _held(TP, 'height_m', HEIGHT_ORIGIN, 'the MSL height of the takeoff point of the same flight',
+              aux=(('height_ref', None),)),),
+    _IOS + 'raw_altitude': (_height('integer', divisor=10, context=(('source_form', 'integer, dm'), ('divisor', 10))),),
+}
+# 2-2, 2-6 단위 미확정: attitude, speed and flight duration of the app records have no confirmed unit or scale.
+RULES.update({
+    f'atom2.{kind}.{common}': (_held(*COLUMNS[common], UNIT_UNCONFIRMED, 'the unit and scale of this source field'),)
+    for kind, fields in (
+        ('android.app_log.FlightRevGps', ('roll', 'pitch', 'heading', 'horizontal_speed', 'vertical_speed')),
+        ('android.app_log.FlightRevRecord', ('yaw', 'raw_flight_elapsed')),
+        ('ios.flight_log.state_sample', ('roll', 'pitch', 'heading', 'horizontal_speed', 'vertical_speed')),
+    ) for common in fields})
+
+_DEFAULTS = {}
+
+
+def targets(observation):
+    """Targets of one mapped observation. KeyError when the common field is not one of the 55."""
+    rule = RULES.get(observation['mapping_rule_id'])
+    if rule is not None:
+        return rule
+    common = observation['common_field']
+    if common not in _DEFAULTS:
+        table, column = COLUMNS[common]
+        if column.endswith(UNIT_SUFFIXES):
+            _DEFAULTS[common] = (Target(table, column, MISSING, reason=RULE_MISSING,
+                                        needs='a rule that defines the unit and basis of this source field'),)
+        else:
+            _DEFAULTS[common] = (Target(table, column, DIRECT),)
+    return _DEFAULTS[common]
+
+
+def rule_id(observation, target):
+    return f'{observation["mapping_rule_id"]}.{target.column}'
+
+
+def config():
+    """The settings a run applies, in a form that serialises the same way every time (config_hash)."""
+    def one(t):
+        return {'table': t.table, 'column': t.column, 'route': t.route, 'read': t.read, 'divisor': t.divisor,
+                'unit': t.unit, 'basis': t.basis.name if t.basis else None, 'limits': t.limits, 'reason': t.reason,
+                'aux': dict(t.aux), 'blank': t.blank}
+    return {'version': NORMALIZATION_VERSION,
+            'rules': {k: [one(t) for t in v] for k, v in sorted(RULES.items())},
+            'columns': {k: list(v) for k, v in sorted(COLUMNS.items())},
+            'unit_suffixes': list(UNIT_SUFFIXES),
+            'bases': {b.name: {'kind': b.kind, 'unit': b.unit, 'time_basis': b.time_basis, 'frame': b.frame,
+                               'origin': b.origin, 'extra': dict(b.extra)} for b in (WGS84, TAKEOFF, MEDIA_ELAPSED)}}
