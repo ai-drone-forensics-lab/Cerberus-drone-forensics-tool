@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import damaged_checks as D  # noqa: E402
 import notion_mapping as N  # noqa: E402
 from parsing_harness import ENCODINGS, FIXTURES, Report, check_record  # noqa: E402
+from engine_targets import detected_db  # noqa: E402
 from potensic_atom2.parsing import parse_target, targets_from_db  # noqa: E402
 from potensic_atom2.pipeline import parse_and_map  # noqa: E402
 
@@ -167,11 +168,11 @@ def read_lines(path):
 
 
 def run_fixture(rep, fixture, platform, fdir, reader, work):
-    con = sqlite3.connect(f'file:{fdir / "evidence_detected.db"}?mode=ro', uri=True)
+    con = sqlite3.connect(f'file:{detected_db(fdir)}?mode=ro', uri=True)
     run_id, out = f'harness-{fixture}', work / fixture
     rows = table(platform)
     m = parse_and_map(con, reader, out, run_id)
-    targets = {t.target_id.hex(): t for t in targets_from_db(con, reader)}
+    targets = {t.target_id.hex(): t for t in targets_from_db(con)}
     ready = [t for t in targets.values() if t.status == 'READY' and t.profile]
     parsed = [e for e in m['targets'] if e['status'] == 'parsed']
     ok = m['status'] == 'completed' and len(parsed) == len(ready) and len(m['targets']) == len(targets)
@@ -378,7 +379,7 @@ def main(argv=None):
     testset = Path(args.testset)
     if not (testset / 'aircraft-001' / 'manifest.json').exists():
         sys.exit(f'test set not found: {testset}')
-    from potensic_atom2.detection.file_access import DfvfsReader
+    from potensic_atom2.parsing.file_access import DfvfsReader
     reader, rep = DfvfsReader(), Report()
     work = Path(tempfile.mkdtemp(prefix='atom2map_'))
     try:
