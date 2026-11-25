@@ -112,11 +112,15 @@ class _Source:
             raise ParseFailed(READ_FAILED, f'cannot read {self.primary.logical_path}: {ex}',
                               file=self.primary.logical_path) from None
 
+    def _member(self, role):
+        # Role names are compared without case: the engine writes wal, Evidence DBs built earlier have WAL.
+        return next((m for m in self.target.members if m.role.lower() == role.lower()), None)
+
     def has_role(self, role):
-        return any(m.role == role for m in self.target.members)
+        return self._member(role) is not None
 
     def member_data(self, role):
-        m = next((m for m in self.target.members if m.role == role), None)
+        m = self._member(role)
         if m is None:
             return None
         try:
@@ -132,6 +136,8 @@ class _Source:
         location = location.replace('\\', '/') if location else location
         if kind not in ('TSK', 'FAT'):
             raise FileRejected('UNSUPPORTED_FORMAT', f'{self.primary.logical_path} is not on a file system volume')
+        if not location:
+            raise FileRejected('UNSUPPORTED_FORMAT', f'{self.primary.logical_path} has no path inside its volume')
         if key not in self._fat_cache:
             self._fat_cache[key] = Fat32(fobj)
         return self._fat_cache[key], location
@@ -194,7 +200,8 @@ def parse_target(con, target, reader, fat_cache=None, notes=None):
     # Members the SQLite read actually used: the main file and, when selected, its WAL (the -shm index is rebuilt).
     snapshot = {'members': [{'role': m.role, 'file_entry_id': m.file_entry_id.hex(), 'sha256': m.sha256}
                             for m in target.members],
-                'read_roles': [r for r in ('primary', 'WAL') if any(m.role == r for m in target.members)]}
+                'read_roles': [m.role for m in sorted(target.members, key=lambda m: m.role != 'primary')
+                               if m.role.lower() in ('primary', 'wal')]}
     is_db = target.profile.db
     src = _Source(target, reader, {} if fat_cache is None else fat_cache)
     source = source_ref(con, target)
