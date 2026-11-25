@@ -83,6 +83,21 @@ class NeoAircraftParserTests(unittest.TestCase):
                             for record in records for issue in record.issues))
         self.assertTrue(any(record.record_kind == "dat.osd_general_data" for record in records))
 
+    def test_resync_gap_is_located_without_claiming_a_frame(self) -> None:
+        data = _osd_dat()
+        ref = self.ref("FLY-0152-01.DAT", data[:256] + b"\x00\x00\x00" + data[256:])
+        target = AircraftSessionTarget("flight0152", (ref,))
+        record = next(item for item in DjiNeoAircraftParser().iter_records(target)
+                      if item.record_ref.record_kind == "dat.invalid_span")
+        issue = record.parsed_snapshot.errors[0]
+        self.assertEqual(issue.code, "DAT_RESYNC_GAP")
+        self.assertEqual(issue.stage, "parse")
+        self.assertEqual(issue.severity, "warning")
+        self.assertEqual(issue.rule_id, "dji.neo.dat.frame.resync.v1")
+        self.assertEqual(issue.locator.source_byte_offset, 256)
+        self.assertEqual(issue.locator.byte_length, 3)
+        self.assertIsNone(issue.locator.frame_byte_offset)
+
     def test_duplicate_source_observations_and_partial_box_are_retained(self) -> None:
         cam = self.ref("cam.log", (
             "10-19 13:00:00.000  123  456 I DUSS51 : get product SN: ABC123\n"
@@ -127,6 +142,9 @@ class NeoAircraftParserTests(unittest.TestCase):
                          if field.field_path == "osd_general_data.longtitude")
         self.assertEqual(longitude.value, 2.0)
         self.assertEqual(longitude.locator.locator_space, "xor_decoded_payload")
+        self.assertEqual(longitude.locator.frame_byte_offset,
+                         parsed.record_ref.locator.byte_offset)
+        self.assertEqual(longitude.locator.payload_byte_offset, 0)
         self.assertEqual(longitude.locator.source_byte_offset,
                          parsed.record_ref.locator.byte_offset + 10)
 
@@ -170,6 +188,10 @@ class NeoAircraftParserTests(unittest.TestCase):
                          {"item[0].id", "item[0].center.x", "item[0].size.w"})
         self.assertEqual(box.parsed_record.parsed_snapshot.errors[0].code,
                          "BOX_ITEM_PARTIAL")
+        self.assertEqual(box.parsed_record.parsed_snapshot.errors[0].stage, "parse")
+        self.assertEqual(box.parsed_record.parsed_snapshot.errors[0].severity, "error")
+        self.assertEqual(box.parsed_record.parsed_snapshot.errors[0].locator.locator_space,
+                         "source_file")
         missing = [field for field in box.parsed_record.parsed_snapshot.captures
                    if field.presence == "missing"]
         self.assertEqual({field.field_path for field in missing},
@@ -191,6 +213,11 @@ class NeoAircraftParserTests(unittest.TestCase):
                            if field.field_path == "osd_general_data.longtitude")
         self.assertEqual(error_field.field_status, "error")
         self.assertEqual(error_field.error_refs[0], parsed.parsed_snapshot.errors[0].issue_id)
+        self.assertEqual(parsed.parsed_snapshot.errors[0].rule_id,
+                         "dji.neo.dat.field.numeric.v1")
+        self.assertEqual(parsed.parsed_snapshot.errors[0].locator.frame_byte_offset,
+                         parsed.record_ref.locator.byte_offset)
+        self.assertEqual(parsed.parsed_snapshot.errors[0].locator.payload_byte_offset, 0)
         mapped = map_aircraft_record(parsed)
         self.assertEqual(mapped.mapping_status, "partial")
         self.assertFalse(any(item.common_field == "raw_longitude"
@@ -237,6 +264,56 @@ class NeoAircraftParserTests(unittest.TestCase):
         self.assertEqual(field.value, ())
         self.assertEqual(field.presence, "present")
         self.assertEqual(mapped.to_dict()["observations"][0]["source_field"]["value"], [])
+
+    def test_repeated_log_values_keep_their_own_source_spans(self) -> None:
+        line = ("277.960 INFO [TM] CMD: [1513] SOT_INDEX index=10 mission_type=10 "
+                "start_timeout=2.000 result_timeout=2.000 mark 0 "
+                "(Success to start ML SOT), cost 258 ms\n").encode()
+        ref = self.ref("target_manager.log", line)
+        raw = next(iter_log_records(ref, "flight0152", "target_manager"))
+        captures = {field.field_path: field for field in raw.captures}
+        for field_path, expected_prefix, token in (
+            ("sot.index", b"index=", b"10"),
+            ("sot.mission_type", b"mission_type=", b"10"),
+            ("sot.start_timeout", b"start_timeout=", b"2.000"),
+            ("sot.result_timeout", b"result_timeout=", b"2.000"),
+            ("sot.mark", b"mark ", b"0"),
+        ):
+            field = captures[field_path]
+            self.assertEqual(line[field.byte_offset:field.byte_offset + field.byte_length], token)
+            self.assertEqual(line[field.byte_offset - len(expected_prefix):field.byte_offset],
+                             expected_prefix)
+        self.assertNotEqual(captures["sot.index"].byte_offset,
+                            captures["sot.mission_type"].byte_offset)
+
+    def test_multibyte_and_invalid_text_before_capture_keep_byte_locator(self) -> None:
+        line = (b"10-19 13:00:00.000  123  456 I DUSS51 : "
+                + "메모 ".encode() + b"\xff get product SN: ABC123\n")
+        ref = self.ref("cam.log", line)
+        raw = next(iter_log_records(ref, "flight0152", "camera"))
+        capture = raw.captures[0]
+        self.assertEqual(capture.byte_offset, line.index(b"ABC123"))
+        self.assertEqual(line[capture.byte_offset:capture.byte_offset + capture.byte_length],
+                         b"ABC123")
+        from plugins.dji.neo.aircraft.contracts import from_aircraft_record
+        parsed = from_aircraft_record(raw)
+        self.assertEqual(parsed.parsed_snapshot.captures[0].locator.source_byte_offset,
+                         line.index(b"ABC123"))
+        json.dumps(parsed.to_dict(), allow_nan=False)
+
+    def test_present_null_and_missing_are_distinct(self) -> None:
+        from plugins.dji.neo.aircraft.contracts import NeoLocator, NeoParsedField
+        locator = NeoLocator("source_text_block", 0, 0)
+        for value in (0, False, "", ()):
+            field = NeoParsedField("example", "raw", value, locator)
+            self.assertEqual(field.presence, "present")
+            self.assertIn("value", field.to_dict())
+        explicit_null = NeoParsedField("example", "raw", None, locator,
+                                       presence="explicit_null")
+        missing = NeoParsedField("example", "raw", None, locator,
+                                 presence="missing")
+        self.assertIsNone(explicit_null.to_dict()["value"])
+        self.assertNotIn("value", missing.to_dict())
 
     def test_rejects_changed_snapshot_before_parsing(self) -> None:
         ref = self.ref("FLY-0152-01.DAT", _osd_dat())

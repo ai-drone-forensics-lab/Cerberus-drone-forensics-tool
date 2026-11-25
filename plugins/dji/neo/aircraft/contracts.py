@@ -33,6 +33,8 @@ class NeoLocator:
     byte_offset: int
     byte_length: int
     source_byte_offset: int | None = None
+    frame_byte_offset: int | None = None
+    payload_byte_offset: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +66,18 @@ class NeoParsedField:
     parent_path: str | None = None
     array_index: int | None = None
     error_refs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.field_status not in {"ok", "error"}:
+            raise ValueError(f"invalid field_status: {self.field_status}")
+        if self.presence not in {"present", "explicit_null", "missing"}:
+            raise ValueError(f"invalid presence: {self.presence}")
+        if self.presence in {"explicit_null", "missing"} and self.value is not None:
+            raise ValueError(f"{self.presence} must not carry a value")
+        if self.field_status == "ok" and self.presence == "present" and self.value is None:
+            raise ValueError("a present field needs a value; use explicit_null or missing")
+        if self.field_status == "error" and not self.error_refs:
+            raise ValueError("a field read error needs an issue reference")
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
@@ -134,6 +148,16 @@ class NeoParsedRecord:
 
 _BOX_FIELD = re.compile(r"^boxes\.items\[(\d+)\]\.")
 _IDENTIFIERS = frozenset({"get_product_sn", "production_sn"})
+_ISSUE_RULES = {
+    "DAT_RESYNC_GAP": "dji.neo.dat.frame.resync.v1",
+    "DAT_TRUNCATED_FRAME": "dji.neo.dat.frame.boundary.v1",
+    "DAT_INVALID_LENGTH": "dji.neo.dat.frame.length.v1",
+    "DAT_CRC_MISMATCH": "dji.neo.dat.frame.crc16.v1",
+    "DAT_SCHEMA_UNMATCHED": "dji.neo.dat.schema.select.v1",
+    "NON_FINITE_NUMBER": "dji.neo.dat.field.numeric.v1",
+    "BOX_ITEM_PARTIAL": "dji.neo.target_manager.box_item.v1",
+    "BOX_COUNT_MISMATCH": "dji.neo.target_manager.box_count.v1",
+}
 
 
 def _convert_field(raw: AircraftRecord, field: AircraftField) -> NeoParsedField:
@@ -151,7 +175,11 @@ def _convert_field(raw: AircraftRecord, field: AircraftField) -> NeoParsedField:
         field_path=field.field_path,
         value_type=field.value_type,
         value=tuple(field.value) if isinstance(field.value, list) else field.value,
-        locator=NeoLocator(space, field.byte_offset, field.byte_length, source_offset),
+        locator=NeoLocator(
+            space, field.byte_offset, field.byte_length, source_offset,
+            frame_byte_offset=raw.byte_offset if is_dat else None,
+            payload_byte_offset=field.byte_offset if is_dat else None,
+        ),
         presence=field.presence,
         value_encoding=encoding,
         sensitivity="aircraft_serial_number" if field.field_path in _IDENTIFIERS else None,
@@ -163,6 +191,7 @@ def _convert_field(raw: AircraftRecord, field: AircraftField) -> NeoParsedField:
 def from_aircraft_record(raw: AircraftRecord) -> NeoParsedRecord:
     """Freeze one source record's original parse before the mapper sees it."""
 
+    is_dat_frame = raw.record_kind.startswith("dat.") and raw.record_kind != "dat.invalid_span"
     source = NeoSourceRef(
         evidence_id=raw.evidence_id,
         source_file_id=raw.source_file_id,
@@ -177,14 +206,17 @@ def from_aircraft_record(raw: AircraftRecord) -> NeoParsedRecord:
                 f"{raw.record_id}:{index}:{issue.code}:{issue.byte_offset}".encode()
             ).hexdigest(),
             stage="parse", code=issue.code,
-            severity="error" if raw.parse_status == "error" or issue.field_path else "warning",
+            severity="warning" if issue.code == "DAT_RESYNC_GAP" else "error",
             message=issue.message, record_id=raw.record_id,
             locator=NeoLocator(
                 "xor_decoded_payload" if issue.field_path else "source_file",
                 issue.byte_offset, issue.byte_length,
                 raw.byte_offset + 10 + issue.byte_offset if issue.field_path else issue.byte_offset,
+                frame_byte_offset=raw.byte_offset if is_dat_frame else None,
+                payload_byte_offset=issue.byte_offset if issue.field_path else None,
             ),
             field_path=issue.field_path,
+            rule_id=_ISSUE_RULES.get(issue.code, "dji.neo.aircraft.parse.v1"),
         )
         for index, issue in enumerate(raw.issues)
     )
@@ -250,7 +282,8 @@ def from_aircraft_record(raw: AircraftRecord) -> NeoParsedRecord:
             source=source, session_id=raw.session_id,
             source_sequence=raw.source_sequence,
             locator=NeoLocator("source_file", raw.byte_offset, raw.byte_length,
-                               raw.byte_offset),
+                               raw.byte_offset,
+                               frame_byte_offset=raw.byte_offset if is_dat_frame else None),
             parent_record_id=raw.parent_record_id,
             record_type=raw.record_type, raw_header=raw.raw_header, ticket=raw.ticket,
         ),

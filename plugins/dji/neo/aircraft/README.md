@@ -54,6 +54,16 @@ publication; normalization and Common DB loading are later stages. Equal SNs
 or other values from different records are not merged. Missing optional logs
 do not prevent DAT parsing.
 
+DAT records locate the whole frame in `record_ref.locator`. A decoded field
+uses `locator_space=xor_decoded_payload`: `payload_byte_offset` is relative to
+the XOR-decoded payload, `frame_byte_offset` identifies its original frame,
+and `source_byte_offset` points to the corresponding bytes in the DAT file.
+Text captures use `locator_space=source_text_block` plus the original file byte
+offset; box components also retain `parent_path` and `array_index`. Present
+zero/false/empty values remain present, explicit null retains `value: null`,
+and missing or read-error fields have no serialized value. Parse issues carry
+their code, stage, severity, rule ID, record ID, and original source locator.
+
 The DAT reader validates `DJI_LOG_V3`, frame length, CRC16, and payload XOR.
 A self-description prepass uses type-65533 declarations from the session so
 telemetry that appears before its schema can still be decoded. Only the four
