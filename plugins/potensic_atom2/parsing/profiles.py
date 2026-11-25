@@ -1,5 +1,5 @@
-# Parsing profiles of the Atom2 plugin. Keys are set on the detection rules (detection/rules.py); the id and
-# the revision of each key are in profile_ids.py, which detection reads without loading the parsers.
+# Parsing profiles of the Atom2 plugin. The id and the revision of each key are in profile_ids.py; the engine's
+# detection writes them to parsing_target, and targets_from_db finds the profile by that id.
 # record_kind strings are plugin-defined; no shared registry exists yet.
 from dataclasses import dataclass
 from typing import Callable
