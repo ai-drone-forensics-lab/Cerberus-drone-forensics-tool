@@ -115,42 +115,89 @@ python -m potensic_atom2.pipeline <evidence_detected.db> --out <dir> [--run-id I
 
 `normalization.normalize_file` reads a published mapped JSONL through its manifest and writes
 `<normalization run id>.normalized.jsonl` with a manifest. Every line keeps its parsed and mapped parts and gets a
-`normalization` object (Notion "JSONL 필드" 7-1). The rules are those of Notion "정규화 규칙 정리(플러그인 3번)".
+`normalization` object (Notion "JSONL 필드" 7-1). The conversions are those of Notion "Atom2 > 3. 정규화 규칙"
+section 1; the columns, states and bases follow Notion "정규화 규칙 정리(플러그인 3번)".
 
-- `normalization/rules.py`: table and column of each common field (4-3 of the page) and one entry per ATOM2 row of
-  the page. A target is `convert` (final value computed here), `unavailable` (the row keeps the column empty until
-  a basis or unit is confirmed), `direct` (loaded from the mapped observation as it is) or `missing` (a column with
-  a unit and no row for its source field; no ATOM2 field is in this state now).
+- `normalization/rules.py`: table and column of each common field (4-3 of the page) and one entry per ATOM2 source
+  field. A target is `convert` (final value computed here), `direct` (loaded from the mapped observation as it
+  is, after a range check) or `missing` (a column with a unit and no row for its source field; no ATOM2 field is
+  in this state now).
+- `normalization/facts.py`: what the records of one input say about each other, collected in a first pass over
+  the mapped JSONL: the start of each video (row of the media DB), the FAT time of its MP4, the last cue of each
+  subtitle file, and for each flight file the phone time of its header, its first tick and whether the ticks only
+  increase.
 - `normalization/rows.py`: result rows of one record. Columns loaded as mapped and columns written here share the
   table, the occurrence and the row; an array element forms its own row. Latitude and longitude are kept or
-  dropped together because COMMON stores them together.
+  dropped together because COMMON stores them together. A row has one time basis: next to the UTC time of a cue
+  its elapsed seconds rest on the same basis.
 - `normalization/normalizer.py`: checks each observation against the parsed record, then writes result rows only
-  for columns that are converted or held. Observations loaded as mapped stay in `observations` and are not copied
-  into `normalization.records`.
-- `normalization/runner.py`: one pass over the file. A line that is not one JSON object, an unknown version, a
-  `record_seq` that does not follow the manifest or a file that differs from its manifest stops the run and
-  nothing is published.
+  for columns that are converted. Observations loaded as mapped stay in `observations` and are not copied into
+  `normalization.records`.
+- `normalization/runner.py`: two passes over the file (facts, then lines). A line that is not one JSON object, an
+  unknown version, a `record_seq` that does not follow the manifest or a file that differs from its manifest
+  stops the run and nothing is published.
 
-Values written now:
+Values written:
 
 | source | column | rule |
 |---|---|---|
-| SRT `cue_start` | `time_position.log_elapsed_s` | `HH:MM:SS,mmm` to seconds, relative to the start of the video |
+| SRT `cue_start` | `time_position.log_elapsed_s` | `HH:MM:SS,mmm` to seconds since the start of the video |
+| SRT `cue_start` | `sample_time_utc_s` | `media_info.time` of the same MP4 / 1000 - 32,400 + elapsed seconds |
+| Android, iOS type1 tick | `sample_time_utc_s` | header `t` of the same file / 1000 + (tick - first tick of the file) / 10^6 |
+| SD `media_info.time` | `media.media_start_utc_s` | raw / 1000 - 32,400 |
+| MP4 FAT time, Android `capturetime`, iOS `timeinfo` | `media.media_end_utc_s` | calendar time of UTC+09:00 to UTC |
 | SRT `gps_lat`, `gps_lng` | `latitude_deg`, `longitude_deg` | decimal text to number, WGS84 |
-| SRT `H` | `height_m` | number of the `m` text, `height_ref` = `takeoff_relative` |
 | iOS `latitude_raw`, `longitude_raw` | `latitude_deg`, `longitude_deg` | raw / 10^7, WGS84 |
+| SRT `H` | `height_m` | number of the `m` text, `height_ref` = `takeoff_relative` |
 | iOS `relative_height_raw` | `height_m` | raw / 10, `height_ref` = `takeoff_relative` |
-| SRT `DS`, `HS` | `horizontal_speed_m_s`, `vertical_speed_m_s` | number of the `m/s` text; `DS` must be 0 or more, `HS` is up positive |
+| Android `FlightRevGps.altitude` | `height_m` | raw / 1000 minus the takeoff height (below), `height_ref` = `takeoff_relative` |
+| SRT `DS`, `HS` | `horizontal_speed_m_s`, `vertical_speed_m_s` | number of the `m/s` text; `DS` is 0 or more, `HS` is up positive |
+| iOS `horizontal_speed_raw`, `vertical_speed_raw` | `horizontal_speed_m_s`, `vertical_speed_m_s` | raw / 10; vertical is up positive |
+| Android `FlightRevRecord.yaw` | `behavior.yaw_deg` | raw / 100, -180 to 180 |
 
-Columns kept empty with status `unavailable` and a reason: sample UTC of SRT cues and of the app flight log ticks
-(no verified UTC anchor), Android `FlightRevGps.altitude` (MSL, takeoff height not recorded), the four media
-times (epoch form, time zone or recording role not confirmed), and attitude, speed and flight duration of the
-Android and iOS records (unit and scale not confirmed). Android `FlightRevGps.lat/lng` are decimal degrees already
-and are left to the direct load after a range check.
+Loaded as mapped after a range check (`direct`): Android `FlightRevGps.lat/lng` (decimal degrees), `angleOfRoll`,
+`angleOfPitch`, `directToNorth`, `horizontalSpeed` and `verticalSpeed` (the app's decoded degrees and m/s),
+`FlightRevRecord.singleFlightDuration` (seconds, with a relative time basis), and the iOS `roll_raw`, `pitch_raw`
+and `heading_raw` (whole degrees).
+
+A value that needs another record stays empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` when that record is
+not usable: the media DB has no row for the video of a subtitle file, or two rows with different times; the FAT
+time of the MP4 lies more than 5 s (`ANCHOR_TOLERANCE_S`) from video start + last cue; a flight file has no
+header, more than one, or ticks that step back. The issue is `info` when the record is simply not part of the
+input and `warning` when it is there and was turned down. The anchor (field, value, check) and the record it came
+from (`evidence_refs`) are written into the definition of the time basis; `anchor_record_ref` stays null because
+the start of a video lies in another parsing target than its subtitle file.
+
+The Android height: `altitude` is the height above mean sea level in mm, and the same entry carries
+`verticalDistance`, the height above the takeoff point. The takeoff point therefore lies at
+`altitude / 1000 - verticalDistance`, and `altitude / 1000` minus that is the value stored, which equals
+`verticalDistance`. An entry without `verticalDistance` keeps `height_m` empty
+(`NORMALIZATION_HEIGHT_ORIGIN_UNAVAILABLE`). The quality entry names both source fields.
+
+What the rules rest on, measured on the test set (SD image, Android and iOS extraction of the same flights):
+
+| rule | measurement |
+|---|---|
+| `media_info.time` is the start of the recording, the FAT time of the MP4 its end | start + length of the SRT against the FAT time: -1.8 to +0.8 s on 15 of 15 videos (FAT keeps 2 s steps) |
+| `capturetime` and `timeinfo` are the FAT time of the MP4 | equal on 3 of 3 Android rows and 7 of 7 iOS entries |
+| the camera clock runs on UTC+09:00 | SRT positions against the phone flight files of the same flights: camera time - 32,400 s agrees with the header-anchored frame time within 0.9 s on 10 video and flight pairs (position residual 0.3 to 1.0 m rms) |
+| header `t` is the phone time at the first frame | header `t` - first tick is the same within 0.06 s over the files of one connection: 28,800.28 to 28,800.33 s on 4 iOS files, 28,802.16 to 28,802.21 s on 6 of 7 Android files (28,801.30 s on the first); ticks never step back |
+| speeds are raw / 10 in m/s, angles and heading whole degrees | the Android app log holds the same frames decoded by the app: decoded / raw = 0.1 on 2,012 horizontal and 977 vertical speeds, 1 on every pitch, roll and heading (3,071 matched frames); speed from positions is 0.098 m/s per raw unit, the change of height 0.096 m/s per raw unit, up positive |
+| pitch is nose up positive, roll right side down positive | acceleration along the heading: +0.57 m/s2 at pitch <= -8, -0.72 at >= 8; to the right: -0.77 at roll <= -8, +0.57 at >= 8 |
+| heading is clockwise from north | heading - course over ground above 2 m/s peaks between -5 and +5 degrees (232 of 478 samples within 25 degrees); true and magnetic north are not told apart by this |
+| `FlightRevRecord.yaw` is 0.01 degree | yaw / 100 against `directToNorth` of the entry before it: median +0.34 degrees, within 3 degrees on 1,817 of 2,331 |
+| `singleFlightDuration` is seconds since the flight start | equals the whole seconds of `singleFlightEndTime - singleFlightStartTime` (ms) on 2,333 of 2,333 entries and grows by 1 between in-flight entries |
+| `verticalDistance` is the height above the takeoff point | SRT `H` minus the phone value at the same instant: median 0.00 m, 95 % within 0.42 m on the 10 pairs |
+
+The offset of 32,400 s is the time zone the camera clock was set to on the test set (UTC+09:00). An aircraft
+whose clock was set in another zone gives times shifted by the difference; `KST_OFFSET_S` in `rules.py` is the
+one place it is defined. The frame times use the phone clock of the file header, not the aircraft tick as an
+absolute time: the tick reads 28,800 s behind the phone clock and that gap differed by up to 2.2 s between the
+two phones.
 
 A record whose latitude and longitude are both 0 recorded no position (SRT cues and Android `FlightRevGps`
 entries): the two columns are null with status `not_recorded`, and for Android they are taken out of the direct
-load. The ATOM2 rows are in sections 2-2 to 2-9 and 6-7 of the Notion page; 6-6 lists the figures they rest on.
+load.
 
 Line status: `completed` when nothing is open, `partial` when a column is `unavailable` or an observation was left
 out, `failed` when the record itself is refused (no result rows). The normalization `rule_id`
