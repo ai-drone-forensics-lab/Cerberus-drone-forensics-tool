@@ -48,6 +48,53 @@ python -m potensic_atom2.detection <evidence.db> [--write]
 
 (run from `plugins/`)
 
+## Parsing (stage 1)
+
+`parsing/` turns one READY parsing target into `ParsedRecord` objects: the `record_ref` and `parsed_snapshot` parts
+of the JSONL contract (Notion "JSONL 필드", `cerberus.mapped.v4`). Records are yielded one at a time and are
+read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line around them.
+
+- `profiles.py`: one profile per rule of "Atom2 > 1. 원본 파싱 규칙" sections 2-4 (12 aircraft, 5 Android, 6 iOS).
+  The id and revision of each profile key are in `profile_ids.py` at the package root.
+  Detection rules carry the profile key and write it to `parsing_target.profile_key`; `targets_from_db` reads it
+  from there. For a target written before that rule (NULL) it re-runs detection and joins by
+  `target_fingerprint`. BLOCKED targets (CAMLinux `.bin` waiting for external decryption) have no profile and are
+  not parsed. APK is not a handled input, so members of an APK are not detected.
+- `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
+  `last_index`, link target, raw byte, RemoteID process line, SRT cues, `media_info` rows and DCIM directory entries.
+- `framelog.py`: Android FlightReplay (lv=2) and iOS FlightLogFiles (lv=0) type / length / payload frames. Frame
+  types or lengths outside the profile are kept as `unsupported` records with their payload.
+- `android.py`: APP_LOG entries (10 basic message groups / 104 paths and 7 extended classes / 21 paths of Kotlin
+  object output, FlightRevState lines, warnings, CameraKey requests, header labels), map.db rows, the MMKV account
+  key and the dumpsys Package block.
+- `ios.py`: iOS_APP_LOG header labels, camera / flight wire frames (length and XOR checked, 0xCC JSON),
+  file_list and GalleryData entries, warning and state lines, Preferences / container plists, identiferModel.data
+  and Cache.db read together with its WAL.
+- `common.py`, `fat.py`: shared readers (frames, SQLite snapshot, log entries, Kotlin objects) and FAT32 directory
+  entries. TSK (and dfVFS) converts FAT times with the analysis machine's time zone, so `mtime` is taken from the raw
+  date/time words.
+- `record.py`: field objects (`present` / `explicit_null` / `missing` / `error`), lossless value encodings and
+  parsing problems with the spec 10.2 codes.
+
+Values keep the rule's types; nothing is converted to UTC, degrees or metres here. Values structured readers return
+(XML, YAML, JSON, SQLite, plist, binary frames, wire frames) go to `fields`; values cut out of text lines go to
+`captures`.
+
+Failures stay with the record they belong to: a value with bytes that are not UTF-8, an object that is not closed,
+a cut frame, a bad wire checksum or an unknown frame type marks that record (`error`, `partial` or `unsupported`)
+and the other records are unchanged. The whole input stops (`ParseFailed`, spec 10.1 error object) only when records
+cannot be found (unreadable XML / YAML / SQLite, unsupported `lv`) or a record passes the limits in `common.py`
+(1 Mi characters per log entry, objects nested 64 deep). A field missing from the source keeps the type the rule
+gives it. For SQLite targets `record_ref.snapshot.read_roles` lists the members the read used (main, WAL).
+
+`record_id` is a SHA-256 over the file entry id, the file hash (the target fingerprint for SQLite) and the record
+locator, so identical copies in two acquisitions keep different ids. `profile_id`, `profile_revision` and the
+`record_kind` names are defined by the plugin in the form of spec 5.5; `PARSER_VERSION` is plugin-defined.
+
+```
+python -m potensic_atom2.parsing <evidence_detected.db> [--out records.jsonl]
+```
+
 ## Test set and harness
 
 The test set is kept outside the repo (real acquisitions). Point the harness at it with `--testset` or
@@ -74,3 +121,28 @@ For every fixture the harness copies `evidence_registered.db`, runs detection tw
 
 Detection IDs without a rule are reported as TODO. Exit code: 0 all pass, 1 any FAIL, 2 only TODO left.
 `tests/test_detection.py` runs the same harness under unittest.
+
+`tests/parsing_harness.py` (same options, no `--only`) reads `evidence_detected.db`, parses every READY target twice
+and checks:
+
+- `[targets]`, `[parse]`, `[rerun]`: every target has a profile, nothing fails, a second run is identical
+- `[contract] JSONL 필드`: record_ref / parsed_snapshot keys, field presence and status rules, value encodings,
+  error_refs and issue objects, non-empty record locator (COMMON `source_record.record_locator`)
+- `[ids and order]`, `[source]`, `[status]`: unique record_id, source_sequence 0..n-1 per file, source path and hash
+  equal to `file_entry`
+- one row per profile: field names and types copied from the Notion rule, every value re-read from the original
+  bytes at its locator (byte range, line, YAML column, SQLite row, link), the Notion examples (SRT lines 677-679 of
+  PTSC_0014, media time of PTSC_0005, MP4 times 13:53:22 and 15:48:40), and the fields the Atom2 mapping table needs
+- `[Notion 보조설정 190개]`: 190 setting records per acquisition (aircraft)
+- Android / iOS rows (`tests/terminal_checks.py`, expected values in `tests/notion_terminal.py`): frame walk and
+  every frame field re-read with `struct`, APP_LOG class counts and the 104 + 21 Notion paths with their types,
+  wire frame bytes and JSON, SQLite rows re-read with the WAL, plist values, the MMKV record walk (22,035 B,
+  249 records) and the Notion facts (1,185 type3 frames, 215 adjacent tick duplicates, PTSC_0005 / PTSC_0014 times)
+
+- `[damaged] ...` (`tests/damaged_checks.py`): 14 cases where a real target's bytes are changed in memory (cut frame,
+  `lv` 3, broken header JSON, unknown frame type, invalid UTF-8 in a log value and in a setting, unclosed object,
+  nesting and size limits, wire checksum, masked data, SRT cue without body, unknown XML type, MMKV inner length).
+  Each must either mark exactly one record with the expected status and code, leaving the rest as in the clean run,
+  or stop the input with the expected code
+
+`tests/test_parsing.py` runs all fixtures.
