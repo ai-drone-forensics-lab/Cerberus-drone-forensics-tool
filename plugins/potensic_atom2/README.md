@@ -48,12 +48,14 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   `last_index`, link target, raw byte, RemoteID process line, SRT cues, `media_info` rows and DCIM directory entries.
 - `framelog.py`: Android FlightReplay (lv=2) and iOS FlightLogFiles (lv=0) type / length / payload frames. Frame
   types or lengths outside the profile are kept as `unsupported` records with their payload.
-- `android.py`: APP_LOG entries (10 basic message groups / 104 paths and 7 extended classes / 21 paths of Kotlin
-  object output, FlightRevState lines, warnings, CameraKey requests, header labels), map.db rows, the MMKV account
-  key and the dumpsys Package block.
+- `android.py`: APP_LOG entries (10 basic message groups / 104 paths, 7 extended classes / 21 paths and the 2
+  clock classes `RemoterSyncBean` and `CameraDateTime` / 16 paths of Kotlin object output, FlightRevState lines,
+  warnings, CameraKey requests, header labels), map.db rows, the MMKV account key and the dumpsys Package block.
+  Every entry record carries `log_clock`, the calendar time its entry starts with.
 - `ios.py`: iOS_APP_LOG header labels, camera / flight wire frames (length and XOR checked, 0xCC JSON),
-  file_list and GalleryData entries, warning and state lines, Preferences / container plists, identiferModel.data
-  and Cache.db read together with its WAL.
+  file_list and GalleryData entries, warning and state lines, the `timestamp` of `jsonExtra` requests,
+  Preferences / container plists, identiferModel.data and Cache.db read together with its WAL. Every entry
+  record, `add header` labels included, carries `log_clock`, the calendar time its entry starts with.
 - `common.py`, `fat.py`: shared readers (frames, SQLite snapshot, log entries, Kotlin objects) and FAT32 directory
   entries. TSK (and dfVFS) converts FAT times with the analysis machine's time zone, so `mtime` is taken from the raw
   date/time words.
@@ -107,7 +109,7 @@ and checks:
   PTSC_0014, media time of PTSC_0005, MP4 times 13:53:22 and 15:48:40), and the fields the Atom2 mapping table needs
 - `[Notion 보조설정 190개]`: 190 setting records per acquisition (aircraft)
 - Android / iOS rows (`tests/terminal_checks.py`, expected values in `tests/notion_terminal.py`): frame walk and
-  every frame field re-read with `struct`, APP_LOG class counts and the 104 + 21 Notion paths with their types,
+  every frame field re-read with `struct`, APP_LOG class counts, the 104 + 21 + 16 Notion paths with their types and `log_clock` at the start of each entry,
   wire frame bytes and JSON, SQLite rows re-read with the WAL, plist values, the MMKV record walk (22,035 B,
   249 records) and the Notion facts (1,185 type3 frames, 215 adjacent tick duplicates, PTSC_0005 / PTSC_0014 times)
 
