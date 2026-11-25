@@ -94,18 +94,6 @@ class ParsedField:
 
     def __post_init__(self):
         self.validate()
-        if self.value_state not in {"present", "null", "absent", "unreadable"}:
-            raise ValueError("Invalid field value state")
-        if self.value_state in {"absent", "unreadable"} and self.value is not MISSING:
-            raise ValueError("Absent or unreadable values must be omitted")
-        if self.value_state == "present" and (self.value is MISSING or self.value is None):
-            raise ValueError("Present fields need a non-null value")
-        if self.value_state == "null" and self.value is not None:
-            raise ValueError("Null fields need an explicit null")
-        if self.value_state == "unreadable" and self.diagnostic is None:
-            raise ValueError("Unreadable fields need a diagnostic")
-        if self.occurrence < 0 or not self.field_path:
-            raise ValueError("Invalid field identity")
         if self.value is not MISSING:
             object.__setattr__(self, "value", freeze(self.value))
         object.__setattr__(self, "locator", freeze(self.locator))

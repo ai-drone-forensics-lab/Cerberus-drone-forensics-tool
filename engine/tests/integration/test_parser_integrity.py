@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from cerberus_engine.parsing.errors import ParserError
+from cerberus_engine.parsing.errors import Diagnostic, ParserError
 from cerberus_engine.parsing.handoff import run_prepared_input
 from cerberus_engine.parsing.models import ParsedField, ReadRecord
 from cerberus_engine.parsing.readers.source import ReaderSource
@@ -122,6 +122,26 @@ class ParserIntegrityTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT parse_status,error_code FROM parse_run").fetchone(),
                              ("FAILED", "PARSE_INVALID_SRT"))
+
+    def test_mixed_srt_keeps_only_provisional_count(self):
+        self.payload(b"1\n00:00:00,000 --> 00:00:01,000\nok\n\nbroken")
+        result = ParserRunner(self.configure("srt-v1")).run(self.target(), self.store)
+        self.assertEqual(result.status, "FAILED")
+        self.assertEqual(result.produced_record_count, 1)
+        self.assertEqual(result.records, ())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT parse_status,parsed_record_count FROM parse_run").fetchone(),
+                             ("FAILED", 1))
+
+    def test_record_warning_remains_explicit_in_successful_output(self):
+        def decode(record):
+            diagnostic = Diagnostic("PARSE_RECOVERED", "Synthetic recoverable condition.", "test",
+                                    scope="record", severity="warning")
+            return replace(record, fields=(replace(record.fields[0], diagnostic=diagnostic),))
+        result = ParserRunner(self.configure("text-v1", decoder=decode)).run(self.target(), self.store)
+        self.assertEqual(result.status, "SUCCEEDED")
+        self.assertTrue(all(d.severity == "warning" for d in result.diagnostics))
+        self.assertTrue(result.diagnostics)
 
     def test_invalid_output_is_structured_and_audited(self):
         for name, value in (("field_path", 123), ("occurrence", False), ("field_id", "bad-id"), ("context", 7)):

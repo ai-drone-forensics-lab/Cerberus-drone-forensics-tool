@@ -1,6 +1,7 @@
 """Profile dispatch and provisional, bounded-memory record streaming."""
 
 from dataclasses import replace
+from collections.abc import Mapping
 import hashlib
 import json
 from pathlib import Path
@@ -180,6 +181,8 @@ class ParserRunner:
             raise fail("PLUGIN_INVALID_OUTPUT", "The decoder returned an invalid record.")
         if raw.record_kind is not None and not valid_record_kind(raw.record_kind):
             raise fail("PLUGIN_INVALID_OUTPUT", "The decoder returned an invalid record kind.")
+        if not isinstance(raw.locator, Mapping) or not isinstance(raw.context, Mapping):
+            raise fail("PLUGIN_INVALID_OUTPUT", "Record context and locator must be mappings.")
         locator = raw.locator
         kind = locator.get("kind", "byte_range")
         physical = "byte_offset" in locator or "byte_length" in locator
@@ -410,6 +413,7 @@ class ParserRunner:
                             for item in raw.fields:
                                 if item.diagnostic:
                                     diagnostic = replace(item.diagnostic, file_ref=file.file_entry_id)
+                                    # Record errors fail the attempt; field diagnostics stay on the field.
                                     if diagnostic.severity == "error" and diagnostic.scope in {"record", "target", "run", "system"}:
                                         raise ParserError(diagnostic)
                                     diagnostics.append(diagnostic)
