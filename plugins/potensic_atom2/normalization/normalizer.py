@@ -192,13 +192,11 @@ class _Line:
                 if links[link] not in (None, refs[0]):
                     raise RuntimeError(f'{result_id} would need two {b.kind} bases')
                 links[link] = refs[0]
-            sources = [source_ref(self.line, o, self.file_ref, self.run.source_input_ref)]
-            if valid:       # further fields of the same record the value was computed from
-                sources += [dict(sources[0], observation_id=None, path=p) for p in c.paths]
             quality[t.column] = {
                 'status': c.state, 'unit': t.unit if valid else None, 'time_basis': time_basis(t.column, b),
                 'coordinate_frame': b.frame if b is not None else None, 'basis_refs': refs,
-                'rule_id': rule_id(o, t), 'source_refs': sources,
+                'rule_id': rule_id(o, t),
+                'source_refs': [source_ref(self.line, o, self.file_ref, self.run.source_input_ref)],
                 'context': dict(t.context) if valid else {}, 'reason_code': c.code}
             if c.state == 'unavailable':
                 self.open += 1

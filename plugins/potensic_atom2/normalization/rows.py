@@ -1,7 +1,6 @@
 # Result rows of one mapped record. The same composition serves both load paths: columns loaded from the mapped
 # observation (direct) and columns written by normalization share the table, the occurrence and the row.
 import json
-import math
 
 from .rules import (CONVERT, DIRECT, KST_OFFSET_S, OUT_OF_RANGE, PAIR_INCOMPLETE, READERS, TP, VALUE_INVALID,
                     VIDEO_UTC, Unusable, final_value, targets, within)
@@ -12,21 +11,19 @@ _PAIR = ('latitude_deg', 'longitude_deg')    # COMMON stores the two together or
 class Cell:
     """One column of a row. state: direct, valid, source_null, not_recorded or unavailable.
 
-    basis is the basis a value rests on, anchor what the other records of the input gave for it (facts.Anchor),
-    paths further fields of the same record the value was computed from. expected marks an empty column the
-    rule itself provides for (the reference is not part of the input).
+    basis is the basis a value rests on, anchor what the other records of the input gave for it (facts.Anchor).
+    expected marks an empty column the rule itself provides for (the reference is not part of the input).
     """
-    __slots__ = ('target', 'observation', 'state', 'value', 'number', 'code', 'message', 'basis', 'anchor', 'paths',
-                 'expected')
+    __slots__ = ('target', 'observation', 'state', 'value', 'number', 'code', 'message', 'basis', 'anchor', 'expected')
 
     def __init__(self, target, observation):
         self.target, self.observation = target, observation
         self.state, self.value, self.number, self.code, self.message = DIRECT, None, None, None, None
-        self.basis, self.anchor, self.paths, self.expected = target.basis, None, (), False
+        self.basis, self.anchor, self.expected = target.basis, None, False
 
     def unavailable(self, code, message, expected=False):
         self.state, self.value, self.code, self.message, self.expected = 'unavailable', None, code, message, expected
-        self.anchor, self.paths = None, ()
+        self.anchor = None
 
     def valid(self, value):
         self.state, self.value, self.number = 'valid', value, value
@@ -93,20 +90,7 @@ def _frame_utc(cell, here):
         cell.anchor = anchor
 
 
-def _takeoff_height(cell, here):
-    final_value(cell.target, cell.observation['raw_value'])     # the altitude itself has to be a usable value
-    path = 'FlightRevGps.verticalDistance'
-    above = here.field(path) if here is not None else None
-    if isinstance(above, bool) or not isinstance(above, (int, float)) or not math.isfinite(above):
-        return cell.unavailable(cell.target.reason, f'{cell.target.column} needs {cell.target.needs}',
-                                expected=above is None)
-    # altitude / 1000 - (altitude / 1000 - verticalDistance): the altitude cancels out
-    cell.valid(within(cell.target, float(above)))
-    cell.paths = (path,)
-
-
-DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc,
-           'takeoff_height': _takeoff_height}
+DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc}
 
 
 def _settle(cell, here):

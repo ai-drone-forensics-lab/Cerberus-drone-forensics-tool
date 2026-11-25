@@ -129,7 +129,7 @@ class Target:
     read: str | None = None         # reader of the raw value (READERS)
     offset: int | None = None       # added to the read value, in its own unit
     divisor: int | None = None      # final value = (read value + offset) / divisor
-    derive: str | None = None       # value that needs another field or record (rows.DERIVED)
+    derive: str | None = None       # value that needs another record of the input (rows.DERIVED)
     unit: str | None = None
     basis: Basis | None = None
     limits: tuple | None = None     # inclusive (low, high); None leaves a side open
@@ -311,15 +311,11 @@ RULES = {
     _AGPS + 'raw_longitude': (_lng(DIRECT, 'number', blank=0),),
     _IOS + 'raw_latitude': (_lat(CONVERT, 'integer', divisor=10_000_000, context=_E7),),
     _IOS + 'raw_longitude': (_lng(CONVERT, 'integer', divisor=10_000_000, context=_E7),),
-    # 2-5: mm above mean sea level, reduced by the height of the takeoff point above mean sea level. The entry
-    # gives that height itself: its verticalDistance is the height above the takeoff point, so the takeoff point
-    # lies at altitude / 1000 - verticalDistance.
+    # 2-5: verticalDistance, the metres above the takeoff point as the app decoded them. The log holds several
+    # flights, so the basis names the takeoff point of the flight the entry belongs to.
     _AGPS + 'raw_altitude': (
-        Target(TP, 'height_m', CONVERT, 'integer', divisor=1000, unit='m', basis=TAKEOFF_ENTRY,
-               aux=(('height_ref', 'takeoff_relative'),), derive='takeoff_height', reason=HEIGHT_ORIGIN,
-               needs='the height above the takeoff point in the same entry (verticalDistance)',
-               context=(('source_form', 'integer, mm above mean sea level'), ('divisor', 1000),
-                        ('takeoff_height_m', 'altitude / 1000 - verticalDistance of the same entry'))),),
+        Target(TP, 'height_m', CONVERT, 'number', unit='m', basis=TAKEOFF_ENTRY,
+               aux=(('height_ref', 'takeoff_relative'),), context=(('source_form', 'number, m'),)),),
     _IOS + 'raw_altitude': (_height('integer', divisor=10, context=(('source_form', 'integer, dm'), ('divisor', 10))),),
     # 2-6: the type1 frame. The app writes the same frame decoded into its log: speeds are raw / 10 in m/s, angles
     # and the heading are whole degrees. The Android log holds the decoded values, the iOS file the raw ones.
