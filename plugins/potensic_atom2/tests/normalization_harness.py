@@ -18,6 +18,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -92,6 +93,10 @@ def check_basis(b, c):
             or (b['coordinate_frame'] == 'WGS84' and d.get('crs') != 'EPSG:4326') \
             or d['scope'].get('source_input_ref') != c.mapped['input_source_id']:
         bad.append(f'basis {b["basis_ref"]}: origin, CRS or scope')
+    elif ('anchor' in d) != bool(d['evidence_refs']) or ('anchor' in d and not isinstance(d['anchor'], dict)) \
+            or any(not isinstance(e, dict) or set(e) != N.SOURCE_REF_KEYS or not e['record_id']
+                   or e['source_input_ref'] != c.mapped['input_source_id'] for e in d['evidence_refs']):
+        bad.append(f'basis {b["basis_ref"]}: anchor and the record it was taken from')
     if c.bases.setdefault(b['basis_ref'], b) != b or c.keys.setdefault((kind, b['key']), b['basis_ref']) != b['basis_ref']:
         bad.append(f'basis {b["basis_ref"]} has another definition on an earlier line')
     return bad
@@ -122,6 +127,10 @@ def check_result(r, d, refs, observations, c, file_ref, used):
         bad.append(f'record {name}: source_location')
     if 'height_m' in values and values.get('height_ref') != (N.HEIGHT_REF if values['height_m'] is not None else None):
         bad.append(f'record {name}: height_ref')
+    snap = d['parsed_snapshot']
+    parsed_paths = {f['field_path'] for f in snap['fields'] + snap['captures']}
+    row_utc = any(col.endswith('_utc_s') and isinstance(q, dict) and q.get('status') == 'valid'
+                  for col, q in quality.items())
     for column, q in quality.items():
         value, at = values[column], f'{name} {column}'
         if set(q) != N.QUALITY_KEYS or q['status'] not in N.QUALITY_STATUS or not isinstance(q['context'], dict) \
@@ -129,12 +138,16 @@ def check_result(r, d, refs, observations, c, file_ref, used):
             bad.append(f'{at}: quality fields')
             continue
         for s in q['source_refs']:
-            o = observations.get(s.get('observation_id'))
-            if set(s) != N.SOURCE_REF_KEYS or o is None or s['source_input_ref'] != c.mapped['input_source_id'] \
+            # an observation of the line, or a field of the same record named by its path
+            named = s.get('observation_id') in observations or (
+                s.get('observation_id') is None and s.get('path') in parsed_paths)
+            if set(s) != N.SOURCE_REF_KEYS or not named or s['source_input_ref'] != c.mapped['input_source_id'] \
                     or s['source_file_ref'] != file_ref or (s['run_id'], s['record_id']) != (d['run_id'], rid) \
                     or (s['profile_id'], s['profile_revision']) != (d['profile_id'], d['profile_revision']) \
                     or s['snapshot_id'] != d['record_ref']['snapshot_id']:
                 bad.append(f'{at}: source_refs')
+        if not any(s.get('observation_id') in observations for s in q['source_refs']):
+            bad.append(f'{at}: no observation among its source_refs')
         unit = next((u for s, u in N.UNIT_OF.items() if column.endswith(s)), None)
         if q['status'] == 'valid':
             kind = columns[column]
@@ -143,7 +156,11 @@ def check_result(r, d, refs, observations, c, file_ref, used):
             want = N.BASIS.get(column)
             if want is not None:
                 b = refs.get(q['basis_refs'][0]) if len(q['basis_refs']) == 1 else None
-                if b is None or (b['kind'], b['unit'], b['time_basis'], b['coordinate_frame']) != want[:4] \
+                # one time basis per row: next to a UTC time an elapsed time rests on the UTC basis too
+                of_row = 'UTC' if want[0] == 'time' and row_utc else want[2]
+                if b is None or (b['kind'], b['unit'], b['time_basis'], b['coordinate_frame']) != (
+                        want[0], want[1], of_row, want[3]) \
+                        or (column == 'sample_time_utc_s' and 'anchor' not in b['definition']) \
                         or (q['time_basis'], q['coordinate_frame']) != want[2:4] \
                         or links.get(N.BASIS_LINK[want[0]]) != b['basis_ref'] \
                         or (b['definition']['scope'].get('source_file_ref') == file_ref) != want[4] \
@@ -205,13 +222,22 @@ def check_normalization(d, c, file_ref):
     return bad
 
 
-def expected_columns(d):
-    """What the Notion rows give for one line.
+def read_anchors(lines):
+    """N.Anchors of an input given as [(line, file ref)]."""
+    anchors = N.Anchors()
+    for d, file_ref in lines:
+        anchors.read(d, file_ref, d['profile_id'].replace('potensic.atom2.', ''), kind_of(d['record_ref']))
+    return anchors
+
+
+def expected_columns(d, anchors, file_ref):
+    """What the Notion rows give for one line. anchors: N.Anchors of the whole input.
 
     Returns ([(table, column, status, value, reason)] of the columns normalization writes, number of observations
     loaded as mapped, common fields without a row).
     """
     profile, kind = d['profile_id'].replace('potensic.atom2.', ''), kind_of(d['record_ref'])
+    snap = d['parsed_snapshot']
     per_observation, pair, unlisted = [], {}, []
     for o in d['observations']:
         rows = N.rows_for(profile, kind, o['common_field'])
@@ -224,6 +250,37 @@ def expected_columns(d):
                 entries.append([table, column, 'unavailable', None, arg])
             elif how == 'direct':
                 entries.append([table, column, 'direct', o['raw_value'], None])
+            elif how in ('video', 'frame', 'field'):
+                raw, x, reason = o['raw_value'], None, None
+                if how == 'video':
+                    start, cue = anchors.video(file_ref), N.convert('timecode', raw)
+                    if start is None:
+                        reason = N.ANCHOR
+                    elif cue is None:
+                        reason = INVALID
+                    else:
+                        x = Fraction(start, 1000) + cue - N.KST_S
+                elif how == 'frame':
+                    clock = anchors.frame(file_ref)
+                    if clock is None:
+                        reason = N.ANCHOR
+                    elif type(raw) is not int:
+                        reason = INVALID
+                    elif raw < clock[1]:
+                        reason = RANGE
+                    else:
+                        x = Fraction(clock[0] * 1000 + raw - clock[1], 10 ** 6)
+                else:
+                    above = next((f['value'] for f in snap['fields'] + snap['captures']
+                                  if f['field_path'] == arg and f['presence'] == 'present'), None)
+                    if type(raw) is not int:
+                        reason = INVALID
+                    elif type(above) not in (int, float):
+                        reason = N.HEIGHT_ORIGIN
+                    else:       # raw / 1000 - (raw / 1000 - above)
+                        x = Fraction(raw, 1000) - (Fraction(raw, 1000) - Fraction(str(above)))
+                entries.append([table, column, 'valid', float(x), None] if reason is None
+                               else [table, column, 'unavailable', None, reason])
             else:
                 x, (low, high) = N.convert(arg, o['raw_value']), N.RANGE.get(column, (None, None))
                 if x is None:
@@ -323,6 +380,11 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
             f'{m["normalization_status_counts"]}')
 
     c, common = Context(mapped, run_id, columns), Common(mapped, m)
+    with open(mapped_path, 'rb') as g:
+        anchors = read_anchors((load_line(raw), c.target(i)[2]) for i, raw in enumerate(g))
+    c.at = 0
+    kept = {'media': collections.defaultdict(list), 'mp4': {}, 'cues': collections.defaultdict(list), 'header': {},
+            'frames': collections.defaultdict(list)}
     problems, line_bad, kept_bad, rule_bad = [], [], 0, []
     digest, size, seq = hashlib.sha256(), 0, 0
     statuses, column_counts, issue_counts = collections.Counter(), {}, collections.Counter()
@@ -352,12 +414,13 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
                 kept_bad += 1
             _, _, file_ref, _ = c.target(seq)
             bad = check_normalization(d, c, file_ref)
-            want_columns, direct, unlisted = expected_columns(d)
+            want_columns, direct, unlisted = expected_columns(d, anchors, file_ref)
             if unlisted:
                 bad.append(f'no Notion row for {unlisted[:3]}')
             if sorted(map(repr, want_columns)) != sorted(map(repr, actual_columns(n))):
                 bad.append(f'columns differ from the Notion rows: expected {sorted(map(repr, want_columns))[:2]}')
-            used = {s['observation_id'] for r in n['records'] for q in r['quality'].values() for s in q['source_refs']}
+            used = {s['observation_id'] for r in n['records'] for q in r['quality'].values() for s in q['source_refs']
+                    if s['observation_id'] is not None}
             if len(used) + direct != len(d['observations']):
                 bad.append(f'{len(d["observations"])} observations, {len(used)} normalized, {direct} loaded as mapped')
             if bad and len(line_bad) < 5:
@@ -367,6 +430,18 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
             issue_counts.update(i['code'] for i in n['issues'])
             dispositions.update(normalized=len(used), direct=direct, excluded=0)
             profile, kind = d['profile_id'].replace('potensic.atom2.', ''), kind_of(d['record_ref'])
+            member = d['record_ref']['source']['member_path']
+            if (profile, kind) == ('aircraft.media_db', 'media_info_row'):
+                kept['media'][file_ref].append(before)
+            elif (profile, kind) == ('aircraft.dcim_mp4', 'dcim_entry'):
+                kept['mp4'][N._video(member, '.mp4')] = (file_ref, before)
+            elif (profile, kind) == ('aircraft.srt', 'state_sample'):
+                kept['cues'][(file_ref, N._video(member, '.srt'))].append(before)
+            elif profile in ('android.flight_replay', 'ios.flight_log'):
+                if kind == 'flight_log_header':
+                    kept['header'][file_ref] = before
+                elif kind == 'state_sample' and len(kept['frames'][file_ref]) < SAMPLE:
+                    kept['frames'][file_ref].append(before)
             for r in n['records']:
                 for col, q in r['quality'].items():
                     column_counts.setdefault(f'{r["table"]}.{col}', collections.Counter())[q['status']] += 1
@@ -432,6 +507,7 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
             if same else 'file differs between runs')
     shutil.rmtree(work / f'{fixture}-rerun', ignore_errors=True)
     run_changed(rep, fixture, mapped, samples, columns, work)
+    run_anchored(rep, fixture, mapped, kept, samples, columns, work)
     shutil.rmtree(out, ignore_errors=True)
 
 
@@ -469,6 +545,20 @@ def drop(common):
     def change(d):
         d['observations'].remove(_observation(d, common))
     return change
+
+
+def drop_field(path):
+    """Takes a parsed field that is no observation out of the record."""
+    def change(d):
+        snap = d['parsed_snapshot']
+        for area in ('fields', 'captures'):
+            snap[area] = [f for f in snap[area] if f['field_path'] != path]
+    return change
+
+
+def other_record(d):
+    """Gives a copied line an identity of its own."""
+    d['record_ref']['record_id'] = hashlib.sha256(d['record_ref']['record_id'].encode()).hexdigest()
 
 
 def no_locator(d):
@@ -520,7 +610,11 @@ CHANGES = [
     ('latitude observation missing', 'ios-001', IOS, 'raw_latitude', drop('raw_latitude'), 'partial',
      {'latitude_deg': None, 'longitude_deg': (U, PAIR), 'height_m': (V, None)}, PAIR),
     ('direct latitude above 90', 'android-001', AGPS, 'raw_latitude', set_raw('raw_latitude', 123.5), 'partial',
-     {'latitude_deg': (U, RANGE), 'longitude_deg': (U, PAIR), 'height_m': (U, N.HEIGHT_ORIGIN)}, RANGE),
+     {'latitude_deg': (U, RANGE), 'longitude_deg': (U, PAIR), 'height_m': (V, None)}, RANGE),
+    ('altitude given as text', 'android-001', AGPS, 'raw_latitude', set_raw('raw_altitude', '171.5'), 'partial',
+     {'height_m': (U, INVALID)}, INVALID),
+    ('entry without the height above the takeoff point', 'android-001', AGPS, 'raw_latitude',
+     drop_field('FlightRevGps.verticalDistance'), 'partial', {'height_m': (U, N.HEIGHT_ORIGIN)}, N.HEIGHT_ORIGIN),
     ('direct longitude is text', 'android-001', AGPS, 'raw_longitude', set_raw('raw_longitude', 'abc'), 'partial',
      {'longitude_deg': (U, INVALID), 'latitude_deg': (U, PAIR)}, INVALID),
 ]
@@ -680,6 +774,118 @@ def run_changed(rep, fixture, mapped, samples, columns, work):
         rep.row(fixture, f'[stopped] {name}', 'PASS' if ok else 'FAIL', code, got,
                 'run stops with the error object and publishes nothing' if ok else f'published {len(published)} files')
         shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---- values that rest on other records of the input ----
+
+def write_parts(folder, mapped, parts):
+    """A mapped JSONL made of lines of several targets: parts is [(file ref of the target, lines)]."""
+    folder.mkdir(parents=True, exist_ok=True)
+    raws = renumber([raw for _, lines in parts for raw in lines])
+    data = b''.join(raws)
+    (folder / 'in.mapped.jsonl').write_bytes(data)
+    targets, at = [], 0
+    for file_ref, lines in parts:
+        target = next(t for t in mapped['targets'] if t.get('records') and t['file_entry_id'] == file_ref)
+        targets.append(dict(target, status='parsed', records=len(lines), record_seq_first=at,
+                            record_seq_last=at + len(lines) - 1))
+        at += len(lines)
+    manifest = dict(mapped, targets=targets, file={
+        'name': 'in.mapped.jsonl', 'sha256': hashlib.sha256(data).hexdigest(), 'size_bytes': len(data),
+        'record_count': len(raws), 'record_seq_first': 0, 'record_seq_last': len(raws) - 1})
+    path = folder / 'in.mapped.manifest.json'
+    path.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
+    return path, manifest
+
+
+def changed(raw, *changes):
+    d = load_line(raw)
+    for change in changes:
+        change(d)
+    return dump(d)
+
+
+def run_anchored(rep, fixture, mapped, kept, samples, columns, work):
+    """Inputs built from lines of the fixture so that a value has, lacks or is refused its reference."""
+    run_id, cases = f'harness-norm-{fixture}-anchored', []
+    U_, V_ = 'unavailable', 'valid'
+    # the shortest subtitle file with more than two cues, the rows of the media DB and the entry of its MP4
+    cue_files = sorted((k for k, v in kept['cues'].items() if len(v) > 2 and k[1] in kept['mp4']),
+                       key=lambda k: len(kept['cues'][k]))
+    if cue_files and kept['media']:
+        (srt_ref, video), (media_ref, rows) = cue_files[0], next(iter(kept['media'].items()))
+        cues, (mp4_ref, entry) = kept['cues'][(srt_ref, video)], kept['mp4'][video]
+        own = next(r for r in rows if N._video(_observation(load_line(r), 'file_path')['raw_value'], '.mp4') == video)
+        start, end = _observation(load_line(own), 'media_starttime')['raw_value'], \
+            _observation(load_line(entry), 'media_endtime')['raw_value']
+        late = f'{end[:14]}{(int(end[14:16]) + 2) % 60:02d}{end[16:]}'      # two minutes off, same calendar day
+        cases += [
+            ('cue time from the start of its video', [(media_ref, rows), (srt_ref, cues)], srt_ref, V_, None, None,
+             lambda b: b['definition']['anchor'].get('value_ms') == start
+             and b['definition']['anchor']['check'] == {'fat_time_of_the_mp4': None}),
+            ('video start checked against the FAT time of the MP4', [(media_ref, rows), (mp4_ref, [entry]), (srt_ref, cues)],
+             srt_ref, V_, None, None,
+             lambda b: b['definition']['anchor']['check'].get('fat_time_of_the_mp4') == end
+             and abs(b['definition']['anchor']['check']['difference_s']) <= N.TOLERANCE_S),
+            ('no row of the media DB for the video', [(srt_ref, cues)], srt_ref, U_, N.ANCHOR, 'info', None),
+            ('two start times for one video',
+             [(media_ref, rows + [changed(own, other_record, set_raw('media_starttime', start + 60000))]), (srt_ref, cues)],
+             srt_ref, U_, N.ANCHOR, 'warning', None),
+            ('FAT time of the MP4 two minutes from start plus length',
+             [(media_ref, rows), (mp4_ref, [changed(entry, set_raw('media_endtime', late))]), (srt_ref, cues)],
+             srt_ref, U_, N.ANCHOR, 'warning', None),
+        ]
+    flight = next((ref for ref, frames in kept['frames'].items() if ref in kept['header'] and len(frames) > 3), None)
+    if flight is not None:
+        header, frames = kept['header'][flight], kept['frames'][flight]
+        first = _observation(load_line(frames[0]), 'raw_sample_time')['raw_value']
+        t = next(f['value'] for f in load_line(header)['parsed_snapshot']['fields'] if f['field_path'] == 't')
+        back = frames[:2] + [changed(frames[2], set_raw('raw_sample_time', first - 1))] + frames[3:]
+        cases += [
+            ('frame time from the header of its file', [(flight, [header] + frames)], flight, V_, None, None,
+             lambda b: b['definition']['anchor'] == {'field': 't', 'header_time_ms': t, 'first_tick_us': first,
+                                                     'frames': len(frames)}),
+            ('flight file without its header', [(flight, frames)], flight, U_, N.ANCHOR, 'info', None),
+            ('flight file with two headers', [(flight, [header, changed(header, other_record)] + frames)], flight, U_,
+             N.ANCHOR, 'warning', None),
+            ('a tick that steps back', [(flight, [header] + back)], flight, U_, N.ANCHOR, 'warning', None),
+        ]
+    for name, parts, of, status, reason, severity, basis_ok in cases:
+        folder = work / 'anchored'
+        path, manifest = write_parts(folder, mapped, parts)
+        _, lines = output_lines(path, folder, run_id)
+        shutil.rmtree(folder, ignore_errors=True)
+        c = Context(manifest, run_id, columns)
+        refs = [c.target(i)[2] for i in range(len(lines))]
+        c.at = 0
+        anchors, bad, seen = read_anchors(zip(lines, refs)), [], collections.Counter()
+        for i, (d, file_ref) in enumerate(zip(lines, refs)):
+            n = d['normalization']
+            bad += check_normalization(d, c, c.target(i)[2])[:2]
+            want_columns = expected_columns(d, anchors, file_ref)[0]
+            if sorted(map(repr, want_columns)) != sorted(map(repr, actual_columns(n))):
+                bad.append(f'line {i}: columns differ from the Notion rows')
+            if file_ref != of:
+                continue
+            for r in n['records']:
+                q = r['quality'].get('sample_time_utc_s')
+                if q is None:
+                    continue
+                seen[q['status']] += 1
+                issue = next((x for x in n['issues'] if x.get('result_id') == r['result_id']
+                              and x['code'] == q['reason_code']), None)
+                basis = next((b for b in n['bases'] if b['basis_ref'] in q['basis_refs']), None)
+                if (q['status'], q['reason_code']) != (status, reason) \
+                        or (severity is not None and (issue is None or issue['severity'] != severity)) \
+                        or (basis_ok is not None and (basis is None or not basis_ok(basis))) \
+                        or (status == V_ and n['status'] != 'completed'):
+                    bad.append(f'line {i}: sample_time_utc_s {q["status"]} {q["reason_code"]} '
+                               f'{issue["severity"] if issue else None}')
+        if set(seen) != {status}:
+            bad.append(f'sample times {dict(seen)}')
+        rep.row(fixture, f'[anchor] {name}', 'FAIL' if bad else 'PASS', status, dict(seen), f'{bad[:2]}' if bad else
+                f'{sum(seen.values())} sample times {status}' + (f' ({reason}, {severity})' if reason else
+                                                                 ', equal to the value computed from the reference'))
 
 
 def write_markdown(rep, path):

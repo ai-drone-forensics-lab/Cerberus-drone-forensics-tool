@@ -1,22 +1,35 @@
 # Result rows of one mapped record. The same composition serves both load paths: columns loaded from the mapped
 # observation (direct) and columns written by normalization share the table, the occurrence and the row.
 import json
+import math
 
-from .rules import CONVERT, DIRECT, PAIR_INCOMPLETE, TP, Unusable, final_value, targets
+from .rules import (CONVERT, DIRECT, KST_OFFSET_S, OUT_OF_RANGE, PAIR_INCOMPLETE, READERS, TP, VALUE_INVALID,
+                    VIDEO_UTC, Unusable, final_value, targets, within)
 
 _PAIR = ('latitude_deg', 'longitude_deg')    # COMMON stores the two together or not at all
 
 
 class Cell:
-    """One column of a row. state: direct, valid, source_null, not_recorded or unavailable."""
-    __slots__ = ('target', 'observation', 'state', 'value', 'number', 'code', 'message')
+    """One column of a row. state: direct, valid, source_null, not_recorded or unavailable.
+
+    basis is the basis a value rests on, anchor what the other records of the input gave for it (facts.Anchor),
+    paths further fields of the same record the value was computed from. expected marks an empty column the
+    rule itself provides for (the reference is not part of the input).
+    """
+    __slots__ = ('target', 'observation', 'state', 'value', 'number', 'code', 'message', 'basis', 'anchor', 'paths',
+                 'expected')
 
     def __init__(self, target, observation):
         self.target, self.observation = target, observation
         self.state, self.value, self.number, self.code, self.message = DIRECT, None, None, None, None
+        self.basis, self.anchor, self.paths, self.expected = target.basis, None, (), False
 
-    def unavailable(self, code, message):
-        self.state, self.value, self.code, self.message = 'unavailable', None, code, message
+    def unavailable(self, code, message, expected=False):
+        self.state, self.value, self.code, self.message, self.expected = 'unavailable', None, code, message, expected
+        self.anchor, self.paths = None, ()
+
+    def valid(self, value):
+        self.state, self.value, self.number = 'valid', value, value
 
 
 class Row:
@@ -35,7 +48,68 @@ def _element(observation):
     return json.dumps(f.get('parent_ref'), sort_keys=True, ensure_ascii=False), f['array_index']
 
 
-def _settle(cell):
+def _anchor(cell, anchor):
+    """The anchor when it can be used; otherwise the cell is left empty with the reason and None is returned."""
+    if anchor is None:
+        cell.unavailable(cell.target.reason, f'{cell.target.column} needs {cell.target.needs}', expected=True)
+    elif not anchor.ok:
+        cell.unavailable(cell.target.reason, f'{cell.target.column}: {anchor.message}', expected=anchor.missing)
+    else:
+        return anchor
+    return None
+
+
+def _video_elapsed(cell, here):
+    cell.valid(final_value(cell.target, cell.observation['raw_value']))
+    anchor = here.video() if here is not None else None
+    if anchor is not None and anchor.ok:        # the row has one time basis: the one of the cue's UTC time
+        cell.basis, cell.anchor = VIDEO_UTC, anchor
+
+
+def _video_utc(cell, here):
+    anchor = _anchor(cell, here.video() if here is not None else None)
+    if anchor is not None:
+        elapsed_ms = READERS['srt_ms'](cell.observation['raw_value'])
+        cell.valid(within(cell.target, (anchor.value + elapsed_ms - KST_OFFSET_S * 1000) / 1000))
+        cell.anchor = anchor
+
+
+def _tick(observation):
+    raw = observation['raw_value']
+    if isinstance(raw, str) and observation.get('raw_value_encoding') == 'int_decimal' and raw.isascii() and raw.isdigit():
+        raw = int(raw)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise Unusable(VALUE_INVALID, 'value is not an integer')
+    return raw
+
+
+def _frame_utc(cell, here):
+    anchor = _anchor(cell, here.clock() if here is not None else None)
+    if anchor is not None:
+        tick = _tick(cell.observation)
+        if tick < anchor.origin:
+            raise Unusable(OUT_OF_RANGE, 'the tick lies before the first frame of the file')
+        cell.valid(within(cell.target, (anchor.value * 1000 + tick - anchor.origin) / 1_000_000))
+        cell.anchor = anchor
+
+
+def _takeoff_height(cell, here):
+    final_value(cell.target, cell.observation['raw_value'])     # the altitude itself has to be a usable value
+    path = 'FlightRevGps.verticalDistance'
+    above = here.field(path) if here is not None else None
+    if isinstance(above, bool) or not isinstance(above, (int, float)) or not math.isfinite(above):
+        return cell.unavailable(cell.target.reason, f'{cell.target.column} needs {cell.target.needs}',
+                                expected=above is None)
+    # altitude / 1000 - (altitude / 1000 - verticalDistance): the altitude cancels out
+    cell.valid(within(cell.target, float(above)))
+    cell.paths = (path,)
+
+
+DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc,
+           'takeoff_height': _takeoff_height}
+
+
+def _settle(cell, here):
     t, o = cell.target, cell.observation
     null = o['presence'] == 'explicit_null'
     if t.route == DIRECT:
@@ -48,12 +122,14 @@ def _settle(cell):
         cell.state = 'source_null'
     elif t.route == CONVERT:
         try:
-            cell.state, cell.value = 'valid', final_value(t, o['raw_value'])
-            cell.number = cell.value
+            if t.derive is not None:
+                DERIVED[t.derive](cell, here)
+            else:
+                cell.valid(final_value(t, o['raw_value']))
         except Unusable as ex:
             cell.unavailable(ex.code, ex.message)
     else:
-        cell.unavailable(t.reason, f'{t.column} needs {t.needs}')
+        cell.unavailable(t.reason, f'{t.column} needs {t.needs}', expected=True)
     return cell
 
 
@@ -68,11 +144,12 @@ def _pair(row):
             c.unavailable(PAIR_INCOMPLETE, 'latitude and longitude are stored together and the other one has no value')
 
 
-def compose(role, observations):
+def compose(role, observations, here=None):
     """Rows for the observations of one record, in observation order.
 
     An array element forms its own row, and a column that occurs again starts the next row, so the occurrence
-    of a row does not depend on which of its columns get a value.
+    of a row does not depend on which of its columns get a value. here (facts.Here) gives what the value of a
+    column needs beyond its own observation; without it such a column stays empty, the rows are the same.
     """
     rows, by_table = [], {}
     for o in observations:
@@ -84,7 +161,7 @@ def compose(role, observations):
                 row = Row(t.table, len(same), role, element)
                 same.append(row)
                 rows.append(row)
-            row.cells.append(_settle(Cell(t, o)))
+            row.cells.append(_settle(Cell(t, o), here))
     for row in rows:
         if row.table == TP:
             _pair(row)

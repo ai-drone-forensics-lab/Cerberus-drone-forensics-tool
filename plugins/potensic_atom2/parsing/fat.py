@@ -35,6 +35,25 @@ def fat_datetime(date, time):
     return f'{year:04d}-{month:02d}-{day:02d} {hour:02d}:{minute:02d}:{sec2 * 2:02d}'
 
 
+def entry_from_slots(short, offset, long_slots=()):
+    """Directory entry from the 32 bytes of a short entry at offset and its long-name entries.
+
+    long_slots: [(offset, 32 bytes)] in on-disk order. Offsets count from the partition start.
+    """
+    if len(short) != 32 or any(len(s) != 32 for _, s in long_slots):
+        raise FatError('a directory entry has 32 bytes')
+    base = short[0:8].rstrip(b' ').decode('ascii', 'replace')
+    ext = short[8:11].rstrip(b' ').decode('ascii', 'replace')
+    short_name = f'{base}.{ext}' if ext else base
+    parts = {s[0] & 0x1F: (s[1:11] + s[14:26] + s[28:32]).decode('utf-16-le', 'replace') for _, s in long_slots}
+    long_name = ''.join(parts[k] for k in sorted(parts)).split('\x00', 1)[0] if parts else None
+    wtime, wdate, hi, lo, size = (struct.unpack_from('<H', short, 22)[0], struct.unpack_from('<H', short, 24)[0],
+                                  struct.unpack_from('<H', short, 20)[0], struct.unpack_from('<H', short, 26)[0],
+                                  struct.unpack_from('<I', short, 28)[0])
+    return DirEntry(long_name or short_name, short_name, long_name, short[11], (hi << 16) | lo, size, wtime, wdate,
+                    offset, tuple(o for o, _ in long_slots))
+
+
 class Fat32:
     def __init__(self, f):
         self.f = f
@@ -64,7 +83,7 @@ class Fat32:
             cluster = struct.unpack('<I', self._read(self.fat_offset + cluster * 4, 4))[0] & 0x0FFFFFFF
 
     def entries(self, cluster):
-        lfn, lfn_offsets = {}, []
+        long_slots = []
         for c in self.chain(cluster):
             base = self.data_offset + (c - 2) * self.cluster_size
             data = self._read(base, self.cluster_size)
@@ -73,25 +92,13 @@ class Fat32:
                 if e[0] == 0x00:
                     return
                 if e[0] == 0xE5:
-                    lfn, lfn_offsets = {}, []
+                    long_slots = []
                     continue
                 if e[11] == 0x0F:
-                    seq = e[0] & 0x1F
-                    lfn[seq] = (e[1:11] + e[14:26] + e[28:32]).decode('utf-16-le', 'replace')
-                    lfn_offsets.append(base + i)
+                    long_slots.append((base + i, e))
                     continue
-                short = e[0:8].rstrip(b' ').decode('ascii', 'replace')
-                ext = e[8:11].rstrip(b' ').decode('ascii', 'replace')
-                short = f'{short}.{ext}' if ext else short
-                long_name = None
-                if lfn:
-                    long_name = ''.join(lfn[k] for k in sorted(lfn)).split('\x00', 1)[0]
-                wtime, wdate, hi, lo, size = (struct.unpack_from('<H', e, 22)[0], struct.unpack_from('<H', e, 24)[0],
-                                              struct.unpack_from('<H', e, 20)[0], struct.unpack_from('<H', e, 26)[0],
-                                              struct.unpack_from('<I', e, 28)[0])
-                yield DirEntry(long_name or short, short, long_name, e[11], (hi << 16) | lo, size, wtime, wdate,
-                               base + i, tuple(lfn_offsets))
-                lfn, lfn_offsets = {}, []
+                yield entry_from_slots(e, base + i, long_slots)
+                long_slots = []
 
     def lookup(self, path):
         """Returns the directory entry for an absolute path such as /ATOM_001/DCIM/PTSC_0005.MP4."""

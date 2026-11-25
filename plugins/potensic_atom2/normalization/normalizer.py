@@ -5,6 +5,7 @@ import json
 
 from ..mapping.mapper import record_kind
 from ..mapping.rules import RULES as MAPPING_RULES
+from .facts import Facts
 from .rows import compose
 from .rules import (BASIS_LINK, COLUMNS, DIRECT, INPUT_INCOMPLETE, INPUT_INVALID, INPUT_MISMATCH, LINKS,
                     NORMALIZATION_VERSION, RULE_MISSING, UNAVAILABLE, UNEXPECTED, config, rule_id)
@@ -15,8 +16,10 @@ _MAPPED = {r.rule_id: r.common_field for r in MAPPING_RULES}
 class Run:
     """One normalization run over one mapped JSONL."""
 
-    def __init__(self, run_id, source_input_ref):
+    def __init__(self, run_id, source_input_ref, facts=None):
         self.run_id, self.source_input_ref = run_id, source_input_ref
+        # what the records of the input say about each other; empty when the lines are normalized one by one
+        self.facts = facts if facts is not None else Facts(source_input_ref)
         self.config = config()
         self.config_hash = hashlib.sha256(json.dumps(self.config, sort_keys=True, ensure_ascii=False,
                                                      separators=(',', ':')).encode('utf-8')).hexdigest()
@@ -59,13 +62,7 @@ def mismatch(o, values, seen):
     return None if same else 'raw value of the observation differs from the parsed field'
 
 
-def row_plan(line):
-    """(rows of one mapped line, [(observation, reason)] left out).
-
-    The rows are the ones both load paths share: the direct load stores their DIRECT cells and normalization
-    writes the others, under the same table and occurrence. An observation that does not agree with the parsed
-    record is left out of both.
-    """
+def _sorted_out(line):
     snap = line['parsed_snapshot']
     values, seen, usable, rejected = snap['fields'] + snap['captures'], set(), [], []
     for o in line['observations']:
@@ -75,7 +72,24 @@ def row_plan(line):
             usable.append(o)
         else:
             rejected.append((o, why))
-    return compose(record_kind(line['record_ref']), usable), rejected
+    return usable, rejected
+
+
+def usable(line):
+    """Observations of a line that agree with its parsed record; none when the line itself cannot be used."""
+    return _sorted_out(line)[0] if record_problem(line) is None else []
+
+
+def row_plan(line, here=None):
+    """(rows of one mapped line, [(observation, reason)] left out).
+
+    The rows are the ones both load paths share: the direct load stores their DIRECT cells and normalization
+    writes the others, under the same table and occurrence. An observation that does not agree with the parsed
+    record is left out of both. here (facts.Here) is what the other records of the input give this one; the
+    direct load does not need it.
+    """
+    kept, rejected = _sorted_out(line)
+    return compose(record_kind(line['record_ref']), kept, here), rejected
 
 
 def source_ref(line, observation, file_ref, source_input_ref):
@@ -96,9 +110,21 @@ def field_refs(cells):
     return fields
 
 
-def basis_of(target, line, file_ref, source_input_ref):
-    """The basis a value of this target rests on, in the form of normalization.bases[]."""
-    b = target.basis
+def time_basis(column, basis):
+    """Time basis of a column: an elapsed time stays relative also on a row whose basis gives UTC."""
+    if basis is None or basis.kind != 'time':
+        return None
+    return 'relative' if column.endswith('_elapsed_s') else basis.time_basis
+
+
+def basis_of(target, line, file_ref, source_input_ref, cell=None):
+    """The basis a value of this target rests on, in the form of normalization.bases[].
+
+    cell: the settled cell when the value came from normalization; it names the basis the facts of the input
+    selected and the reference they gave.
+    """
+    b = cell.basis if cell is not None else target.basis
+    anchor = cell.anchor if cell is not None else None
     key = f'{b.name}.{line["profile_id"]}' + (f'.{file_ref}' if b.origin else '')
     scope = {'source_input_ref': source_input_ref, 'profile_id': line['profile_id'],
              'profile_revision': line['profile_revision']}
@@ -106,7 +132,10 @@ def basis_of(target, line, file_ref, source_input_ref):
     if b.origin:
         definition['origin_kind'] = b.origin
         scope['source_file_ref'] = file_ref
-    definition.update(conversion=dict(target.context), scope=scope, evidence_refs=[])
+    definition.update(conversion=dict(target.context), scope=scope,
+                      evidence_refs=list(anchor.evidence) if anchor is not None else [])
+    if anchor is not None:
+        definition['anchor'] = anchor.detail
     return {'basis_ref': f'{b.kind}:{key}', 'kind': b.kind, 'key': key, 'unit': b.unit, 'time_basis': b.time_basis,
             'coordinate_frame': b.frame, 'reference_key': f'{b.origin}.{file_ref}' if b.origin else None,
             'anchor_record_ref': None, 'definition': definition, 'uncertainty': {}}
@@ -140,8 +169,8 @@ class _Line:
         self.failed = True
         self.issue(code, 'error', message, stage)
 
-    def basis(self, target):
-        basis = basis_of(target, self.line, self.file_ref, self.run.source_input_ref)
+    def basis(self, target, cell):
+        basis = basis_of(target, self.line, self.file_ref, self.run.source_input_ref, cell)
         ref = basis['basis_ref']
         if ref not in self.bases:
             if self.run.bases.setdefault(ref, basis) != basis:
@@ -157,22 +186,24 @@ class _Line:
             valid = c.state == 'valid'
             values[t.column] = c.value if valid else None
             values.update((k, v if valid else None) for k, v in t.aux)
-            refs = []
-            if valid and t.basis is not None:
-                refs, link = [self.basis(t)], BASIS_LINK[t.basis.kind]
+            refs, b = [], c.basis if valid else None
+            if b is not None:
+                refs, link = [self.basis(t, c)], BASIS_LINK[b.kind]
                 if links[link] not in (None, refs[0]):
-                    raise RuntimeError(f'{result_id} would need two {t.basis.kind} bases')
+                    raise RuntimeError(f'{result_id} would need two {b.kind} bases')
                 links[link] = refs[0]
+            sources = [source_ref(self.line, o, self.file_ref, self.run.source_input_ref)]
+            if valid:       # further fields of the same record the value was computed from
+                sources += [dict(sources[0], observation_id=None, path=p) for p in c.paths]
             quality[t.column] = {
-                'status': c.state, 'unit': t.unit if valid else None,
-                'time_basis': t.basis.time_basis if valid and t.basis else None,
-                'coordinate_frame': t.basis.frame if valid and t.basis else None, 'basis_refs': refs,
-                'rule_id': rule_id(o, t),
-                'source_refs': [source_ref(self.line, o, self.file_ref, self.run.source_input_ref)],
+                'status': c.state, 'unit': t.unit if valid else None, 'time_basis': time_basis(t.column, b),
+                'coordinate_frame': b.frame if b is not None else None, 'basis_refs': refs,
+                'rule_id': rule_id(o, t), 'source_refs': sources,
                 'context': dict(t.context) if valid else {}, 'reason_code': c.code}
             if c.state == 'unavailable':
                 self.open += 1
-                by_rule = t.route == UNAVAILABLE and c.code == t.reason     # the rule itself keeps it empty
+                # the rule itself keeps it empty, or the reference it needs is not part of the input
+                by_rule = (t.route == UNAVAILABLE and c.code == t.reason) or c.expected
                 self.issue(c.code, 'info' if by_rule else 'warning', c.message, observation=o, target=t,
                            result_id=result_id)
         self.records.append({'result_id': result_id, 'table': row.table, 'occurrence': row.occurrence,
@@ -191,7 +222,7 @@ class _Line:
             self.open += 1
             self.issue(RULE_MISSING, 'warning', 'no analysis key is registered for this plugin',
                        observation=o if isinstance(o, dict) else None)
-        rows, rejected = row_plan(self.line)
+        rows, rejected = row_plan(self.line, self.run.facts.at(self.line, self.file_ref))
         for o, why in rejected:
             self.open += 1
             self.issue(INPUT_MISMATCH, 'error', why, 'normalization_input',

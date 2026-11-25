@@ -1,6 +1,9 @@
-# Expected normalization, copied from Notion "정규화 규칙 정리(플러그인 3번)" (ATOM2 rows of 2-2 to 2-9,
-# the column table of 4-3, the states of 3-1 / 3-2) and the object layout of Notion "JSONL 필드" 7-1.
+# Expected normalization: the conversions of Notion "Atom2 > 3. 정규화 규칙" section 1 (KST - 9 h, Unix ms / 1000,
+# anchor + elapsed, same-device clock offset, mm / 1000 minus the takeoff height), the column table of 4-3 and the
+# states of 3-1 / 3-2 of "정규화 규칙 정리(플러그인 3번)" and the object layout of Notion "JSONL 필드" 7-1.
 # Kept apart from normalization/rules.py on purpose.
+import collections
+import datetime
 from fractions import Fraction
 
 NORMALIZATION_KEYS = ['run_id', 'version', 'config_hash', 'status', 'bases', 'records', 'analysis_results', 'issues']
@@ -92,16 +95,18 @@ HEIGHT_ORIGIN = 'NORMALIZATION_HEIGHT_ORIGIN_UNAVAILABLE'
 UNIT = 'NORMALIZATION_UNIT_UNCONFIRMED'
 
 # ATOM2 rows of the page: (profile, record kind, common field) -> [(column, 처리, argument)].
-#   convert: 변환 필요
-#   hold:    기준 미확정 or 단위 미확정, or 변환 필요 whose required reference is not recorded
+#   convert: 변환 필요, from the raw value alone
+#   video:   경과 시간(SRT): UTC start of the same video + elapsed time
+#   frame:   다중 시계: phone time in the header of the same file + tick difference to its first frame
+#   field:   mm 높이: raw / 1000 minus the takeoff height, which is raw / 1000 - the named field of the same record
 #   direct:  그대로 저장
 ROWS = {
     # 2-2 시각과 경과시간
     ('aircraft.srt', 'state_sample', 'raw_log_elapsed'): [('log_elapsed_s', 'convert', 'timecode'),
-                                                          ('sample_time_utc_s', 'hold', ANCHOR)],
-    ('android.flight_replay', 'state_sample', 'raw_sample_time'): [('sample_time_utc_s', 'hold', ANCHOR)],
-    ('ios.flight_log', 'state_sample', 'raw_sample_time'): [('sample_time_utc_s', 'hold', ANCHOR)],
-    ('android.app_log', 'FlightRevRecord', 'raw_flight_elapsed'): [('flight_elapsed_s', 'hold', UNIT)],
+                                                          ('sample_time_utc_s', 'video', None)],
+    ('android.flight_replay', 'state_sample', 'raw_sample_time'): [('sample_time_utc_s', 'frame', None)],
+    ('ios.flight_log', 'state_sample', 'raw_sample_time'): [('sample_time_utc_s', 'frame', None)],
+    ('android.app_log', 'FlightRevRecord', 'raw_flight_elapsed'): [('flight_elapsed_s', 'direct', None)],
     # 2-3 위도와 경도
     ('aircraft.srt', 'state_sample', 'raw_latitude'): [('latitude_deg', 'convert', 'decimal')],
     ('aircraft.srt', 'state_sample', 'raw_longitude'): [('longitude_deg', 'convert', 'decimal')],
@@ -111,27 +116,28 @@ ROWS = {
     ('android.app_log', 'FlightRevGps', 'raw_longitude'): [('longitude_deg', 'direct', None)],
     # 2-5 높이
     ('aircraft.srt', 'state_sample', 'raw_altitude'): [('height_m', 'convert', 'metres')],
-    ('android.app_log', 'FlightRevGps', 'raw_altitude'): [('height_m', 'hold', HEIGHT_ORIGIN)],
+    ('android.app_log', 'FlightRevGps', 'raw_altitude'): [('height_m', 'field', 'FlightRevGps.verticalDistance')],
     ('ios.flight_log', 'state_sample', 'raw_altitude'): [('height_m', 'convert', 'dm')],
     # 2-6 자세와 속도
     ('aircraft.srt', 'state_sample', 'horizontal_speed'): [('horizontal_speed_m_s', 'convert', 'speed')],
     ('aircraft.srt', 'state_sample', 'vertical_speed'): [('vertical_speed_m_s', 'convert', 'speed')],
-    ('android.app_log', 'FlightRevGps', 'roll'): [('roll_deg', 'hold', UNIT)],
-    ('android.app_log', 'FlightRevGps', 'pitch'): [('pitch_deg', 'hold', UNIT)],
-    ('android.app_log', 'FlightRevGps', 'heading'): [('heading_deg', 'hold', UNIT)],
-    ('android.app_log', 'FlightRevGps', 'horizontal_speed'): [('horizontal_speed_m_s', 'hold', UNIT)],
-    ('android.app_log', 'FlightRevGps', 'vertical_speed'): [('vertical_speed_m_s', 'hold', UNIT)],
-    ('android.app_log', 'FlightRevRecord', 'yaw'): [('yaw_deg', 'hold', UNIT)],
-    ('ios.flight_log', 'state_sample', 'roll'): [('roll_deg', 'hold', UNIT)],
-    ('ios.flight_log', 'state_sample', 'pitch'): [('pitch_deg', 'hold', UNIT)],
-    ('ios.flight_log', 'state_sample', 'heading'): [('heading_deg', 'hold', UNIT)],
-    ('ios.flight_log', 'state_sample', 'horizontal_speed'): [('horizontal_speed_m_s', 'hold', UNIT)],
-    ('ios.flight_log', 'state_sample', 'vertical_speed'): [('vertical_speed_m_s', 'hold', UNIT)],
-    # 2-9 촬영물
-    ('aircraft.media_db', 'media_info_row', 'media_starttime'): [('media_start_utc_s', 'hold', TIME_BASIS)],
-    ('aircraft.dcim_mp4', 'dcim_entry', 'media_endtime'): [('media_end_utc_s', 'hold', TIME_BASIS)],
-    ('android.map_db', 'localfileitem_row', 'media_endtime'): [('media_end_utc_s', 'hold', TIME_BASIS)],
-    ('ios.app_log', 'file_list', 'media_endtime'): [('media_end_utc_s', 'hold', TIME_BASIS)],
+    # the type1 frame: the app log holds the values the app decoded (degrees, m/s), the iOS file the raw frame
+    ('android.app_log', 'FlightRevGps', 'roll'): [('roll_deg', 'direct', None)],
+    ('android.app_log', 'FlightRevGps', 'pitch'): [('pitch_deg', 'direct', None)],
+    ('android.app_log', 'FlightRevGps', 'heading'): [('heading_deg', 'direct', None)],
+    ('android.app_log', 'FlightRevGps', 'horizontal_speed'): [('horizontal_speed_m_s', 'direct', None)],
+    ('android.app_log', 'FlightRevGps', 'vertical_speed'): [('vertical_speed_m_s', 'direct', None)],
+    ('android.app_log', 'FlightRevRecord', 'yaw'): [('yaw_deg', 'convert', 'centi')],
+    ('ios.flight_log', 'state_sample', 'roll'): [('roll_deg', 'direct', None)],
+    ('ios.flight_log', 'state_sample', 'pitch'): [('pitch_deg', 'direct', None)],
+    ('ios.flight_log', 'state_sample', 'heading'): [('heading_deg', 'direct', None)],
+    ('ios.flight_log', 'state_sample', 'horizontal_speed'): [('horizontal_speed_m_s', 'convert', 'dm')],
+    ('ios.flight_log', 'state_sample', 'vertical_speed'): [('vertical_speed_m_s', 'convert', 'dm')],
+    # 2-9 촬영물: the camera clock runs on UTC+09:00
+    ('aircraft.media_db', 'media_info_row', 'media_starttime'): [('media_start_utc_s', 'convert', 'kst_ms')],
+    ('aircraft.dcim_mp4', 'dcim_entry', 'media_endtime'): [('media_end_utc_s', 'convert', 'kst_calendar')],
+    ('android.map_db', 'localfileitem_row', 'media_endtime'): [('media_end_utc_s', 'convert', 'kst_compact')],
+    ('ios.app_log', 'file_list', 'media_endtime'): [('media_end_utc_s', 'convert', 'kst_compact')],
 }
 # 그대로 저장 rows of 2-7, 2-8 and 2-9: "profile kind: common fields".
 DIRECT = '''
@@ -173,15 +179,31 @@ for _line in DIRECT.strip().splitlines():
         ROWS[(_profile, _kind, _common)] = [(FINAL[_common].split('.')[1], 'direct', None)]
 
 RANGE = {'latitude_deg': (-90, 90), 'longitude_deg': (-180, 180), 'log_elapsed_s': (0, None),
-         'horizontal_speed_m_s': (0, None)}
+         'horizontal_speed_m_s': (0, None), 'yaw_deg': (-180, 180), 'media_start_utc_s': (0, None),
+         'media_end_utc_s': (0, None)}
 # 2-3 저장 대상 아님: both coordinates 0 means the source recorded no position.
 ZERO_PAIR = {('aircraft.srt', 'state_sample'), ('android.app_log', 'FlightRevGps')}
-# Basis of each converted column: (kind, unit, time basis, coordinate frame, bound to one source file).
+# Basis of each converted column: (kind, unit, time basis of the column, coordinate frame, bound to one source
+# file). A row has one time basis: where a UTC time stands next to an elapsed time the basis is the UTC one.
 BASIS = {'latitude_deg': ('position', 'deg', None, 'WGS84', False),
          'longitude_deg': ('position', 'deg', None, 'WGS84', False),
-         'height_m': ('height', 'm', None, None, True), 'log_elapsed_s': ('time', 's', 'relative', None, True)}
+         'height_m': ('height', 'm', None, None, True), 'log_elapsed_s': ('time', 's', 'relative', None, True),
+         'sample_time_utc_s': ('time', 's', 'UTC', None, True),
+         'media_start_utc_s': ('time', 's', 'UTC', None, False), 'media_end_utc_s': ('time', 's', 'UTC', None, False)}
 BASIS_LINK = {'time': 'time_basis_ref', 'position': 'pos_basis_ref', 'height': 'height_basis_ref'}
 HEIGHT_REF = 'takeoff_relative'
+KST_S = 9 * 3600            # the camera clock of the aircraft: UTC+09:00
+TOLERANCE_S = 5             # FAT time of the MP4 against video start + last cue
+_KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def _calendar(parts):
+    if len(parts) == 6 and all(p.isdigit() and p.isascii() for p in parts):
+        try:
+            return Fraction(int(datetime.datetime(*map(int, parts), tzinfo=_KST).timestamp()))
+        except ValueError:
+            return None
+    return None
 
 
 def convert(how, raw):
@@ -198,6 +220,15 @@ def convert(how, raw):
         return Fraction(raw, 10 ** 7)
     elif how == 'dm' and type(raw) is int:
         return Fraction(raw, 10)
+    elif how == 'centi' and type(raw) is int:
+        return Fraction(raw, 100)
+    elif how == 'kst_ms' and type(raw) is int:
+        return Fraction(raw, 1000) - KST_S
+    elif how == 'kst_calendar' and isinstance(raw, str) and len(raw) == 19 and (raw[4], raw[7], raw[10], raw[13],
+                                                                              raw[16]) == ('-', '-', ' ', ':', ':'):
+        return _calendar([raw[0:4], raw[5:7], raw[8:10], raw[11:13], raw[14:16], raw[17:19]])
+    elif how == 'kst_compact' and isinstance(raw, str) and len(raw) == 14:
+        return _calendar([raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:12], raw[12:14]])
     elif how == 'timecode' and isinstance(raw, str) and len(raw) == 12 and raw[2] == raw[5] == ':' and raw[8] == ',':
         parts = [raw[0:2], raw[3:5], raw[6:8], raw[9:12]]
         if all(p.isdigit() and p.isascii() for p in parts):
@@ -216,15 +247,85 @@ def rows_for(profile, kind, common):
     return [(table, c, how, arg) for c, how, arg in listed]
 
 
+def _video(path, suffix):
+    parts = [p for p in str(path).replace(chr(92), '/').split('/') if p]
+    if len(parts) < 3 or not parts[-1].lower().endswith(suffix):
+        return None
+    return parts[-3].lower(), parts[-2].lower(), parts[-1][:-len(suffix)].lower()
+
+
+class Anchors:
+    """What a value takes from other records of the same input (section 1: 경과 시간(SRT) and 다중 시계).
+
+    read() is given every line of the input once; video() and frame() then answer for one source file.
+    """
+
+    def __init__(self):
+        self.start, self.end, self.cue = {}, {}, {}          # video -> ms / FAT text; subtitle file -> (video, last ms)
+        self.header, self.first, self.last = {}, {}, {}      # flight file -> header ms, first tick, last tick
+        self.headers, self.back = collections.Counter(), collections.Counter()
+
+    def read(self, d, file_ref, profile, kind):
+        raw = {o['common_field']: o['raw_value'] for o in d['observations']}
+        path = d['record_ref']['source']['member_path']
+        if (profile, kind) == ('aircraft.media_db', 'media_info_row') and type(raw.get('media_starttime')) is int:
+            video = _video(raw.get('file_path'), '.mp4')
+            if video is not None:
+                known = self.start.setdefault(video, raw['media_starttime'])
+                if known is None or known != raw['media_starttime']:
+                    self.start[video] = None
+        elif (profile, kind) == ('aircraft.dcim_mp4', 'dcim_entry') and 'media_endtime' in raw:
+            video = _video(path, '.mp4')
+            if video is not None and self.end.setdefault(video, raw['media_endtime']) != raw['media_endtime']:
+                self.end[video] = None
+        elif (profile, kind) == ('aircraft.srt', 'state_sample'):
+            video, ms = _video(path, '.srt'), convert('timecode', raw.get('raw_log_elapsed'))
+            if video is not None and ms is not None:
+                self.cue[file_ref] = (video, max(int(ms * 1000), self.cue.get(file_ref, (None, 0))[1]))
+        elif profile in ('android.flight_replay', 'ios.flight_log'):
+            if kind == 'flight_log_header':
+                self.headers[file_ref] += 1
+                t = next((f['value'] for f in d['parsed_snapshot']['fields']
+                          if f['field_path'] == 't' and f['presence'] == 'present'), None)
+                if type(t) is int:
+                    self.header.setdefault(file_ref, t)
+            tick = raw.get('raw_sample_time')
+            if type(tick) is int:
+                if file_ref in self.first and tick < self.last[file_ref]:
+                    self.back[file_ref] += 1
+                self.first.setdefault(file_ref, tick)
+                self.last[file_ref] = tick
+
+    def video(self, file_ref):
+        """Start of the video of a subtitle file in ms of the camera clock; None when there is no usable one."""
+        video, last = self.cue.get(file_ref, (None, None))
+        start = self.start.get(video)
+        if start is None:
+            return None
+        if video in self.end:
+            fat = convert('kst_calendar', self.end[video])
+            if fat is None or abs(fat + KST_S - Fraction(start + last, 1000)) > TOLERANCE_S:
+                return None
+        return start
+
+    def frame(self, file_ref):
+        """(header time in ms, first tick) of a flight file; None when the file gives no usable pair."""
+        if self.headers[file_ref] != 1 or file_ref not in self.header or file_ref not in self.first \
+                or self.back[file_ref]:
+            return None
+        return self.header[file_ref], self.first[file_ref]
+
+
 # Values of the two records the Notion Atom2 pages show as examples, computed by hand from their raw values.
+#   PTSC_0014: media_info.time 1791992819124 ms -> 1791992819.124 - 32400 + 84.515
+#   10.txt:    header t 1791953290518 ms, first tick 1791924490200097, tick of the frame 1791924651700224
 EXAMPLES = {
     'aircraft-002': ('PTSC_0014.SRT', {'line_start': 677, 'line_end': 679}, {
-        'time_position': {'log_elapsed_s': 84.515, 'sample_time_utc_s': None, 'latitude_deg': 37.220631,
+        'time_position': {'log_elapsed_s': 84.515, 'sample_time_utc_s': 1791960503.639, 'latitude_deg': 37.220631,
                           'longitude_deg': 127.187675, 'height_m': 4.1, 'height_ref': 'takeoff_relative'},
         'behavior': {'horizontal_speed_m_s': 1.5, 'vertical_speed_m_s': 0.1}}),
     'ios-001': ('FlightLogFiles/1910F141510ETNHC4LRL/10.txt', {'frame_index': 2261, 'file_byte_offset': 95951}, {
-        'time_position': {'sample_time_utc_s': None, 'latitude_deg': 37.2206719, 'longitude_deg': 127.1875875,
-                          'height_m': 2.6, 'height_ref': 'takeoff_relative'},
-        'behavior': {'roll_deg': None, 'pitch_deg': None, 'heading_deg': None, 'horizontal_speed_m_s': None,
-                     'vertical_speed_m_s': None}}),
+        'time_position': {'sample_time_utc_s': 1791953452.018127, 'latitude_deg': 37.2206719,
+                          'longitude_deg': 127.1875875, 'height_m': 2.6, 'height_ref': 'takeoff_relative'},
+        'behavior': {'horizontal_speed_m_s': 0.1, 'vertical_speed_m_s': 0.0}}),
 }

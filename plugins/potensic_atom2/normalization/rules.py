@@ -1,13 +1,24 @@
 # Stage 3 rules: the COMMON column of every mapped observation and how its value becomes the final one.
-# Source: Notion "정규화 규칙 정리(플러그인 3번)". Section 4-3 gives the table and column of each common field.
-# The ATOM2 rows of sections 2-2, 2-3, 2-5, 2-6 and 2-9 give the treatments in RULES. The 그대로 저장 rows of
-# 2-7, 2-8 and 2-9 (identifiers, codes, counts, raw control channels) need no entry: an observation that is not
-# listed is loaded as mapped, unless its column carries a unit, which then gets no value (1-3).
+# Source: Notion "Atom2 > 3. 정규화 규칙" (conversions of section 1) and "정규화 규칙 정리(플러그인 3번)" (section
+# 4-3 gives the table and column of each common field, sections 2-1 to 2-9 the conditions of a conversion).
+# The 그대로 저장 rows (identifiers, codes, counts, raw control channels) need no entry: an observation that is
+# not listed is loaded as mapped, unless its column carries a unit, which then gets no value (1-3).
+#
+# Time. The camera of the aircraft keeps a wall clock on UTC+09:00: media_info.time is that clock written as
+# epoch ms, and the FAT time of an MP4, capturetime and timeinfo are its calendar time. 32,400 s are subtracted.
+# A subtitle cue gets the start of its video (media_info.time of the same MP4) plus its elapsed time. A type1
+# frame gets the phone time in the header of its file (UTC ms) plus the tick difference to the first frame.
+# The values these rest on were measured on the test set; README "Normalization" lists them.
+import calendar
+import datetime
 import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.1.0'
+NORMALIZATION_VERSION = '0.2.0'
+
+KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
+ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)|
 
 # Routes of a target.
 DIRECT = 'direct'            # loaded from the mapped observation, no conversion
@@ -94,6 +105,20 @@ TAKEOFF = Basis('takeoff', 'height', 'm', 'height above the takeoff point of the
                 'metres, up positive', origin='takeoff', extra=(('positive', 'up'),))
 MEDIA_ELAPSED = Basis('media_elapsed', 'time', 's', 'seconds since the start of the video this subtitle file '
                       'belongs to', time_basis='relative', origin='media_start')
+_CAMERA = (('clock', 'wall clock of the aircraft camera'), ('utc_offset_s', KST_OFFSET_S))
+CAMERA_UTC = Basis('camera_clock', 'time', 's', 'UTC seconds of a calendar time of the aircraft camera, whose wall '
+                   'clock runs on UTC+09:00', time_basis='UTC', extra=_CAMERA)
+VIDEO_UTC = Basis('video_clock', 'time', 's', 'UTC seconds of a subtitle cue: start of the video this subtitle file '
+                  'belongs to, taken from the media DB, plus the seconds since that start', time_basis='UTC',
+                  origin='media_start', extra=_CAMERA)
+FRAME_UTC = Basis('frame_clock', 'time', 's', 'UTC seconds of a frame: phone time in the header of this flight file '
+                  'plus the tick difference to the first frame of the file', time_basis='UTC', origin='file_header',
+                  extra=(('clock', 'phone clock at the file header, aircraft tick between frames'),))
+FLIGHT_ELAPSED = Basis('flight_elapsed', 'time', 's', 'seconds since the start of the flight the entry reports '
+                       '(singleFlightStartTime of the same entry)', time_basis='relative', origin='flight_start')
+TAKEOFF_ENTRY = Basis('takeoff_entry', 'height', 'm', 'height above the takeoff point of the flight the entry '
+                      'belongs to, metres, up positive', origin='takeoff', extra=(('positive', 'up'),))
+BASES = (WGS84, TAKEOFF, MEDIA_ELAPSED, CAMERA_UTC, VIDEO_UTC, FRAME_UTC, FLIGHT_ELAPSED, TAKEOFF_ENTRY)
 
 
 @dataclass(frozen=True)
@@ -102,7 +127,9 @@ class Target:
     column: str
     route: str
     read: str | None = None         # reader of the raw value (READERS)
-    divisor: int | None = None      # final value = read value / divisor
+    offset: int | None = None       # added to the read value, in its own unit
+    divisor: int | None = None      # final value = (read value + offset) / divisor
+    derive: str | None = None       # value that needs another field or record (rows.DERIVED)
     unit: str | None = None
     basis: Basis | None = None
     limits: tuple | None = None     # inclusive (low, high); None leaves a side open
@@ -146,13 +173,26 @@ _decimal = _text(r'-?\d+(?:\.\d+)?', 'a decimal number')
 _metres = _text(r'(-?\d+(?:\.\d+)?)m', 'a number followed by m')
 _speed = _text(r'(-?\d+(?:\.\d+)?)m/s', 'a number followed by m/s')
 _timecode = _text(r'(\d{2}):(\d{2}):(\d{2}),(\d{3})', 'an HH:MM:SS,mmm time code')
+_calendar = _text(r'([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})',
+                  'a YYYY-MM-DD hh:mm:ss calendar time')
+_compact = _text(r'([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})', 'a yyyyMMddHHmmss calendar time')
 
 
-def _srt_seconds(raw):
+def _srt_ms(raw):
     h, m, s, ms = (int(x) for x in _timecode(raw).groups())
     if m > 59 or s > 59:
         raise Unusable(VALUE_INVALID, 'minutes or seconds of the time code are above 59')
-    return (((h * 60 + m) * 60 + s) * 1000 + ms) / 1000
+    return ((h * 60 + m) * 60 + s) * 1000 + ms
+
+
+def wall_seconds(match):
+    """Seconds of a calendar time counted as if it were UTC; the zone of the clock is subtracted by the rule."""
+    parts = tuple(int(x) for x in match.groups())
+    try:
+        datetime.datetime(*parts)
+    except ValueError:
+        raise Unusable(VALUE_INVALID, 'value is not a date and time of the calendar') from None
+    return calendar.timegm(parts)
 
 
 READERS = {
@@ -161,20 +201,32 @@ READERS = {
     'decimal_text': lambda raw: float(_decimal(raw).group(0)),
     'metres_text': lambda raw: float(_metres(raw).group(1)),
     'speed_text': lambda raw: float(_speed(raw).group(1)),
-    'srt_timecode': _srt_seconds,
+    'srt_timecode': lambda raw: _srt_ms(raw) / 1000,
+    'srt_ms': _srt_ms,
+    'calendar': lambda raw: wall_seconds(_calendar(raw)),
+    'compact_calendar': lambda raw: wall_seconds(_compact(raw)),
 }
 
 
 def final_value(target, raw):
     """Final value of a DIRECT (check only) or CONVERT target. Raises Unusable."""
     value = READERS[target.read](raw)
+    if target.offset is not None:
+        value = value + target.offset
     if target.divisor is not None:
         value = value / target.divisor
+    return within(target, value)
+
+
+def within(target, value):
+    """The value when it is finite and inside the limits of the target. Raises Unusable."""
     if isinstance(value, float) and not math.isfinite(value):
         raise Unusable(VALUE_INVALID, 'result is not a finite number')
     low, high = target.limits or (None, None)
     if (low is not None and value < low) or (high is not None and value > high):
         raise Unusable(OUT_OF_RANGE, f'{target.column} is outside {low}..{high}')
+    if target.unit is not None and isinstance(value, int) and not isinstance(value, bool):
+        return float(value)         # a column with a unit holds a real number
     return value
 
 
@@ -191,23 +243,43 @@ def _height(read, **kw):
                   **kw)
 
 
-def _held(table, column, reason, needs, **kw):
-    return Target(table, column, UNAVAILABLE, reason=reason, needs=needs, **kw)
+def _media_end(read, form):
+    return Target(MEDIA, 'media_end_utc_s', CONVERT, read, offset=-KST_OFFSET_S, unit='s', basis=CAMERA_UTC,
+                  limits=(0, None), context=(('source_form', form), ('utc_offset_s', KST_OFFSET_S)))
 
 
-_UTC_ANCHOR = 'a verified UTC anchor of the same clock'
-_END_ROLE = 'the date, the time zone and the recording end role of this calendar time'
+def _frame_time():
+    return Target(TP, 'sample_time_utc_s', CONVERT, unit='s', basis=FRAME_UTC, derive='frame_utc', reason=ANCHOR,
+                  needs='the phone time in the header of the same file and ticks that only increase',
+                  context=(('source_form', 'integer, us tick of the aircraft'), ('ticks_per_second', 1_000_000)))
+
+
+def _angle(column, route, read, low, high, *context, **kw):
+    return Target(BEHAVIOR, column, route, read, unit='deg', limits=(low, high), context=tuple(context), **kw)
+
+
+def _rate(column, route, read, *context, **kw):
+    return Target(BEHAVIOR, column, route, read, unit='m/s', context=tuple(context), **kw)
+
+
 _SRT, _IOS = 'atom2.aircraft.srt.state_sample.', 'atom2.ios.flight_log.state_sample.'
-_AGPS = 'atom2.android.app_log.FlightRevGps.'
+_AGPS, _AREC = 'atom2.android.app_log.FlightRevGps.', 'atom2.android.app_log.FlightRevRecord.'
 _E7 = (('source_form', 'integer'), ('divisor', 10_000_000))
+_CUE = (('source_form', 'HH:MM:SS,mmm'), ('origin', 'media_start'))
+_ROLL, _PITCH, _NORTH = ('positive', 'right side down'), ('positive', 'nose up'), ('direction', 'clockwise from north')
+_UP = ('positive', 'up')
+_DM_S = (('source_form', 'integer, 0.1 m/s'), ('divisor', 10))
 
 # mapping_rule_id -> targets. Comments name the section of the Notion page the row is in.
 RULES = {
-    # 2-2: the cue time is the elapsed time of the video; its UTC needs the video start as anchor.
+    # 2-2: the cue time is the elapsed time of the video; its UTC is the start of the same video plus that time.
+    # Both columns share the row and its one time basis, so the elapsed seconds rest on the cue's UTC basis when
+    # the start is known and on the elapsed basis otherwise.
     _SRT + 'raw_log_elapsed': (
         Target(TP, 'log_elapsed_s', CONVERT, 'srt_timecode', unit='s', basis=MEDIA_ELAPSED, limits=(0, None),
-               context=(('source_form', 'HH:MM:SS,mmm'), ('origin', 'media_start'))),
-        _held(TP, 'sample_time_utc_s', ANCHOR, 'the UTC time of the start of the same video'),
+               derive='video_elapsed', context=_CUE),
+        Target(TP, 'sample_time_utc_s', CONVERT, 'srt_ms', unit='s', basis=VIDEO_UTC, derive='video_utc',
+               reason=ANCHOR, needs='the start of the same video in the media DB of this input', context=_CUE),
     ),
     # 2-3: a cue whose two coordinates are both 0 recorded no position.
     _SRT + 'raw_latitude': (_lat(CONVERT, 'decimal_text', context=(('source_form', 'decimal text'),), blank=0),),
@@ -221,35 +293,55 @@ RULES = {
     _SRT + 'vertical_speed': (
         Target(BEHAVIOR, 'vertical_speed_m_s', CONVERT, 'speed_text', unit='m/s',
                context=(('source_form', 'm/s text'), ('positive', 'up'))),),
-    # 2-9
+    # 2-9: start of the recording as epoch ms of the camera clock; end as its calendar time (FAT time of the MP4,
+    # which the phone lists again as capturetime and timeinfo).
     'atom2.aircraft.media_db.media_info_row.media_starttime': (
-        _held(MEDIA, 'media_start_utc_s', TIME_BASIS, 'the epoch form and the recording start role of this value'),),
-    'atom2.aircraft.dcim_mp4.dcim_entry.media_endtime': (_held(MEDIA, 'media_end_utc_s', TIME_BASIS, _END_ROLE),),
-    'atom2.android.map_db.localfileitem_row.media_endtime': (_held(MEDIA, 'media_end_utc_s', TIME_BASIS, _END_ROLE),),
-    'atom2.ios.app_log.file_list.media_endtime': (_held(MEDIA, 'media_end_utc_s', TIME_BASIS, _END_ROLE),),
-    # 2-2
-    'atom2.android.flight_replay.state_sample.raw_sample_time': (
-        _held(TP, 'sample_time_utc_s', ANCHOR, _UTC_ANCHOR),),
-    _IOS + 'raw_sample_time': (_held(TP, 'sample_time_utc_s', ANCHOR, _UTC_ANCHOR),),
+        Target(MEDIA, 'media_start_utc_s', CONVERT, 'integer', offset=-KST_OFFSET_S * 1000, divisor=1000, unit='s',
+               basis=CAMERA_UTC, limits=(0, None),
+               context=(('source_form', 'integer, epoch ms of the camera clock'), ('divisor', 1000),
+                        ('utc_offset_s', KST_OFFSET_S))),),
+    'atom2.aircraft.dcim_mp4.dcim_entry.media_endtime': (_media_end('calendar', 'YYYY-MM-DD hh:mm:ss'),),
+    'atom2.android.map_db.localfileitem_row.media_endtime': (_media_end('compact_calendar', 'yyyyMMddHHmmss'),),
+    'atom2.ios.app_log.file_list.media_endtime': (_media_end('compact_calendar', 'yyyyMMddHHmmss'),),
+    # 2-2: the tick is the clock of the aircraft; the header of the same file gives the phone time in UTC.
+    'atom2.android.flight_replay.state_sample.raw_sample_time': (_frame_time(),),
+    _IOS + 'raw_sample_time': (_frame_time(),),
     # 2-3: decimal degrees already, loaded as mapped after the range check; 0 and 0 is no position here too.
     _AGPS + 'raw_latitude': (_lat(DIRECT, 'number', blank=0),),
     _AGPS + 'raw_longitude': (_lng(DIRECT, 'number', blank=0),),
     _IOS + 'raw_latitude': (_lat(CONVERT, 'integer', divisor=10_000_000, context=_E7),),
     _IOS + 'raw_longitude': (_lng(CONVERT, 'integer', divisor=10_000_000, context=_E7),),
-    # 2-5: mm above mean sea level; the takeoff height it must be reduced by is not recorded.
+    # 2-5: mm above mean sea level, reduced by the height of the takeoff point above mean sea level. The entry
+    # gives that height itself: its verticalDistance is the height above the takeoff point, so the takeoff point
+    # lies at altitude / 1000 - verticalDistance.
     _AGPS + 'raw_altitude': (
-        _held(TP, 'height_m', HEIGHT_ORIGIN, 'the MSL height of the takeoff point of the same flight',
-              aux=(('height_ref', None),)),),
+        Target(TP, 'height_m', CONVERT, 'integer', divisor=1000, unit='m', basis=TAKEOFF_ENTRY,
+               aux=(('height_ref', 'takeoff_relative'),), derive='takeoff_height', reason=HEIGHT_ORIGIN,
+               needs='the height above the takeoff point in the same entry (verticalDistance)',
+               context=(('source_form', 'integer, mm above mean sea level'), ('divisor', 1000),
+                        ('takeoff_height_m', 'altitude / 1000 - verticalDistance of the same entry'))),),
     _IOS + 'raw_altitude': (_height('integer', divisor=10, context=(('source_form', 'integer, dm'), ('divisor', 10))),),
+    # 2-6: the type1 frame. The app writes the same frame decoded into its log: speeds are raw / 10 in m/s, angles
+    # and the heading are whole degrees. The Android log holds the decoded values, the iOS file the raw ones.
+    _AGPS + 'roll': (_angle('roll_deg', DIRECT, 'number', -180, 180, _ROLL),),
+    _AGPS + 'pitch': (_angle('pitch_deg', DIRECT, 'number', -90, 90, _PITCH),),
+    _AGPS + 'heading': (_angle('heading_deg', DIRECT, 'number', 0, 360, _NORTH),),
+    _AGPS + 'horizontal_speed': (_rate('horizontal_speed_m_s', DIRECT, 'number', limits=(0, None)),),
+    _AGPS + 'vertical_speed': (_rate('vertical_speed_m_s', DIRECT, 'number', _UP),),
+    _IOS + 'roll': (_angle('roll_deg', DIRECT, 'integer', -180, 180, _ROLL),),
+    _IOS + 'pitch': (_angle('pitch_deg', DIRECT, 'integer', -90, 90, _PITCH),),
+    _IOS + 'heading': (_angle('heading_deg', DIRECT, 'integer', 0, 360, _NORTH),),
+    _IOS + 'horizontal_speed': (_rate('horizontal_speed_m_s', CONVERT, 'integer', *_DM_S, divisor=10,
+                                      limits=(0, None)),),
+    _IOS + 'vertical_speed': (_rate('vertical_speed_m_s', CONVERT, 'integer', *_DM_S, _UP, divisor=10),),
+    # 2-6, 2-2: FlightRevRecord. yaw is in 0.01 deg and follows the heading of the frame; singleFlightDuration
+    # is the whole seconds between singleFlightStartTime and singleFlightEndTime of the same entry.
+    _AREC + 'yaw': (_angle('yaw_deg', CONVERT, 'integer', -180, 180, ('source_form', 'integer, 0.01 deg'),
+                           ('divisor', 100), _NORTH, divisor=100),),
+    _AREC + 'raw_flight_elapsed': (
+        Target(TP, 'flight_elapsed_s', DIRECT, 'integer', unit='s', basis=FLIGHT_ELAPSED, limits=(0, None),
+               context=(('origin', 'flight_start'),)),),
 }
-# 2-2, 2-6 단위 미확정: attitude, speed and flight duration of the app records have no confirmed unit or scale.
-RULES.update({
-    f'atom2.{kind}.{common}': (_held(*COLUMNS[common], UNIT_UNCONFIRMED, 'the unit and scale of this source field'),)
-    for kind, fields in (
-        ('android.app_log.FlightRevGps', ('roll', 'pitch', 'heading', 'horizontal_speed', 'vertical_speed')),
-        ('android.app_log.FlightRevRecord', ('yaw', 'raw_flight_elapsed')),
-        ('ios.flight_log.state_sample', ('roll', 'pitch', 'heading', 'horizontal_speed', 'vertical_speed')),
-    ) for common in fields})
 
 _DEFAULTS = {}
 
@@ -278,11 +370,12 @@ def config():
     """The settings a run applies, in a form that serialises the same way every time (config_hash)."""
     def one(t):
         return {'table': t.table, 'column': t.column, 'route': t.route, 'read': t.read, 'divisor': t.divisor,
-                'unit': t.unit, 'basis': t.basis.name if t.basis else None, 'limits': t.limits, 'reason': t.reason,
-                'aux': dict(t.aux), 'blank': t.blank}
+                'offset': t.offset, 'derive': t.derive, 'unit': t.unit, 'basis': t.basis.name if t.basis else None,
+                'limits': t.limits, 'reason': t.reason, 'aux': dict(t.aux), 'blank': t.blank}
     return {'version': NORMALIZATION_VERSION,
+            'kst_offset_s': KST_OFFSET_S, 'anchor_tolerance_s': ANCHOR_TOLERANCE_S,
             'rules': {k: [one(t) for t in v] for k, v in sorted(RULES.items())},
             'columns': {k: list(v) for k, v in sorted(COLUMNS.items())},
             'unit_suffixes': list(UNIT_SUFFIXES),
             'bases': {b.name: {'kind': b.kind, 'unit': b.unit, 'time_basis': b.time_basis, 'frame': b.frame,
-                               'origin': b.origin, 'extra': dict(b.extra)} for b in (WGS84, TAKEOFF, MEDIA_ELAPSED)}}
+                               'origin': b.origin, 'extra': dict(b.extra)} for b in BASES}}

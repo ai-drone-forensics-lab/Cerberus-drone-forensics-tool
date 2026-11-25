@@ -1,7 +1,9 @@
 # The plugin's entry file (plugin.py) loaded through the common parser runtime of the engine.
 # Skipped when the runtime (cerberus_engine.plugin_runtime) is not importable.
 import importlib.util
+import struct
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -34,6 +36,74 @@ class PluginEntryTest(unittest.TestCase):
             self.assertIn(extractions[:-1], ([], [('wal', 'decoder-v1', True)]))
             self.assertEqual(len(plugin.detection_bindings), 1)
             self.assertRegex(plugin.detection_bindings[0].artifact_key, r'^POT\d\d$')
+
+    def _records(self, profile, logical_path, provenance):
+        from cerberus_engine.plugin_runtime import PluginRegistry
+
+        from potensic_atom2 import profile_ids
+
+        loaded = PluginRegistry().load_path(PLUGIN / 'plugin.py')
+        plugin = next(p for p in loaded if p.profile_key == profile_ids.profile_id(profile))
+        context = types.SimpleNamespace(target_id='t1', logical_path=logical_path, provenance=provenance)
+        decoder_input = types.SimpleNamespace(context=context, check_cancel=lambda: None)
+        return list(plugin.extractions[-1].file_decoder(decoder_input))
+
+    def _dcim_records(self, provenance, name='PTSC_0001.MP4'):
+        return self._records('aircraft.dcim_mp4', f'image.dd/volume-0001/ATOM_001/DCIM/{name}', provenance)
+
+    def test_symbolic_link_from_the_target_the_engine_hands_over(self):
+        records = self._records('aircraft.symlink', 'image.dd/volume-0001/config/rid', {'link_target': '/tmp/rid'})
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.record_kind, 'symlink_target')
+        self.assertEqual((dict(record.locator)['kind'], dict(record.locator)['key']), ('metadata', 'link_target'))
+        field = record.fields[0]
+        self.assertEqual((field.field_path, field.value, field.value_state), ('symlink_target', '/tmp/rid', 'present'))
+        self.assertEqual((dict(field.locator)['kind'], dict(field.locator)['key']), ('metadata', 'link_target'))
+        # without a target the record says so in its field and still has the locator the runtime accepts
+        field = self._records('aircraft.symlink', 'image.dd/volume-0001/config/rid', {})[0].fields[0]
+        self.assertEqual((field.value_state, dict(field.locator)['kind']), ('unreadable', 'metadata'))
+
+    @staticmethod
+    def _entry(name, date, time):
+        base, ext = 'PTSC_0~1', 'MP4'
+        short = bytearray(32)
+        short[0:11] = f'{base:<8}{ext:<3}'.encode('ascii')
+        short[11] = 0x20
+        struct.pack_into('<HH', short, 22, time, date)
+        struct.pack_into('<I', short, 28, 1024)
+        text = (name + chr(0)).encode('utf-16-le').ljust(26, b'\xff')
+        long = bytearray(32)
+        long[0], long[11] = 0x41, 0x0F
+        long[1:11], long[14:26], long[28:32] = text[0:10], text[10:22], text[22:26]
+        return {'directory': '/ATOM_001/DCIM', 'partition_byte_offset': 4128,
+                'entry_hex': bytes(short).hex(), 'lfn_entries': [{'partition_byte_offset': 4096, 'entry_hex': bytes(long).hex()}]}
+
+    def test_dcim_entry_from_the_entry_the_engine_hands_over(self):
+        # 2026-10-13 14:53:30 as FAT date and time words
+        given = self._entry('PTSC_0001.MP4', ((2026 - 1980) << 9) | (10 << 5) | 13, (14 << 11) | (53 << 5) | 15)
+        records = self._dcim_records({'fat_directory_entry': given})
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.record_kind, 'dcim_entry')
+        self.assertEqual({f.field_path: f.value for f in record.fields},
+                         {'file_name': 'PTSC_0001.MP4', 'mtime': '2026-10-13 14:53:30'})
+        locator = dict(record.locator)
+        self.assertEqual(list(locator.pop('lfn_partition_byte_offsets')), [4096])
+        self.assertEqual(locator, {'kind': 'fat_directory_entry', 'byte_offset': 0, 'byte_length': 0,
+                                   'directory': '/ATOM_001/DCIM', 'partition_byte_offset': 4128})
+
+    def test_dcim_entry_needs_the_handed_over_entry(self):
+        from cerberus_engine.parsing.errors import ParserError
+
+        given = self._entry('PTSC_0001.MP4', ((2026 - 1980) << 9) | (10 << 5) | 13, 0)
+        for provenance in ({}, {'fat_directory_entry': {**given, 'entry_hex': 'zz'}},
+                           {'fat_directory_entry': {k: v for k, v in given.items() if k != 'lfn_entries'}}):
+            with self.assertRaises(ParserError) as raised:
+                self._dcim_records(provenance)
+            self.assertEqual(raised.exception.diagnostic.code, 'UNSUPPORTED_FORMAT')
+        with self.assertRaises(ParserError):          # the entry of another file
+            self._dcim_records({'fat_directory_entry': given}, name='PTSC_0002.MP4')
 
     def test_plugins_folder_loads(self):
         from cerberus_engine.plugin_runtime import PluginRegistry
