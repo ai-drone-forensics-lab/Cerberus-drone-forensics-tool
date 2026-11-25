@@ -82,6 +82,11 @@ python -m potensic_atom2.parsing <evidence_detected.db> [--out records.jsonl]
 (`cerberus.mapped.v4`, `normalization` = null) with a manifest. The Evidence DB is only read; `parse_run` rows are
 left to the executor, which finds per-target status, record count, record_seq range and error object in the manifest.
 
+`pipeline.EngineRecords` writes the same two files from the records of the engine's common parser (`plugin.py`):
+`consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
+again; a READY target it has no successful run for is listed as failed (the DCIM entry of an MP4, until the engine
+hands the directory entry over with the file).
+
 - `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 41 Android, 28 iOS
   rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
@@ -157,6 +162,8 @@ engine's common parser is importable and is skipped otherwise.
   gives; nothing outside the 넣음 rows is mapped; every 보류 row leaves an issue with its reason
 - `[Notion 예시]`: the two example records of the Notion page (PTSC_0014.SRT lines 677-679, iOS 10.txt frame 2261)
 - `[rerun]`: the same run id gives a byte-identical file
+- `[engine records]`: the records as the common parser hands them over, fed to `EngineRecords`, give a file
+  byte-identical to the direct run; a target that is not fed and has no successful run is listed as failed
 - `[damaged] ...`: unread source values, a cut frame, a failing wire checksum, an input that stops and a mapper
   that raises; only the affected line changes and it carries the expected status
 
