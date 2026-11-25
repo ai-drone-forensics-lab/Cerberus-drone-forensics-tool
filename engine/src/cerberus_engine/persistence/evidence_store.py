@@ -393,11 +393,16 @@ def _record_original_file(db, case_id, file_id, original: tuple[UUID, UUID, str,
 
 
 def _locator(entry: EvidenceEntry) -> dict:
-    return {
+    metadata = entry.original_metadata
+    locator = {
         "sequence": entry.sequence, "parent_sequence": entry.parent_sequence,
         "original_path": entry.original_path, "archive_member_index": entry.archive_member_index,
-        "modified_at": entry.modified_at, "link_target": entry.link_target, "metadata": entry.original_metadata,
+        "modified_at": entry.modified_at, "link_target": entry.link_target, "metadata": metadata,
     }
+    if entry.kind == "file" and metadata.get("backend") == "dfvfs" and "fat_directory_entry" in metadata:
+        locator["metadata"] = {key: value for key, value in metadata.items() if key != "fat_directory_entry"}
+        locator["parser_context"] = {"provenance": {"fat_directory_entry": metadata["fat_directory_entry"]}}
+    return locator
 
 
 def _new_manifest():
@@ -781,6 +786,11 @@ def _restore_locator(entry: EvidenceEntry, locator: dict, recover_archives: bool
             locator["metadata"][key] = new
             enriched = True
     if entry.original_metadata.get("backend") == "dfvfs":
+        context = locator.get("parser_context")
+        provenance = context.get("provenance") if isinstance(context, dict) else None
+        if (isinstance(provenance, dict) and "fat_directory_entry" in provenance
+                and provenance["fat_directory_entry"] != entry.original_metadata.get("fat_directory_entry")):
+            raise ValueError(f"The recorded FAT directory entry changed at {entry.original_path}.")
         restored = {
             key: entry.original_metadata[key]
             for key in ("file_system_type", "fat_modified_at", "fat_directory_entry_offset")

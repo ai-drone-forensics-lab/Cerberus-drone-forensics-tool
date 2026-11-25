@@ -7,9 +7,10 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
+from .fat_directory import SLOT_SIZE, FatDirectory, FatLayout, tsk_entry_base
 from .image_source import image_scanner
 
 
@@ -156,6 +157,7 @@ def iter_image_entries(
         yield ImageEntry(volume_name, "directory", None, locator, directory_id=(volume_number, 0))
         with ExitStack() as stack:
             fat_volume = None
+            fat_layout = None
             tsk_fat_base = None
             if fat_type is not None and path_spec.parent is not None:
                 try:
@@ -163,14 +165,17 @@ def iter_image_entries(
                         lambda: resolver.Resolver.OpenFileObject(path_spec.parent, resolver_context=resolver_context),
                         backend_errors,
                     )())
+                    fat_volume.seek(0)
+                    boot = fat_volume.read(512)
                     if root.type_indicator == "TSK":
-                        tsk_fat_base = _tsk_fat_entry_base(fat_volume, fat_type)
+                        tsk_fat_base = tsk_entry_base(boot, fat_type)
+                    fat_layout = FatLayout.from_boot(boot, fat_type)
                 except backend_errors:
                     pass
             yield from _walk_entries(
                 root, volume_name, volume_number, volume_chain, JsonPathSpecSerializer, backend_errors,
                 file_object, children_of,
-                fat_type=fat_type, fat_volume=fat_volume, tsk_fat_base=tsk_fat_base,
+                fat_type=fat_type, fat_volume=fat_volume, tsk_fat_base=tsk_fat_base, fat_layout=fat_layout,
             )
 
 
@@ -193,29 +198,28 @@ def _fat_type(root: Any, backend_errors: tuple[type[Exception], ...]) -> str | N
     return None
 
 
-def _tsk_fat_entry_base(volume: BinaryIO, fat_type: str) -> int | None:
-    volume.seek(0)
-    boot = volume.read(512)
-    if len(boot) != 512 or boot[510:] != b"\x55\xaa":
-        return None
-    sector_size = int.from_bytes(boot[11:13], "little")
-    reserved = int.from_bytes(boot[14:16], "little")
-    fat_count = boot[16]
-    size_field = boot[36:40] if fat_type == "fat32" else boot[22:24]
-    fat_sectors = int.from_bytes(size_field, "little")
-    if sector_size not in {512, 1024, 2048, 4096} or not (reserved and fat_count and fat_sectors):
-        return None
-    return (reserved + fat_count * fat_sectors) * sector_size
+def _fat_entry_offset(entry: Any, tsk_fat_base: int | None) -> int | None:
+    if entry.type_indicator == "FAT":
+        return entry.GetFATFileEntry().identifier
+    if tsk_fat_base is not None and entry.type_indicator == "TSK":
+        inode = entry.GetTSKFile().info.meta.addr
+        # TSK's first FAT directory slot is inode 3.
+        if inode >= 3:
+            return tsk_fat_base + (inode - 3) * SLOT_SIZE
+    return None
 
 
-def _fat_modified_at(volume: BinaryIO, offset: int, file_size: int) -> str | None:
-    if offset <= 0 or offset % 32:
+def _fat_short_entry(volume: BinaryIO, offset: int | None) -> bytes | None:
+    if offset is None or offset <= 0 or offset % SLOT_SIZE:
         return None
     volume.seek(offset)
-    entry = volume.read(32)
-    if (len(entry) != 32 or entry[0] in (0, 0xe5) or entry[11] & 0x18
-            or int.from_bytes(entry[28:32], "little") != file_size):
+    entry = volume.read(SLOT_SIZE)
+    if len(entry) != SLOT_SIZE or entry[0] in (0, 0xE5) or entry[11] & 0x08:
         return None
+    return entry
+
+
+def _fat_modified_at(entry: bytes) -> str | None:
     # FAT records local time without a time zone.
     time = int.from_bytes(entry[22:24], "little")
     date = int.from_bytes(entry[24:26], "little")
@@ -311,12 +315,16 @@ def _walk_entries(
     open_file: Callable[..., Any],
     children_of: Callable[[Any], Iterator[tuple[int, Any]]],
     *, fat_type: str | None = None, fat_volume: BinaryIO | None = None, tsk_fat_base: int | None = None,
+    fat_layout: FatLayout | None = None,
 ) -> Iterator[ImageEntry]:
     # Keep one iterator per ancestor to bound memory use.
-    stack = [(root, volume_name, (volume_number, 0), children_of(root))]
+    root_slots = (
+        FatDirectory(fat_layout, fat_layout.root_cluster, fixed_root=fat_layout.bits != 32) if fat_layout else None
+    )
+    stack = [(root, volume_name, (volume_number, 0), children_of(root), root_slots)]
     next_directory_index = 1
     while stack:
-        directory, directory_path, parent_directory_id, children = stack[-1]
+        directory, directory_path, parent_directory_id, children, directory_slots = stack[-1]
         try:
             child_index, child = next(children)
         except StopIteration:
@@ -373,25 +381,34 @@ def _walk_entries(
                     modified_at = modified.CopyToDateTimeStringISO8601()
             except (*backend_errors, AttributeError, TypeError) as exc:
                 locator["modified_time_error"] = str(exc)
-            if fat_volume is not None and size is not None:
+            child_slots = None
+            if fat_volume is not None and (size is not None or entry_type == "directory" and fat_layout is not None):
                 try:
-                    offset = None
-                    if child.type_indicator == "FAT":
-                        offset = child.GetFATFileEntry().identifier
-                    elif tsk_fat_base is not None and child.type_indicator == "TSK":
-                        inode = child.GetTSKFile().info.meta.addr
-                        # TSK's first FAT directory slot is inode 3.
-                        if inode >= 3:
-                            offset = tsk_fat_base + (inode - 3) * 32
-                    if offset is not None and (fat_time := _fat_modified_at(fat_volume, offset, size)) is not None:
-                        locator.update(fat_modified_at=fat_time, fat_directory_entry_offset=offset)
+                    offset = _fat_entry_offset(child, tsk_fat_base)
+                    slot = _fat_short_entry(fat_volume, offset)
+                    if slot is not None and fat_layout is not None and entry_type == "directory" and slot[11] & 0x10:
+                        child_slots = FatDirectory(fat_layout, fat_layout.first_cluster(slot))
+                    if (slot is not None and size is not None and not slot[11] & 0x10
+                            and int.from_bytes(slot[28:32], "little") == size):
+                        if (fat_time := _fat_modified_at(slot)) is not None:
+                            locator.update(fat_modified_at=fat_time, fat_directory_entry_offset=offset)
+                        path = locator.get("internal_path")
+                        parent = (
+                            str(PurePosixPath("/" + path.replace("\\", "/").lstrip("/")).parent)
+                            if isinstance(path, str) else "/" + directory_path.partition("/")[2]
+                        )
+                        provenance = {"directory": parent, "partition_byte_offset": offset,
+                                      "entry_hex": slot.hex(), "lfn_entries": []}
+                        locator["fat_directory_entry"] = provenance
+                        if directory_slots is not None:
+                            provenance["lfn_entries"] = directory_slots.long_name_entries(fat_volume, offset, slot)
                 except (*backend_errors, AttributeError, TypeError, OverflowError) as exc:
                     locator["fat_modified_time_error"] = str(exc)
             directory_id = None
             if entry_type == "directory":
                 directory_id = (volume_number, next_directory_index)
                 next_directory_index += 1
-                stack.append((child, logical_path, directory_id, children_of(child)))
+                stack.append((child, logical_path, directory_id, children_of(child), child_slots))
             get_stream = partial(open_file, data_path_spec, fallback_location=fallback_location, expected_size=size)
             entry = ImageEntry(
                 logical_path,
