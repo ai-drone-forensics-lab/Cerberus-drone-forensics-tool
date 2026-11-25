@@ -4,7 +4,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.2.0'
+MAPPING_VERSION = '0.3.0'
 
 
 @dataclass(frozen=True)
@@ -52,6 +52,7 @@ RULES = (
 
     # ---- 3. Android ----
     _r('android.flight_replay', 'flight_log_header', 'aircraft_sn', 'dsn'),
+    _r('android.flight_replay', 'flight_log_header', 'raw_sample_time', 't'),
     _r('android.flight_replay', 'state_sample', 'raw_sample_time', 'tick_raw'),
     _r('android.app_log', '手机型号', 'device_model', '手机型号'),
     _r('android.app_log', 'App版本号', 'app_version', 'App版本号'),
@@ -92,6 +93,11 @@ RULES = (
     _r('android.app_log', 'FlightRevFlyCtrl', 'flight_action', 'FlightRevFlyCtrl.ctrl'),
     _r('android.app_log', 'CamExecuteType_UI', 'flight_task', 'CamExecuteType.code', 'CamExecuteType.param',
        keys=('CamExecuteType.code', 'CamExecuteType.param'), hold='UI 선택과 실제 수행의 연결 확인 전'),
+    # the calendar time an entry starts with, on the rows of timestamped entries
+    *(_r('android.app_log', kind, 'raw_sample_time', 'log_clock') for kind in (
+        'FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState', 'CamRevVisionTarget',
+        'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl', 'FlightRevFlyCtrl')),
+    _r('android.app_log', 'WarningFragment', 'raw_sample_time', 'log_clock', when=('action', '添加告警')),
     _r('android.map_db', 'localfileitem_row', 'media_id', 'localfileitem.id'),
     _r('android.map_db', 'localfileitem_row', 'file_name', 'localfileitem.oldname'),
     _r('android.map_db', 'localfileitem_row', 'file_path', 'localfileitem.localabspath'),
@@ -103,6 +109,7 @@ RULES = (
     # ---- 4. iOS ----
     _r('ios.flight_log', 'flight_log_header', 'aircraft_sn', 'dsn'),
     _r('ios.flight_log', 'flight_log_header', 'app_version', 'av'),
+    _r('ios.flight_log', 'flight_log_header', 'raw_sample_time', 't'),
     _r('ios.flight_log', 'state_sample', 'raw_sample_time', 'sample_tick_us'),
     _r('ios.flight_log', 'state_sample', 'raw_latitude', 'latitude_raw'),
     _r('ios.flight_log', 'state_sample', 'raw_longitude', 'longitude_raw'),
@@ -122,6 +129,9 @@ RULES = (
     _r('ios.app_log', 'cam_msg_0x68_rx', 'request_result', 'result_code', 'mode_code',
        keys=('result_code', 'mode_code')),
     _r('ios.app_log', 'cam_msg_0xCC_rx', 'target_bbox', *('bboxes[].' + k for k in _BOX_KEYS), keys=_BOX_KEYS),
+    *(_r('ios.app_log', kind, 'raw_sample_time', 'log_clock') for kind in (
+        'phoneType', '飞机飞行状态变化', '告警刷新', 'cam_msg_0x68_tx', 'cam_msg_0x68_rx', 'cam_msg_0xCC_rx',
+        'file_list', 'GalleryData_file_name')),
     _r('ios.app_log', 'file_list', 'file_path', 'file_list[].filepath'),
     _r('ios.app_log', 'file_list', 'media_type', 'file_list[].mediatype'),
     _r('ios.app_log', 'file_list', 'media_endtime', 'file_list[].timeinfo'),
