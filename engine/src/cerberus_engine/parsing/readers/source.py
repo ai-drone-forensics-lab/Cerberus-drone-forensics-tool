@@ -23,12 +23,14 @@ class ReaderSource:
     companions: Mapping[str, Path] = field(default_factory=dict)
     companion_refs: Mapping[str, str] = field(default_factory=dict)
     max_document_bytes: int = 8 * 1024 * 1024
-    max_file_bytes: int = 512 * 1024 * 1024
+    max_file_bytes: int | None = None
     expected_hash: str | None = None
     companion_hashes: Mapping[str, str] = field(default_factory=dict)
     companion_states: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
+        if self.max_file_bytes is not None and (type(self.max_file_bytes) is not int or self.max_file_bytes <= 0):
+            raise ValueError("The file limit must be a positive integer or None")
         object.__setattr__(self, "path", Path(self.path))
         for name in ("companions", "companion_refs", "companion_hashes", "companion_states"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
@@ -45,7 +47,7 @@ class ReaderSource:
         info = path.stat()
         if not stat.S_ISREG(info.st_mode):
             raise fail("INPUT_READ_FAILED", "The work path is not a regular file.", "parser.readers.source")
-        if info.st_size > self.max_file_bytes:
+        if self.max_file_bytes is not None and info.st_size > self.max_file_bytes:
             raise fail("INPUT_SIZE_LIMIT", "The work file exceeds the configured limit.", "parser.readers.source")
 
     @contextmanager
@@ -100,7 +102,7 @@ class ReaderSource:
             while chunk := source.read(64 * 1024):
                 self.check_cancel()
                 length += len(chunk)
-                if length > self.max_file_bytes:
+                if self.max_file_bytes is not None and length > self.max_file_bytes:
                     raise fail("INPUT_SIZE_LIMIT", "The work file exceeds the configured limit.", "parser.readers.source")
                 digest.update(chunk)
                 output.write(chunk)

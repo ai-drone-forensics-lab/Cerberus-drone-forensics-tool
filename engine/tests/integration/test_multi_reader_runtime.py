@@ -185,7 +185,7 @@ class MultiReaderRuntimeTests(unittest.TestCase):
                 self.assertTrue(all(record.parser_ruleset_version == spec.parser_ruleset_version
                                     for record in result.records))
                 metadata = json.loads(self.query(
-                    "SELECT event_detail FROM audit_event WHERE parse_run_id = ? AND event_type = 'PARSE_STARTED'",
+                    "SELECT event_detail FROM audit_event WHERE parse_run_id = ? AND event_type = 'parse_started'",
                     (result.parse_run_id.bytes,),
                 )[0][0])
                 self.assertEqual(metadata["plugin_id"], spec.plugin_id)
@@ -337,7 +337,8 @@ class MultiReaderRuntimeTests(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostic.code, "INPUT_TARGET_INVALID")
         self.assertEqual(self.calls, [])
         self.assertEqual(self.query("SELECT COUNT(*) FROM parse_run"), [(0,)])
-        self.assertEqual(self.query("SELECT COUNT(*) FROM audit_event"), [(0,)])
+        self.assertEqual(self.query("SELECT event_type,parse_run_id,reason_code FROM audit_event"),
+                         [("parse_preflight_failed", None, "INPUT_TARGET_INVALID")])
 
     def test_early_stream_close_cancels_and_closes_the_reader_resource(self):
         source = self.write("close.csv", b"number\n1\n2\n3\n")
@@ -355,7 +356,7 @@ class MultiReaderRuntimeTests(unittest.TestCase):
         self.assertEqual(stream.result.records, ())
         self.assertEqual(self.run_row(stream.result.parse_run_id), ("CANCELLED", 1, None))
         final_event = json.loads(self.query(
-            "SELECT event_detail FROM audit_event WHERE parse_run_id = ? AND event_type = 'PARSE_FINISHED'",
+            "SELECT event_detail FROM audit_event WHERE parse_run_id = ? AND event_type = 'parse_finished'",
             (stream.result.parse_run_id.bytes,),
         )[0][0])
         self.assertEqual(final_event["new_status"], "CANCELLED")

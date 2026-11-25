@@ -236,7 +236,7 @@ class EvidenceStore:
     @staticmethod
     def _audit(
         connection: sqlite3.Connection, *, case_id: bytes, target_id: bytes,
-        run_id: bytes, event_type: str, details: object, reason_code: str | None = None,
+        run_id: bytes | None, event_type: str, details: object, reason_code: str | None = None,
         file_id: bytes | None = None,
     ) -> None:
         connection.execute(
@@ -248,6 +248,40 @@ class EvidenceStore:
              "cerberus_engine", reason_code,
              json.dumps(_public(details), ensure_ascii=False, allow_nan=False), _now()),
         )
+
+    def record_preflight_failure(
+        self, target_id: UUID, diagnostic: Diagnostic, *,
+        case_id: UUID | None = None, input_source_id: UUID | None = None,
+    ) -> None:
+        """Record a rejected target without allocating a parsing attempt."""
+        if not isinstance(target_id, UUID) or not isinstance(diagnostic, Diagnostic):
+            raise _error("STORE_INVALID_METADATA", "A target ID and diagnostic are required.")
+        if (any(value is not None and not isinstance(value, UUID) for value in (case_id, input_source_id))
+                or (diagnostic.file_ref is not None and not isinstance(diagnostic.file_ref, UUID))):
+            raise _error("STORE_INVALID_METADATA", "Source references must be UUIDs.")
+        with self._connection(write=True) as connection:
+            row = connection.execute("SELECT case_id FROM parsing_target WHERE target_id = ?",
+                                     (target_id.bytes,)).fetchone()
+            if row is None:
+                raise _error("INPUT_TARGET_NOT_FOUND", "The parsing target was not found.")
+            members = connection.execute(
+                """SELECT tf.file_entry_id, fe.input_source_id, src.case_id
+                   FROM target_file AS tf
+                   LEFT JOIN file_entry AS fe ON fe.file_entry_id = tf.file_entry_id
+                   LEFT JOIN input_source AS src ON src.input_source_id = fe.input_source_id
+                   WHERE tf.target_id = ?""", (target_id.bytes,),
+            ).fetchall()
+            if (not members or (case_id is not None and row["case_id"] != case_id.bytes)
+                    or any(item["case_id"] != row["case_id"] for item in members)
+                    or (input_source_id is not None and any(
+                        item["input_source_id"] != input_source_id.bytes for item in members))):
+                raise _error("STORE_INVALID_REFERENCE", "The rejected target has inconsistent source references.")
+            file_id = diagnostic.file_ref.bytes if diagnostic.file_ref else None
+            if file_id is not None and file_id not in {item["file_entry_id"] for item in members}:
+                raise _error("STORE_INVALID_REFERENCE", "The rejection refers to a nonmember file.")
+            self._audit(connection, case_id=row["case_id"], target_id=target_id.bytes,
+                        run_id=None, event_type="parse_preflight_failed", reason_code=diagnostic.code,
+                        file_id=file_id, details={"stage": "preflight", "diagnostic": diagnostic.to_dict()})
 
     def start_run(
         self, target: ParsingTarget, plugin: _PluginMetadata, config_hash: str,
@@ -306,7 +340,7 @@ class EvidenceStore:
             )
             self._audit(
                 connection, case_id=row["case_id"], target_id=target.target_id.bytes,
-                run_id=run_id.bytes, event_type="PARSE_STARTED", details={
+                run_id=run_id.bytes, event_type="parse_started", details={
                     "attempt_number": attempt,
                     "plugin_id": plugin.plugin_id,
                     "plugin_version": plugin.plugin_version,
@@ -358,12 +392,12 @@ class EvidenceStore:
                                  parse_run_id=str(run_id))
                 self._audit(
                     connection, case_id=row["case_id"], target_id=row["target_id"],
-                    run_id=run_id.bytes, event_type="PARSE_DIAGNOSTIC",
+                    run_id=run_id.bytes, event_type="parse_diagnostic",
                     details=diagnostic.to_dict(), reason_code=diagnostic.code, file_id=file_id,
                 )
             self._audit(
                 connection, case_id=row["case_id"], target_id=row["target_id"],
-                run_id=run_id.bytes, event_type="PARSE_FINISHED", details={
+                run_id=run_id.bytes, event_type="parse_finished", details={
                     "previous_status": "RUNNING", "new_status": status,
                     "parsed_record_count": count, "diagnostic_count": len(diagnostics),
                 }, reason_code=error_code,

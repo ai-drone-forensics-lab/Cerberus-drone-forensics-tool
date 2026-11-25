@@ -7,7 +7,7 @@ name = "cerberus-engine"
 version = "0.1.0"
 description = "CERBERUS common parser runtime"
 requires-python = ">=3.14,<3.15"
-dependencies = ["defusedxml", "pyulog", "PyYAML", "msgpack", "Pillow", "filelock>=3,<4"]
+dependencies = ["defusedxml", "dfvfs==20260924", "pyulog", "PyYAML", "msgpack", "Pillow", "filelock>=3,<4"]
 
 [project.scripts]
 cerberus-parser = "cerberus_engine.__main__:main"
@@ -15,3 +15,7 @@ cerberus-parser = "cerberus_engine.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["cerberus_engine*"]
+
+[tool.uv]
+concurrent-installs = 1
+link-mode = "copy"

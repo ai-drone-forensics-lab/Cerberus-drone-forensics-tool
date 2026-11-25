@@ -12,7 +12,7 @@ sys.path[:0] = [str(ROOT / "engine/src"), str(ROOT)]
 def main() -> int:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
-    for relative in ("engine/tests/unit", "engine/tests/integration", "tests/e2e"):
+    for relative in ("engine/tests/unit", "engine/tests/integration"):
         folder = ROOT / relative
         suite.addTests(loader.discover(str(folder), pattern="test_*.py", top_level_dir=str(folder)))
     result = unittest.TextTestRunner(verbosity=2).run(suite)

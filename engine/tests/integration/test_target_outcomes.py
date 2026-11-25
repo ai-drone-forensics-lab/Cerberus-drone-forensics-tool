@@ -21,7 +21,7 @@ from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.persistence.evidence import EvidenceStore
 from cerberus_engine.plugin_runtime import PluginRegistry
 from cerberus_engine.plugin_runtime.contracts import ExtractionDefinition, PluginSpec
-from eng.prepare_hover_fixture import prepare_fixture
+from engine.tests.support.fixture_builder import prepare_fixture
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -42,7 +42,7 @@ class TargetOutcomeTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         manifest = prepare_fixture(
-            ROOT / "tests/fixtures/hover_package_synthetic/package.info",
+            ROOT / "engine/tests/fixtures/package.info",
             Path(temporary.name), fixture_kind="synthetic",
         )
         info = json.loads(manifest.read_text(encoding="utf-8"))
@@ -75,7 +75,7 @@ class TargetOutcomeTests(unittest.TestCase):
             database_path=self.database, workspace_path=self.folder / "source", targets=(target,),
         )
         self.registry = PluginRegistry()
-        self.registry.load_path(ROOT / "plugins/hover_x1_pro/plugin.py")
+        self.registry.load_path(ROOT / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py")
 
     def run_rows(self):
         with closing(sqlite3.connect(self.database)) as connection:

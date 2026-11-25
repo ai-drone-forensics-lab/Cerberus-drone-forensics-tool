@@ -15,7 +15,7 @@ from cerberus_engine.parsing.errors import ParserError
 from cerberus_engine.parsing.handoff import run_prepared_input
 from cerberus_engine.parsing.pipeline import detect_and_parse_inputs
 from cerberus_engine.plugin_runtime import PluginRegistry
-from eng.prepare_hover_fixture import prepare_fixture
+from engine.tests.support.fixture_builder import prepare_fixture
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -35,7 +35,7 @@ class PipelineIdentityTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        manifest = prepare_fixture(ROOT / "tests/fixtures/hover_package_synthetic/package.info",
+        manifest = prepare_fixture(ROOT / "engine/tests/fixtures/package.info",
                                    Path(temporary.name), fixture_kind="synthetic")
         data = json.loads(manifest.read_text(encoding="utf-8"))
         self.database = manifest.parent / "evidence.sqlite"
@@ -61,7 +61,7 @@ class PipelineIdentityTests(unittest.TestCase):
                             database_path=self.database, workspace_path=manifest.parent / "source", targets=(target,))
         self.case = DTO(case_id=target.case_id, require_open=Mock())
         self.registry = PluginRegistry()
-        self.registry.load_path(ROOT / "plugins/hover_x1_pro/plugin.py")
+        self.registry.load_path(ROOT / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py")
 
     def run_count(self):
         with closing(sqlite3.connect(self.database)) as connection:

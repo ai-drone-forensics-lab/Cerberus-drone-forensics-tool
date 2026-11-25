@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 
-REPOSITORY = Path(__file__).resolve().parents[1]
+REPOSITORY = Path(__file__).resolve().parents[3]
 MIGRATION = REPOSITORY / "database/evidence/migrations/0001_init.sql"
 PACKAGE_FIELDS = ("IMAGE_VERSION", "PACKAGE_NAME", "PACKAGE_MD5")
 
@@ -229,18 +229,3 @@ def prepare_fixture(
     return manifest_path
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True, type=Path)
-    parser.add_argument("--output", type=Path, default=REPOSITORY / ".local/hover-parser")
-    parser.add_argument("--legacy-evidence", type=Path)
-    parser.add_argument("--expected-sha256")
-    parser.add_argument("--fixture-kind", choices=("real", "synthetic"), default="real")
-    args = parser.parse_args()
-    path = prepare_fixture(args.source, args.output, args.legacy_evidence, args.expected_sha256, args.fixture_kind)
-    print(json.dumps({"manifest": str(path)}))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -17,7 +17,7 @@ from cerberus_engine.plugin_runtime import PluginRegistry
 
 
 REPOSITORY = Path(__file__).resolve().parents[3]
-PLUGIN_PATH = REPOSITORY / "plugins/hover_x1_pro/plugin.py"
+PLUGIN_PATH = REPOSITORY / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py"
 SAMPLE = b"IMAGE_VERSION:synthetic-v1\nPACKAGE_NAME:fixture.zip\nPACKAGE_MD5:synthetic\n"
 
 

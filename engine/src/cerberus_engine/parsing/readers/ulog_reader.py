@@ -31,7 +31,7 @@ class ULogReader:
         maximum = options.get("max_parse_bytes", 64 * 1024 * 1024)
         if type(maximum) is not int or maximum <= 0:
             raise fail("READER_INVALID_OPTIONS", "The ULog memory limit is invalid.", "parser.readers.ulog")
-        if source.size > min(source.max_file_bytes, maximum):
+        if source.size > (min(source.max_file_bytes, maximum) if source.max_file_bytes is not None else maximum):
             raise fail("INPUT_DOCUMENT_LIMIT", "The ULog exceeds its bounded decoder limit.", "parser.readers.ulog")
         try:
             with source.open_binary() as stream:

@@ -15,7 +15,7 @@ from cerberus_engine.__main__ import main
 from cerberus_engine.parsing.errors import ParserError
 from cerberus_engine.parsing.service import ParserService
 from cerberus_engine.plugin_runtime import PluginRegistry
-from eng.prepare_hover_fixture import prepare_fixture
+from engine.tests.support.fixture_builder import prepare_fixture
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -25,7 +25,7 @@ class ParserServiceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        manifest = prepare_fixture(ROOT / "tests/fixtures/hover_package_synthetic/package.info",
+        manifest = prepare_fixture(ROOT / "engine/tests/fixtures/package.info",
                                    Path(self.temp.name), fixture_kind="synthetic")
         self.manifest = json.loads(manifest.read_text(encoding="utf-8"))
         self.folder = manifest.parent
@@ -34,13 +34,13 @@ class ParserServiceTests(unittest.TestCase):
         self.file_id = UUID(next(iter(self.manifest["work_paths"])))
         self.target_id = UUID(self.manifest["target_id"])
         self.registry = PluginRegistry()
-        self.registry.load_path(ROOT / "plugins/hover_x1_pro/plugin.py")
+        self.registry.load_path(ROOT / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py")
         self.service = ParserService(self.database, self.registry)
 
     def cli(self, *arguments):
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = main(["--evidence-db", str(self.database), *arguments])
+            code = main(["--plugin", str(ROOT / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py"), "--evidence-db", str(self.database), *arguments])
         return code, stdout.getvalue(), stderr.getvalue()
 
     def rows(self):
@@ -145,10 +145,10 @@ class ParserServiceTests(unittest.TestCase):
         self.assertEqual(self.rows(), [("FAILED", "PARSE_INVALID_HEADER", 1), ("SUCCEEDED", None, 2)])
         with closing(sqlite3.connect(self.database)) as db:
             self.assertEqual(db.execute(
-                "SELECT COUNT(*) FROM audit_event WHERE event_type='PARSE_STARTED'"
+                "SELECT COUNT(*) FROM audit_event WHERE event_type='parse_started'"
             ).fetchone()[0], 2)
             self.assertEqual(db.execute(
-                "SELECT COUNT(*) FROM audit_event WHERE event_type='PARSE_FINISHED'"
+                "SELECT COUNT(*) FROM audit_event WHERE event_type='parse_finished'"
             ).fetchone()[0], 2)
 
     def test_multiple_targets_require_explicit_selection(self):

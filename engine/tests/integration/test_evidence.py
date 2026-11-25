@@ -229,7 +229,7 @@ class EvidenceStoreTests(unittest.TestCase):
             reader_versions={"text-key-value-v1": "text-key-value-implementation-v2"},
         )
         payload = self.query(
-            "SELECT event_detail FROM audit_event WHERE parse_run_id = ? AND event_type = 'PARSE_STARTED'",
+            "SELECT event_detail FROM audit_event WHERE parse_run_id = ? AND event_type = 'parse_started'",
             (run_id.bytes,),
         )[0][0]
         self.assertEqual(json.loads(payload)["reader_versions"],
@@ -255,7 +255,7 @@ class EvidenceStoreTests(unittest.TestCase):
         )
         self.store.finish_run(run_id, "FAILED", 0, (diagnostic,))
         payload = self.query(
-            "SELECT event_detail FROM audit_event WHERE event_type = 'PARSE_DIAGNOSTIC'"
+            "SELECT event_detail FROM audit_event WHERE event_type = 'parse_diagnostic'"
         )[0][0]
         self.assertNotIn(str(self.source), payload)
         self.assertEqual(json.loads(payload)["details"]["work_path"], "[local path redacted]")
@@ -269,7 +269,7 @@ class EvidenceStoreTests(unittest.TestCase):
                            module="test", file_ref=uuid4()),
             ))
         self.assertEqual(self.query("SELECT parse_status FROM parse_run"), [("RUNNING",)])
-        self.assertEqual(self.query("SELECT event_type FROM audit_event"), [("PARSE_STARTED",)])
+        self.assertEqual(self.query("SELECT event_type FROM audit_event"), [("parse_started",)])
 
     def test_audit_history_cannot_be_edited(self):
         self.start()

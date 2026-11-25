@@ -13,7 +13,7 @@ from uuid import UUID
 from cerberus_engine.parsing.errors import ParserError, fail
 from cerberus_engine.parsing.handoff import run_prepared_input, available_profiles
 from cerberus_engine.plugin_runtime import PluginRegistry
-from eng.prepare_hover_fixture import prepare_fixture
+from engine.tests.support.fixture_builder import prepare_fixture
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -22,7 +22,7 @@ class HandoffTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        manifest = prepare_fixture(ROOT / "tests/fixtures/hover_package_synthetic/package.info",
+        manifest = prepare_fixture(ROOT / "engine/tests/fixtures/package.info",
                                    Path(self.temp.name), fixture_kind="synthetic")
         info = json.loads(manifest.read_text(encoding="utf-8"))
         self.folder = manifest.parent
@@ -45,7 +45,7 @@ class HandoffTests(unittest.TestCase):
         self.prepared = DTO(case_id=UUID(bytes=row[0]), input_source_id=UUID(bytes=row[1]),
                             database_path=self.db, workspace_path=self.folder / "source", targets=(target,))
         self.registry = PluginRegistry()
-        self.registry.load_path(ROOT / "plugins/hover_x1_pro/plugin.py")
+        self.registry.load_path(ROOT / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py")
 
     def runs(self):
         with closing(sqlite3.connect(self.db)) as db:

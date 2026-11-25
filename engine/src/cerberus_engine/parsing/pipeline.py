@@ -69,12 +69,14 @@ def _selection_outcomes(case, detection, prepared, outcomes, database_for_input)
 
 def detect_and_parse_inputs(case, input_source_ids, registry, consume_record, *,
                             rules=None, parser_profiles=None, runner=None, cancel=None,
-                            database_for_input=None):
+                            database_for_input=None, max_file_bytes=None):
     """Forward the runtime's actual profiles and consume each prepared input."""
     case.require_open()
     if not callable(consume_record) or inspect.iscoroutinefunction(consume_record):
         raise TypeError("A synchronous record consumer is required")
-    runner = runner or ParserRunner(registry)
+    if runner is not None and max_file_bytes is not None and runner.max_file_bytes != max_file_bytes:
+        raise ValueError("Configure the file limit on the supplied runner")
+    runner = runner or ParserRunner(registry, max_file_bytes=max_file_bytes)
     if runner.registry is not registry:
         raise ValueError("The runner must use the supplied plugin registry")
     try:

@@ -70,7 +70,7 @@ class ParseStream:
 
 
 class ParserRunner:
-    def __init__(self, registry, readers=None, max_file_bytes=512 * 1024 * 1024,
+    def __init__(self, registry, readers=None, max_file_bytes=None,
                  max_document_bytes=8 * 1024 * 1024, max_records=1_000_000,
                  max_retained_records=10_000, max_retained_bytes=32 * 1024 * 1024):
         self.registry = registry
@@ -80,7 +80,9 @@ class ParserRunner:
         self.max_records = max_records
         self.max_retained_records = max_retained_records
         self.max_retained_bytes = max_retained_bytes
-        if min(max_file_bytes, max_document_bytes, max_records, max_retained_records, max_retained_bytes) <= 0:
+        if (max_file_bytes is not None and (type(max_file_bytes) is not int or max_file_bytes <= 0)):
+            raise ValueError("The file limit must be a positive integer or None")
+        if min(max_document_bytes, max_records, max_retained_records, max_retained_bytes) <= 0:
             raise ValueError("Parser limits must be positive")
 
     def _source(self, file, check_cancel, **kwargs):
@@ -110,7 +112,7 @@ class ParserRunner:
             while chunk := stream.read(64 * 1024):
                 check_cancel()
                 length += len(chunk)
-                if length > self.max_file_bytes:
+                if self.max_file_bytes is not None and length > self.max_file_bytes:
                     raise fail("INPUT_SIZE_LIMIT", "The work file exceeds the configured limit.")
                 digest.update(chunk)
         if digest.hexdigest() != expected.lower():
@@ -254,7 +256,12 @@ class ParserRunner:
             if cancel is not None and cancel.is_set():
                 raise fail("PARSE_CANCELLED", "Parser execution was cancelled.", scope="run")
 
-        plugin, available, diagnostics = self._preflight(target, check_cancel)
+        try:
+            plugin, available, diagnostics = self._preflight(target, check_cancel)
+        except ParserError as error:
+            if store is not None and not error.diagnostic.code.startswith("STORE_"):
+                store.record_preflight_failure(target.target_id, error.diagnostic, case_id=target.case_id)
+            raise
         reader_versions = {item.reader_id: getattr(self.readers.get(item.reader_id), "reader_version", "unavailable")
                            for item in plugin.extractions}
         execution = ParseExecution(

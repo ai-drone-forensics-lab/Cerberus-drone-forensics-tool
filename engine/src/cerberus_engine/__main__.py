@@ -28,7 +28,11 @@ def main(argv=None):
     parser.add_argument("--plugin-dir", type=Path, action="append", default=[])
     parser.add_argument("--list-plugins", action="store_true")
     parser.add_argument("--summary", type=Path)
+    parser.add_argument("--max-file-bytes", type=int,
+                        help="Optional file size limit in bytes; document memory limits remain separate")
     args = parser.parse_args(argv)
+    if args.max_file_bytes is not None and args.max_file_bytes <= 0:
+        parser.error("--max-file-bytes must be positive")
     if args.manifest is None and args.evidence_db is None and not args.list_plugins:
         parser.error("--evidence-db or --manifest is required")
     if args.list_targets and args.evidence_db is None:
@@ -66,7 +70,7 @@ def main(argv=None):
                 file_map = {UUID(key): value for key, value in raw_map.items()}
                 if len(file_map) != len(raw_map):
                     raise ValueError("File mappings must use unique IDs")
-            service = ParserService(args.evidence_db, registry)
+            service = ParserService(args.evidence_db, registry, max_file_bytes=args.max_file_bytes)
             preview = []
             with service.stream(args.work_dir, args.target_id, file_map=file_map, path_mode=args.path_mode) as stream:
                 for record in stream:
@@ -74,7 +78,7 @@ def main(argv=None):
                         preview.append(record)
             result = replace(stream.result, records=tuple(preview) if stream.result.status == "SUCCEEDED" else ())
         else:
-            result = _run_fixture(args.manifest, registry)
+            result = _run_fixture(args.manifest, registry, max_file_bytes=args.max_file_bytes)
         payload = result.to_dict()
         if args.evidence_db:
             payload["snapshot_scope"] = "at most three confirmed records; execution counts cover all records"
@@ -100,7 +104,7 @@ def main(argv=None):
         return 2
 
 
-def _run_fixture(path, registry):
+def _run_fixture(path, registry, *, max_file_bytes=None):
     manifest_path = path.resolve(strict=True)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     if manifest.get("schema_version") != "local-hover-fixture-draft-v1":
@@ -126,7 +130,7 @@ def _run_fixture(path, registry):
     work_paths = {UUID(key): local_path(value) for key, value in manifest["work_paths"].items()}
     store = EvidenceStore(database)
     target = store.load_target(UUID(manifest["target_id"]), work_paths)
-    return ParserRunner(registry).run(target, store)
+    return ParserRunner(registry, max_file_bytes=max_file_bytes).run(target, store)
 
 
 if __name__ == "__main__":

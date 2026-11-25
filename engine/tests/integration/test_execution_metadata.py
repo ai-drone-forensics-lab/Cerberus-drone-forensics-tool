@@ -17,7 +17,7 @@ from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.persistence.evidence import EvidenceStore
 from cerberus_engine.plugin_runtime import PluginRegistry
 from cerberus_engine.plugin_runtime.contracts import ExtractionDefinition, PluginSpec
-from eng.prepare_hover_fixture import prepare_fixture
+from engine.tests.support.fixture_builder import prepare_fixture
 
 
 PROFILE = "test.vendor.aircraft.metadata"
@@ -170,12 +170,12 @@ class PersistedExecutionTests(unittest.TestCase):
     def fixture(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        manifest = prepare_fixture(ROOT / "tests/fixtures/hover_package_synthetic/package.info",
+        manifest = prepare_fixture(ROOT / "engine/tests/fixtures/package.info",
                                    Path(temporary.name), fixture_kind="synthetic")
         info = json.loads(manifest.read_text(encoding="utf-8"))
         store = EvidenceStore(manifest.parent / "evidence.sqlite")
         registry = PluginRegistry()
-        registry.load_path(ROOT / "plugins/hover_x1_pro/plugin.py")
+        registry.load_path(ROOT / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py")
         paths = {UUID(key): manifest.parent / value for key, value in info["work_paths"].items()}
         target = store.load_target(UUID(info["target_id"]), paths)
         return store, registry, target

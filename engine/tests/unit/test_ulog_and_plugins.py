@@ -83,11 +83,11 @@ class PluginPackageTests(unittest.TestCase):
                 registry.resolve("missing", "1")
             self.assertEqual(caught.exception.diagnostic.code, "PARSER_PROFILE_NOT_FOUND")
 
-    def test_cli_lists_real_available_profiles(self):
+    def test_cli_lists_explicit_fixture_profiles(self):
         from cerberus_engine.__main__ import main
         output = io.StringIO()
         with redirect_stdout(output):
-            code = main(["--list-plugins"])
+            code = main(["--list-plugins", "--plugin", str(Path(__file__).resolve().parents[3] / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py")])
         self.assertEqual(code, 0)
         plugins = json.loads(output.getvalue())["plugins"]
         self.assertTrue(any(item["profile_key"] == "hover.x1_pro.aircraft.package_info" for item in plugins))

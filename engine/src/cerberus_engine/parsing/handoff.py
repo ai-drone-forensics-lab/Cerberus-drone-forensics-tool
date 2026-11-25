@@ -178,6 +178,7 @@ def run_prepared_input(prepared, registry, consume_record, *, runner=None, cance
                                           skip_reason=stopped or "BATCH_CANCELLED"))
             continue
         consumer_failed = False
+        runner_entered = False
         snapshot = None
         try:
             if isinstance(description, ParserError):
@@ -194,6 +195,7 @@ def run_prepared_input(prepared, registry, consume_record, *, runner=None, cance
                         for f in target.files} != {(f.file_entry_id, f.role, f.required, f.sha256, f.source_file)
                                                    for f in snapshot.members}):
                 raise _reject("The target changed while its summary was being prepared.")
+            runner_entered = True
             with runner.stream(target, store=store, cancel=cancel) as stream:
                 for record in stream:
                     try:
@@ -214,6 +216,14 @@ def run_prepared_input(prepared, registry, consume_record, *, runner=None, cance
         except ParserError as error:
             if consumer_failed:
                 raise
+            if (snapshot is not None and not runner_entered
+                    and not error.diagnostic.code.startswith("STORE_")):
+                try:
+                    store.record_preflight_failure(received.target_id, error.diagnostic,
+                                                   case_id=prepared.case_id,
+                                                   input_source_id=prepared.input_source_id)
+                except ParserError as audit_error:
+                    error = audit_error
             if error.diagnostic.code in {"PARSER_PROFILE_NOT_FOUND", "READER_NOT_FOUND"}:
                 reason = "PROFILE_UNAVAILABLE" if error.diagnostic.code == "PARSER_PROFILE_NOT_FOUND" else "READER_UNAVAILABLE"
                 outcomes.append(TargetOutcome(received.target_id, target=snapshot, skip_reason=reason))

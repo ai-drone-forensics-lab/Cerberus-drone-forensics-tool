@@ -16,7 +16,7 @@ from cerberus_engine.parsing.models import ParsedField, ParsingTarget, ReadRecor
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
 from cerberus_engine.plugin_runtime.contracts import ExtractionDefinition, PluginSpec
-from eng.prepare_hover_fixture import prepare_fixture
+from engine.tests.support.fixture_builder import prepare_fixture
 from cerberus_engine.persistence.evidence import EvidenceStore
 
 
@@ -170,7 +170,7 @@ class DecoderContractTests(unittest.TestCase):
 
     def test_evidence_parser_context_roundtrip_and_stale_provenance(self):
         repo = Path(__file__).resolve().parents[3]
-        manifest_path = prepare_fixture(repo / "tests/fixtures/hover_package_synthetic/package.info", self.folder / "fixture",
+        manifest_path = prepare_fixture(repo / "engine/tests/fixtures/package.info", self.folder / "fixture",
                                         fixture_kind="synthetic")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         db_path = manifest_path.parent / "evidence.sqlite"
@@ -183,7 +183,7 @@ class DecoderContractTests(unittest.TestCase):
         target = store.load_target(UUID(manifest["target_id"]), paths)
         self.assertEqual(target.files[0].locator_space, "decoded_output")
         registry = PluginRegistry()
-        registry.load_path(repo / "plugins/hover_x1_pro/plugin.py")
+        registry.load_path(repo / "engine/tests/fixtures/plugins/hover_x1_pro/plugin.py")
         result = ParserRunner(registry).run(target, store)
         self.assertEqual(result.status, "SUCCEEDED")
         self.assertEqual(result.records[0].provenance["uncertainty"], 0.25)
