@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import notion_loading as L  # noqa: E402
 import notion_normalization as N  # noqa: E402
+from engine_targets import detected_db  # noqa: E402
 from mapping_harness import kind_of, load_line  # noqa: E402
 from normalization_harness import dump, write_input  # noqa: E402
 from parsing_harness import FIXTURES, Report  # noqa: E402
@@ -343,8 +344,8 @@ def check_runs(db, report, mapped, final, parse_runs, by_target, evidence, manif
 def run_fixture(rep, fixture, platform, fdir, reader, work, common, earlier):
     out, run_id = work / fixture, f'harness-load-{fixture}'
     evidence_path = work / f'{fixture}-evidence.db'
-    shutil.copyfile(fdir / 'evidence_detected.db', evidence_path)
-    con = sqlite3.connect(f'file:{fdir / "evidence_detected.db"}?mode=ro', uri=True)
+    shutil.copyfile(detected_db(fdir), evidence_path)
+    con = sqlite3.connect(f'file:{detected_db(fdir)}?mode=ro', uri=True)
     mapped = parse_and_map(con, reader, out, f'harness-{fixture}')
     con.close()
     final = normalize_file(out / f'harness-{fixture}.mapped.manifest.json', out, run_id)
@@ -1000,7 +1001,7 @@ def main(argv=None):
     testset = Path(args.testset)
     if not (testset / 'aircraft-001' / 'manifest.json').exists():
         sys.exit(f'test set not found: {testset}')
-    from potensic_atom2.detection.file_access import DfvfsReader
+    from potensic_atom2.parsing.file_access import DfvfsReader
     reader, rep = DfvfsReader(), Report()
     work = Path(tempfile.mkdtemp(prefix='atom2load_'))
     common, earlier = work / 'common.db', []
