@@ -13,8 +13,8 @@ from plugins.dji.models import EvidenceFileRef
 from plugins.dji.neo.aircraft import (
     AircraftSessionTarget, DjiNeoAircraftParser, map_aircraft_record,
 )
-from plugins.dji.neo.aircraft.dat import crc16, iter_dat_records
-from plugins.dji.neo.aircraft.logs import iter_log_records
+from plugins.dji.neo.aircraft.parsing.dat import crc16, iter_dat_records
+from plugins.dji.neo.aircraft.parsing.logs import iter_log_records
 
 
 def _frame(record_type: int, payload: bytes, ticket: int = 0x1234) -> bytes:
@@ -229,7 +229,7 @@ class NeoAircraftParserTests(unittest.TestCase):
     def test_zero_box_array_is_present_and_read_only_in_memory(self) -> None:
         manager = self.ref("target_manager.log",
                            b"1.000 INFO [send] AppMultiObjectBox95: box num 0\n")
-        from plugins.dji.neo.aircraft.contract import from_aircraft_record
+        from plugins.dji.neo.aircraft.contracts import from_aircraft_record
         raw = next(iter_log_records(manager, "flight0152", "target_manager"))
         mapped = map_aircraft_record(from_aircraft_record(raw))
         field = next(item.source_field for item in mapped.observations

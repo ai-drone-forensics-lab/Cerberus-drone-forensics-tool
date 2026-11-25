@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Iterator
 
-from .contract import NeoParsedRecord, from_aircraft_record
+from ..contracts import NeoParsedRecord, from_aircraft_record
 from .dat import iter_dat_records, learn_session_schemas
 from .logs import iter_log_records
-from .records import AircraftSessionTarget, companion_refs, sha256_file
+from ..records import AircraftSessionTarget, companion_refs, sha256_file
 
 
 class DjiNeoAircraftParser:

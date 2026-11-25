@@ -12,7 +12,7 @@ from typing import BinaryIO, Iterator, Sequence
 from plugins.dji._shared.errors import ParseError
 from plugins.dji.models import EvidenceFileRef
 
-from .records import AircraftField, AircraftIssue, AircraftRecord, record_id, sha256_file
+from ..records import AircraftField, AircraftIssue, AircraftRecord, record_id, sha256_file
 
 
 HEADER_SIZE = 0x100

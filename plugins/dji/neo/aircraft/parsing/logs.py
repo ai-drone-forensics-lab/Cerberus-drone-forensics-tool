@@ -8,7 +8,7 @@ from typing import BinaryIO, Iterator
 
 from plugins.dji.models import EvidenceFileRef
 
-from .records import AircraftField, AircraftIssue, AircraftRecord, record_id, sha256_file
+from ..records import AircraftField, AircraftIssue, AircraftRecord, record_id, sha256_file
 
 
 _LOGCAT = re.compile(

@@ -1,4 +1,13 @@
-# DJI NEO aircraft parsing stage
+# DJI NEO aircraft parsing and mapping
+
+```text
+aircraft/
+├─ contracts.py          ParsedRecord and mapping-boundary data
+├─ records.py            selected session and source record metadata
+├─ parsing/              DAT frames, companion logs, session reader
+├─ mapping/              common-field rules and mapper
+└─ normalization/        reserved for the next stage
+```
 
 The runtime/Evidence DB selects one flight session and supplies references to
 every acquired `FLY-*.DAT` segment in that session. The parser does not scan
