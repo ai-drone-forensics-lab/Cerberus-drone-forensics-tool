@@ -98,7 +98,7 @@ def _compile(artifact: Artifact) -> DetectionRule:
         formats = artifact.formats
 
     reason = artifact.pending
-    if probe is None and reason is None and artifact.input_check is None:
+    if probe is None and reason is None and artifact.input_check is None and artifact.entry_check is None:
         reason = "The condition table does not define a verified structure for this artifact."
     if kind in {"media", "jpeg", "mp4", "zip"} and reason is None and artifact.context_check is None:
         reason = "The file signature alone does not establish the artifact's role or acquisition context."
@@ -128,12 +128,14 @@ def _compile(artifact: Artifact) -> DetectionRule:
         companions=artifact.companions, platform_hints=artifact.platform_hints or _PLATFORM_HINTS.get(artifact.id, ()),
         signature_may_occur_later=artifact.extended_signature or kind in {"text", "mmkv"},
         extended_signature=artifact.extended_signature,
+        entry_check=artifact.entry_check,
     )
 
 
 def catalog_rules() -> tuple[DetectionRule, ...]:
+    from .atom2_aircraft import ARTIFACTS as atom2_aircraft
     from .catalog_flight import ARTIFACTS as flight
     from .catalog_mobile import ARTIFACTS as mobile
     from .catalog_recording import ARTIFACTS as recording
 
-    return tuple(_compile(artifact) for artifact in (*mobile, *flight, *recording))
+    return tuple(_compile(artifact) for artifact in (*mobile, *flight, *recording, *atom2_aircraft))

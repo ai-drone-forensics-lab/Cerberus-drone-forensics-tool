@@ -29,6 +29,7 @@ class InventoryFile:
     metadata: dict
     size_bytes: int | None = None
     modified_at: str | None = None
+    link_target: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +69,7 @@ def _inventory_file(row: sqlite3.Row, locator: dict) -> InventoryFile:
     original_path = locator.get("original_path")
     work_relative_path = locator.get("work_relative_path")
     error = locator.get("error")
+    link_target = locator.get("link_target")
     metadata = locator.get("metadata")
     restored = locator.get("restored_filesystem_metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
@@ -85,6 +87,7 @@ def _inventory_file(row: sqlite3.Row, locator: dict) -> InventoryFile:
         metadata=metadata,
         size_bytes=row["size_bytes"],
         modified_at=locator.get("modified_at") if isinstance(locator.get("modified_at"), str) else None,
+        link_target=link_target if isinstance(link_target, str) else None,
     )
 
 

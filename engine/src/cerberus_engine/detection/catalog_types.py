@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from .models import CompanionRule, DetectionContext, FormatProbe
 
 if TYPE_CHECKING:
-    from ..persistence.detection_store import DetectionInventory
+    from ..persistence.detection_store import DetectionInventory, InventoryFile
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,3 +34,4 @@ class Artifact:
     platform_hints: tuple[str, ...] = ()
     extended_signature: bool = False
     version: str = "1"
+    entry_check: Callable[["InventoryFile"], FormatProbe] | None = None

@@ -40,7 +40,7 @@ _UNSEARCHED_ARCHIVE_NOTICES = {"ARCHIVE_FORMAT_UNSUPPORTED", "ARCHIVE_INCOMPLETE
 _REDETECTION_VERSIONS = {
     "FLY02": ("1",), "FLY03": ("1", "2"), "FLY04": ("1",),
     "HOV11": ("1",), "HOV12": ("1",), "HOV14": ("1",), "HOV15": ("1", "2"),
-    "MAV02": ("1", "2"), "NEO02": ("1", "2"), "POT13": ("1", "2"),
+    "MAV02": ("1", "2"), "NEO02": ("1", "2"), "POT12": ("1",), "POT13": ("1", "2"),
 }
 _SQLITE_RELATION_SUFFIXES = {"has_wal": "-wal", "has_shm": "-shm"}
 _SQLITE_ROLE_SUFFIXES = {"wal": "-wal", "shm": "-shm"}
@@ -402,7 +402,15 @@ def _unsafe_workspace_layout(
             return file.file_entry_id, (
                 f"The working companion is not adjacent to its primary with the expected name: {file.original_path}"
             )
-        if suffix.casefold() in _SQLITE_SIDECAR_SUFFIXES:
+        normalized_suffix = suffix.casefold()
+        if normalized_suffix == "-journal":
+            try:
+                state = file.work_path.lstat()
+            except OSError:
+                return file.file_entry_id, "The SQLite rollback journal could not be checked."
+            if _local_kind(state) != "file" or file.size_bytes != 0 or state.st_size != 0:
+                return file.file_entry_id, "The SQLite rollback journal is not an empty registered file."
+        if normalized_suffix in _SQLITE_SIDECAR_SUFFIXES:
             sqlite_databases[owner.work_path] = owner.file_entry_id
             approved_sidecars.add((owner.work_path, file.work_path))
 
@@ -833,22 +841,26 @@ def _inspect_candidate(
             for rule, stages in matches
         ],
     }
-    pending = [rule.pending_reason for rule, _ in matches if rule.pending_reason]
     if file.entry_type != "file":
-        return _outcome(file, {**detail, "basis": " ".join(dict.fromkeys(pending)) or "The entry is acquisition context.",
-                               "hold_kinds": ["condition_unspecified" if pending else "input_evidence"]},
-                        "BLOCKED", "ARTIFACT_CONDITIONS_PENDING")
-    if workspace is None or not _listed_ready(file):
-        if file.error in {"ZIP member is encrypted.", "Encrypted volume is locked."}:
+        probes = [((rule, stages), rule.entry_check(file)) for rule, stages in matches if rule.entry_check is not None]
+        if not probes:
+            pending = [rule.pending_reason for rule, _ in matches if rule.pending_reason]
             return _outcome(file, {
-                **detail, "basis": file.error, "protection_state": "confirmed",
-            }, "BLOCKED", "EXTERNAL_PROCESSING_REQUIRED")
-        return _outcome(file, {**detail, "error": workspace_error}, "BLOCKED", "FILE_UNAVAILABLE")
-    try:
-        probes = _probe_file(case, database, workspace, file, matches, inventory)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        diagnostic = error_detail(error, module=__name__, code=None if isinstance(error, OSError) else "INPUT_READ_FAILED")
-        return _outcome(file, {**detail, "error": diagnostic}, "BLOCKED", "FILE_VERIFICATION_FAILED")
+                **detail, "basis": " ".join(dict.fromkeys(pending)) or "The entry is acquisition context.",
+                "hold_kinds": ["condition_unspecified" if pending else "input_evidence"],
+            }, "BLOCKED", "ARTIFACT_CONDITIONS_PENDING")
+    else:
+        if workspace is None or not _listed_ready(file):
+            if file.error in {"ZIP member is encrypted.", "Encrypted volume is locked."}:
+                return _outcome(file, {
+                    **detail, "basis": file.error, "protection_state": "confirmed",
+                }, "BLOCKED", "EXTERNAL_PROCESSING_REQUIRED")
+            return _outcome(file, {**detail, "error": workspace_error}, "BLOCKED", "FILE_UNAVAILABLE")
+        try:
+            probes = _probe_file(case, database, workspace, file, matches, inventory)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            diagnostic = error_detail(error, module=__name__, code=None if isinstance(error, OSError) else "INPUT_READ_FAILED")
+            return _outcome(file, {**detail, "error": diagnostic}, "BLOCKED", "FILE_VERIFICATION_FAILED")
 
     verified = []
     for (rule, stages), probe in probes:
@@ -916,6 +928,8 @@ def _inspect_candidate(
         return _outcome(file, detail, "UNSUPPORTED", reason)
     if probe.status == "unknown":
         return _outcome(file, detail, "UNCONFIRMED", "FORMAT_UNCONFIRMED")
+    if file.entry_type != "file":
+        return _outcome(file, detail, "BLOCKED", "METADATA_ONLY_ARTIFACT")
 
     model_observation = input_conditions.get(rule.model_condition) if rule.model_condition else None
     format_variant = probe.details.get("format_variant")

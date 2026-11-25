@@ -35,7 +35,7 @@ def _media_db(path: Path, declaration: str = "VARCHAR(255)", not_null: str = "NO
 class Atom2FormatTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.rules = {rule.key: rule for rule in catalog_rules() if rule.key in {"POT15", "POT16"}}
+        self.rules = {rule.key: rule for rule in catalog_rules() if rule.key in {"POT15", "POT16", "POT18"}}
 
     def test_timed_caption_matches_complete_telemetry_tokens(self) -> None:
         probe = self.rules["POT15"].probe
@@ -88,3 +88,30 @@ class Atom2FormatTests(unittest.TestCase):
             [(f"ATOM_001/DCIM/PTSC_{number:04d}.SRT", "POT15", "srt", "READY") for number in range(1, 16)]
             + [(".atom_media.db", "POT16", "sqlite", "READY")],
         )
+
+    def test_acquisition_process_needs_a_band_and_both_arguments(self) -> None:
+        source = self.root / "acquisition"
+        process = "1587 root 0:00 {start_rtl8821.s} /bin/sh /app/start_rtl8821.sh RemoteID"
+        samples = {
+            "rootfs/tmp/atom2_probe_result.txt": f"{process} 5G arg1 arg2",
+            "atom2_probe_result.txt": f"{process} 2.4G arg1 arg2",
+            "incomplete/tmp/atom2_probe_result.txt": f"{process} 5G arg1",
+            "unsupported/tmp/atom2_probe_result.txt": f"{process} invalid arg1 arg2",
+            "comment/tmp/atom2_probe_result.txt": "start_rtl8821.sh RemoteID 5G arg1 arg2",
+        }
+        for name, content in samples.items():
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content + "\n", encoding="utf-8")
+        profile = ParserProfile("fixture.atom2.aircraft.acquisition", "1", "POT18", None, data_format="text")
+        with CaseSession(self.root / "case", aircraft_model="Potensic Atom2") as case:
+            evidence, = open_inputs(case, aircraft=EvidenceInput(source)).evidence
+            result = detect_artifacts(
+                case, evidence.input_source_id, rules=(self.rules["POT18"],), parser_profiles=(profile,),
+                available_profiles={(profile.key, profile.version)},
+            )
+        self.assertEqual(
+            {item.original_path for item in result.candidates if item.status == "READY"},
+            {"rootfs/tmp/atom2_probe_result.txt", "atom2_probe_result.txt"},
+        )
+        self.assertEqual(len(result.candidates), len(samples))

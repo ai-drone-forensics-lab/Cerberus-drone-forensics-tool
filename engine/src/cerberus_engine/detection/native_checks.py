@@ -3,13 +3,15 @@
 import json
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import datetime
+from fnmatch import fnmatchcase
 from functools import reduce
 from operator import xor
 from pathlib import Path
 from typing import BinaryIO
 
-from .models import FormatProbe
+from .models import DetectionContext, FormatProbe
 
 
 _LIMIT = 1024 * 1024
@@ -26,6 +28,38 @@ _TAGGED_WIRE_LINE = re.compile(
     r"[^\r\n]*?\bmsgID:[ \t]*(?:\([ \t]*[^()\s][^()\r\n]*\)|[A-Za-z0-9_]+)[ \t]+"
     rf"[^\r\n]*?\bdata:[ \t]*{_WIRE_HEX}$", re.I | re.ASCII,
 )
+_WIRE_ENTRY_PREFIX = re.compile(
+    rf"^{_WIRE_TIMESTAMP}:[ \t]*(?:\[(?:Send|Receive)_(?:flight|camera|fpv)\]"
+    r"|.*?\b(?:Send|Receive)\b[ \t:]+f{3}[de])", re.I | re.ASCII,
+)
+_IOS_APP_HEADER = re.compile(
+    rf"^{_WIRE_TIMESTAMP}:[ \t]*add header[ \t]+(appVersion|phoneType|timesZone)[ \t]+\S.*$",
+    re.I | re.ASCII,
+)
+_IOS_APP_FIELDS = frozenset({"appversion", "phonetype", "timeszone"})
+_ANDROID_ENTRY = re.compile(
+    rf"^({_WIRE_TIMESTAMP})[ \t]+[VDIWEFA]/([^:\r\n]+):[ \t]*(\S.*)$", re.ASCII,
+)
+_ANDROID_FLIGHT_RECORD = re.compile(
+    r"\b(FlightRevGps|FlightRevRecord)[ \t]*[:=]?[ \t]*(\([^()]*\)|\{[^{}]*\})$", re.ASCII,
+)
+_ANDROID_FLIGHT_PREFIX = re.compile(r"\b(?:FlightRevGps|FlightRevRecord)[ \t]*[:=]?[ \t]*[({]", re.ASCII)
+_ANDROID_RECORD_FIELDS = {
+    "FlightRevGps": ("lat", "lng", "horizontalSpeed", "verticalSpeed"),
+    "FlightRevRecord": ("sorties", "singleFlightStartTime", "singleFlightDuration"),
+}
+_ANDROID_STARTUP_FIELDS = {
+    "GlobalDataManager": "countryCode",
+    "MyApplication": "onCreate",
+    "FirmLogRecorder": "connect",
+    "FpvLogWriter": "realWriteData",
+}
+_ANDROID_STARTUP_REQUIRED = frozenset({"GlobalDataManager", "MyApplication", "FirmLogRecorder"})
+_DECIMAL = re.compile(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", re.ASCII)
+_APP_LOG_PATHS = {
+    "android": "files/logs/app_log_*.log",
+    "ios": "documents/applogs/ios_app_log_*.log",
+}
 
 
 def native_log_check(
@@ -157,15 +191,81 @@ def mmkv_account_check(*keys: str) -> Callable[[BinaryIO, Path], FormatProbe]:
     return check
 
 
-def wire_log_check(stream: BinaryIO, _path: Path) -> FormatProbe:
+def _sample_lines(stream: BinaryIO) -> tuple[list[bytes], bool]:
     sample = stream.read(_LIMIT + 1)
     sample_limited = len(sample) > _LIMIT
     sample = sample[:_LIMIT]
     lines = sample.splitlines()
     if sample_limited and not sample.endswith((b"\r", b"\n")):
         lines.pop()
+    return lines, sample_limited
+
+
+def _valid_timestamp(timestamp: str) -> bool:
+    try:
+        datetime.fromisoformat(timestamp)
+    except ValueError:
+        return False
+    return True
+
+
+def _android_record_fields(message: str) -> str | None:
+    if (record := _ANDROID_FLIGHT_RECORD.search(message)) is None:
+        return None
+    name, body = record.groups()
+    fields: dict[str, str] = {}
+    for field in body[1:-1].split(","):
+        key, separator, value = field.partition("=")
+        key = key.strip()
+        if not separator or not key or key in fields:
+            return None
+        fields[key] = value.strip()
+    if all(_DECIMAL.fullmatch(fields.get(key, "")) for key in _ANDROID_RECORD_FIELDS[name]):
+        return name
+    return None
+
+
+def android_app_log_check(stream: BinaryIO, _path: Path) -> FormatProbe:
+    lines, sample_limited = _sample_lines(stream)
+    header_fields: set[str] = set()
+    has_flight_entry = False
+    for raw in lines:
+        if len(raw) > 65536:
+            continue
+        try:
+            line = raw.removeprefix(_UTF8_BOM).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        entry = _ANDROID_ENTRY.fullmatch(line)
+        if not entry or not _valid_timestamp(entry[1]):
+            continue
+        tag, message = entry[2].strip(), entry[3]
+        if tag == "Atom" and _ANDROID_FLIGHT_PREFIX.search(message):
+            has_flight_entry = True
+            if (kind := _android_record_fields(message)) is not None:
+                return FormatProbe(
+                    "text", None, "identified", "A timestamped Android flight record has the required fields.",
+                    details={"record_type": kind, "sample_limited": sample_limited},
+                )
+        label = re.match(r"[A-Za-z][A-Za-z0-9_]*", message)
+        if label and _ANDROID_STARTUP_FIELDS.get(tag) == label[0]:
+            header_fields.add(tag)
+    return FormatProbe(
+        None, None, "unknown", "No complete Android flight record was observed.",
+        details={
+            "app_header_verified": _ANDROID_STARTUP_REQUIRED <= header_fields and not has_flight_entry,
+            "app_header_fields": sorted(header_fields),
+            "sample_limited": sample_limited,
+        },
+    )
+
+
+def wire_log_check(stream: BinaryIO, _path: Path) -> FormatProbe:
+    lines, sample_limited = _sample_lines(stream)
     counts = {"valid": 0, "masked": 0, "length_errors": 0, "checksum_errors": 0, "bounds_errors": 0}
     first_problem_lines: dict[str, int] = {}
+    header_fields: set[str] = set()
+    has_wire_entry = False
     for line_number, raw in enumerate(lines, start=1):
         if len(raw) > 65536:
             continue
@@ -176,19 +276,23 @@ def wire_log_check(stream: BinaryIO, _path: Path) -> FormatProbe:
             line = raw.decode("utf-8")
         except UnicodeDecodeError:
             continue
+        if header := _IOS_APP_HEADER.fullmatch(line):
+            if _valid_timestamp(line[:_WIRE_TIMESTAMP_LENGTH]):
+                header_fields.add(header[1].casefold())
+            continue
         tagged = _TAGGED_WIRE_LINE.fullmatch(line)
         if tagged:
             direction, channel, value = (part.casefold() for part in tagged.groups())
         else:
             plain = _WIRE_LINE.fullmatch(line)
             if not plain:
+                has_wire_entry |= bool(_WIRE_ENTRY_PREFIX.match(line))
                 continue
             direction, value = (part.casefold() for part in plain.groups())
             channel = ""
-        try:
-            datetime.fromisoformat(line[:_WIRE_TIMESTAMP_LENGTH])
-        except ValueError:
+        if not _valid_timestamp(line[:_WIRE_TIMESTAMP_LENGTH]):
             continue
+        has_wire_entry = True
         value = "".join(value.split())
         if value[:4] != ("fffd" if direction == "send" else "fffe"):
             continue
@@ -224,7 +328,30 @@ def wire_log_check(stream: BinaryIO, _path: Path) -> FormatProbe:
     if counts["masked"]:
         return FormatProbe("text", None, "pending", "Masked wire records could not be verified.",
                            details={**details, "condition_structure_match": True})
-    return FormatProbe(None, None, "unknown", "No complete, valid timestamped wire record was observed.", details=details)
+    return FormatProbe(
+        None, None, "unknown", "No complete, valid timestamped wire record was observed.",
+        details={
+            **details, "app_header_verified": _IOS_APP_FIELDS <= header_fields and not has_wire_entry,
+            "app_header_fields": sorted(header_fields),
+        },
+    )
+
+
+def app_log_context(platform: str) -> Callable[[DetectionContext, FormatProbe], FormatProbe]:
+    pattern = _APP_LOG_PATHS[platform]
+
+    def check(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
+        if probe.status != "unknown" or not probe.details.get("app_header_verified"):
+            return probe
+        path = context.original_path.replace("\\", "/").replace("!", "/").casefold()
+        parts = [part for part in path.split("/") if part and part != "."]
+        if not fnmatchcase("/".join(parts[-3:]), pattern):
+            return probe
+        return replace(
+            probe, format="text", status="identified", basis="The registered app log path and timestamped headers match.",
+        )
+
+    return check
 
 
 def log_header_check(expression: str, evidence_name: str) -> Callable[[BinaryIO, Path], FormatProbe]:

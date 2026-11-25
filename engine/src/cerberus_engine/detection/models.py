@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 from uuid import UUID
 
 if TYPE_CHECKING:
-    from ..persistence.detection_store import DetectionInventory
+    from ..persistence.detection_store import DetectionInventory, InventoryFile
 
 MatchStage = Literal["S1", "S2", "S3"]
 ProbeStatus = Literal["identified", "unknown", "invalid", "unsupported", "pending", "inspection_failed"]
@@ -75,6 +75,7 @@ class DetectionRule:
     platform_hints: tuple[str, ...] = ()
     signature_may_occur_later: bool = False
     extended_signature: bool = False
+    entry_check: Callable[["InventoryFile"], FormatProbe] | None = None
 
 
 @dataclass(frozen=True, slots=True)

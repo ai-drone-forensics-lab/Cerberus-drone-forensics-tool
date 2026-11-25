@@ -12,7 +12,9 @@ from .metadata_checks import (
     plist_preferences_check, session_device_context, settings_check, timed_caption_check,
 )
 from .models import CompanionRule, DetectionContext, FormatProbe
-from .native_checks import log_header_check, mmkv_account_check, native_log_check, wire_log_check
+from .native_checks import (
+    android_app_log_check, app_log_context, log_header_check, mmkv_account_check, native_log_check, wire_log_check,
+)
 from .package_check import android_package_check
 from .recording_media_checks import probe_iso_media
 from .sqlite_schema import inspect_sqlite_with_wal
@@ -47,8 +49,6 @@ def _dumpsys_signature(prefix: bytes) -> bool:
 def _url_cache_context(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
     original = context.original_path.casefold()
     basename = original.replace("\\", "/").rsplit("/", 1)[-1]
-    if basename in {"cache.db-wal", "cache.db-shm"}:
-        return replace(probe, status="pending", basis="This is a URL cache companion file.")
     if probe.status == "unknown" and basename != "cache.db" and _ATOM_IOS not in original:
         return probe
     scoped = _ATOM_IOS_CONTEXT(context, probe)
@@ -308,20 +308,23 @@ ARTIFACTS = (
         names=("app_log_*.log",),
         kind="text",
         evidence={"marker_groups": [["FlightRevGps"], ["FlightRevRecord"]]},
-        check=log_header_check(
-            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}[ \t]+[^/ \t]+/[^:\r\n]+:[ \t]*"
-            r"[^\r\n]*\b(?:FlightRevGps|FlightRevRecord)\b[ \t]*[:=]?[ \t]*[({]",
-            "android_timestamp_level_tag_and_record_prefix",
-        ),
-        pending="The minimum class-specific object layouts and continuation grammar are unverified.",
+        check=android_app_log_check,
+        context_check=app_log_context("android"),
+        context_check_on_unknown=True,
+        version="2",
     ),
     Artifact(
         "POT05",
         paths=("data/user/0/com.ipotensic.atom/databases/map.db", "databases/map.db"),
         names=("map.db",),
         kind="sqlite",
-        evidence={"tables": {"flightitemheader": [], "localfileitem": []}},
-        pending="The two table names are available. Their minimum identifying columns are unverified.",
+        evidence={"tables": {
+            "flightitemheader": ["id", "date", "flightsn", "flightlogfile"],
+            "localfileitem": ["id", "localabspath", "latitude", "longitude"],
+        }},
+        companions=(CompanionRule("-journal", "journal", False, "HAS_JOURNAL", require_adjacent_name=True,
+                                  block_if_registered=True),),
+        version="2",
     ),
     Artifact(
         "POT06",
@@ -396,17 +399,18 @@ ARTIFACTS = (
     ),
     Artifact(
         "POT12",
-        paths=(
-            "library/caches/com.ipotensic.potensiceve/cache.db", "library/caches/com.ipotensic.potensiceve/cache.db-wal",
-            "library/caches/com.ipotensic.potensiceve/cache.db-shm",
-        ),
-        names=("cache.db", "cache.db-wal", "cache.db-shm"),
+        paths=("library/caches/com.ipotensic.potensiceve/cache.db",),
+        names=("cache.db",),
         kind="sqlite",
         evidence={"tables": _URL_CACHE_TABLES},
         context_check=_url_cache_context,
         context_check_on_unknown=True,
-        companions=(CompanionRule("-wal", "wal", True, "HAS_WAL", require_adjacent_name=True,
-                                  verified_file_key="verified_wal_file_id"),),
+        companions=(
+            CompanionRule("-wal", "wal", True, "HAS_WAL", require_adjacent_name=True,
+                          verified_file_key="verified_wal_file_id"),
+            CompanionRule("-shm", "shm", False, "HAS_SHM", require_adjacent_name=True, block_if_registered=True),
+        ),
+        version="2",
     ),
     Artifact(
         "POT13",
@@ -415,8 +419,10 @@ ARTIFACTS = (
         kind="text",
         evidence={"marker_groups": [["Send", "fffd"], ["Receive", "fffe"]]},
         check=wire_log_check,
+        context_check=app_log_context("ios"),
+        context_check_on_unknown=True,
         extended_signature=True,
-        version="3",
+        version="4",
     ),
     Artifact(
         "POT14",
@@ -471,10 +477,12 @@ ARTIFACTS = (
         kind="text",
         evidence={"marker_groups": [["start_rtl8821", "RemoteID"]]},
         check=log_header_check(
-            r"(?<!\S)(?:\S+/)?start_rtl8821(?:\.sh)?[ \t]+(?:\S+[ \t]+)*RemoteID(?!\S)",
-            "acquisition_process_tokens",
+            r"^[ \t]*[0-9]+[ \t]+\S+[ \t]+[0-9]+:[0-9]{2}[ \t]+"
+            r"(?:\{[^{}]+\}[ \t]+)?(?:/bin/sh[ \t]+)?(?:\S+/)?start_rtl8821(?:\.sh)?"
+            r"[ \t]+RemoteID[ \t]+(?:2\.4G|5G)[ \t]+\S+[ \t]+\S+(?:[ \t]|$)",
+            "remote_id_process_arguments",
         ),
-        pending="The minimum process-line band and argument grammar is unverified.",
         note="This is acquisition metadata. A process argument alone does not establish the aircraft serial number.",
+        version="2",
     ),
 )
