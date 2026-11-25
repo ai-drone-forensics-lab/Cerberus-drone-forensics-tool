@@ -74,8 +74,9 @@ def _execution_snapshot(connection, target_id):
     members = connection.execute(
         """SELECT tf.file_entry_id, tf.file_role, tf.is_required, tf.content_hash_snapshot,
                   fe.input_source_id, fe.logical_path, fe.sha256, fe.size_bytes, fe.access_state,
-                  fe.entry_type, fe.hash_status, fe.vfs_path_spec
+                  fe.entry_type, fe.hash_status, fe.vfs_path_spec, src.case_id AS source_case_id, src.source_platform
            FROM target_file tf JOIN file_entry fe ON fe.file_entry_id=tf.file_entry_id
+           JOIN input_source src ON src.input_source_id=fe.input_source_id
            WHERE tf.target_id=? ORDER BY tf.file_entry_id,tf.file_role""", (target_id,)).fetchall()
     target["members"] = []
     for member in members:

@@ -113,6 +113,16 @@ class ParserIntegrityTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT parse_status,error_code FROM parse_run").fetchone(),
                              ("FAILED", "INPUT_TARGET_CHANGED"))
 
+    def test_input_platform_change_is_persisted_as_failed(self):
+        def consume(record):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE input_source SET source_platform='ios'")
+        outcome, = run_prepared_input(self.fixture.prepared, self.registry, consume)
+        self.assertEqual(outcome.result.status, "FAILED")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT parse_status,error_code FROM parse_run").fetchone(),
+                             ("FAILED", "INPUT_TARGET_CHANGED"))
+
     def test_malformed_srt_is_not_successfully_committed(self):
         self.payload(b"bad subtitle block")
         result = ParserRunner(self.configure("srt-v1")).run(self.target(), self.store)
