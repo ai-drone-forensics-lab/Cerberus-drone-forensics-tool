@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Development harness for Atom2 raw parsing (stage 1).
-# For each test set fixture: build ParsingTargets from evidence_detected.db, parse every READY target twice and check
+# For each test set fixture: build ParsingTargets from evidence_detected.db (profile_key filled as the engine's
+# detection leaves it, see engine_targets.py), parse every READY target twice and check
 #   - the record_ref / parsed_snapshot contract of Notion "JSONL 필드" (cerberus.mapped.v4), checked here on its own,
 #   - per profile: field lists and types copied from Notion "Atom2 > 1. 원본 파싱 규칙" (kept here, separate from
 #     parsing/aircraft.py), and every value re-read from the original bytes at the record's locator,
@@ -29,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import damaged_checks  # noqa: E402
 import terminal_checks  # noqa: E402
 from notion_terminal import MAPPING_FIELDS as TERMINAL_MAPPING_FIELDS  # noqa: E402
+from engine_targets import detected_db  # noqa: E402
 from potensic_atom2.parsing import ParseFailed, parse_target, targets_from_db  # noqa: E402
 
 FIXTURES = {'aircraft-001': 'aircraft', 'aircraft-002': 'aircraft', 'android-001': 'android', 'ios-001': 'ios'}
@@ -409,8 +411,8 @@ def check_profile(key, target, recs, raw, reader, con):
 
 
 def run_fixture(rep, fixture, platform, fdir, reader):
-    con = sqlite3.connect(f'file:{fdir / "evidence_detected.db"}?mode=ro', uri=True)
-    targets = targets_from_db(con, reader)
+    con = sqlite3.connect(f'file:{detected_db(fdir)}?mode=ro', uri=True)
+    targets = targets_from_db(con)
     # APK is not a handled input; the test set DB still lists APK members and one target inside base.apk.
     ready = [t for t in targets if t.status == 'READY' and '.apk!' not in t.primary.logical_path]
     unprofiled = [t for t in ready if t.profile is None]
@@ -539,7 +541,7 @@ def main(argv=None):
     testset = Path(args.testset)
     if not (testset / 'aircraft-001' / 'manifest.json').exists():
         sys.exit(f'test set not found: {testset}')
-    from potensic_atom2.detection.file_access import DfvfsReader
+    from potensic_atom2.parsing.file_access import DfvfsReader
     reader = DfvfsReader()
     rep = Report()
     for fixture, platform in FIXTURES.items():

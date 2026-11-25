@@ -1,8 +1,8 @@
 # Builds ParsingTarget objects from an Evidence DB and runs the profile parser for one target.
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from ..detection import detector
 from .common import FileRejected
 from .fat import Fat32
 from .profiles import PROFILES
@@ -51,13 +51,27 @@ class ParseFailed(Exception):
                 'details': self.details}
 
 
-def targets_from_db(con, reader):
+def input_platform(con):
+    """(case_id, platform) of the one input of an Evidence DB.
+
+    An input whose platform was not confirmed gives the one the user selected at registration.
+    """
+    rows = con.execute('select case_id, source_platform, source_metadata from input_source').fetchall()
+    if len(rows) != 1:
+        raise ValueError(f'expected one input_source row, found {len(rows)}')
+    case_id, platform, metadata = rows[0]
+    if platform is None and metadata:
+        platform = json.loads(metadata).get('user_selected_platform')
+    return bytes(case_id), platform
+
+
+def targets_from_db(con):
     """parsing_target rows with their profile.
 
-    profile_key holds the profile_id (spec 5.5). A target written before that rule has NULL there; its profile
-    comes from re-running the detection rules and matching by target_fingerprint.
+    The engine's detection writes the targets; profile_key holds the profile_id (spec 5.5). A target whose
+    profile_key is NULL or names no profile of this plugin has no profile and is not parsed.
     """
-    by_id, by_fp = {p.profile_id: p for p in PROFILES.values()}, None
+    by_id = {p.profile_id: p for p in PROFILES.values()}
     src = con.execute('select source_kind, original_uri, source_sha256 from input_source').fetchone()
     out = []
     for tid, fp, status, key in con.execute('select target_id, target_fingerprint, target_status, profile_key '
@@ -66,14 +80,7 @@ def targets_from_db(con, reader):
             'select tf.file_role, fe.file_entry_id, fe.logical_path, fe.vfs_path_spec, fe.sha256, tf.is_required, '
             'tf.content_hash_snapshot from target_file tf join file_entry fe on fe.file_entry_id = tf.file_entry_id '
             'where tf.target_id = ? order by tf.file_role, fe.logical_path', (tid,))]
-        if key is not None:
-            profile = by_id.get(key)
-        else:
-            if by_fp is None:
-                by_fp = {t.fingerprint: t for t in detector.detect(con, reader).targets}
-            det = by_fp.get(fp)
-            profile = PROFILES.get(det.rule.profile) if det and det.rule.profile else None
-        out.append(ParsingTarget(bytes(tid), status, fp, profile, members, *src))
+        out.append(ParsingTarget(bytes(tid), status, fp, by_id.get(key), members, *src))
     return out
 
 
