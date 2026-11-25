@@ -41,7 +41,7 @@ class ParserService:
             if not error.diagnostic.code.startswith("STORE_"):
                 self.store.record_preflight_failure(target.target_id, error.diagnostic, case_id=target.case_id)
             raise
-        return replace(target, files=tuple(replace(item, path=paths[item.file_entry_id]) for item in target.files))
+        return replace(target, files=tuple(replace(item, path=paths.get(item.file_entry_id)) for item in target.files))
 
     def run(self, work_dir, target_id=None, *, file_map=None, path_mode="explicit", cancel=None):
         target = self.prepare_target(work_dir, target_id, file_map=file_map, path_mode=path_mode)

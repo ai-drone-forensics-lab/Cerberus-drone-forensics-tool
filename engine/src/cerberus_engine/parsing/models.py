@@ -42,6 +42,22 @@ class TargetFile:
             object.__setattr__(self, "original_locator", freeze(self.original_locator))
 
 
+def validate_link_metadata(file):
+    """Accept registered symlink metadata without opening its destination."""
+    from .errors import fail
+    target = file.provenance.get("link_target")
+    original = file.original_locator
+    if (file.entry_type != "symlink" or file.access_state != "NOT_FOLLOWED"
+            or file.hash_status != "NOT_APPLICABLE" or file.path is not None
+            or file.sha256 is not None or file.content_hash_snapshot is not None
+            or file.size_bytes is not None or file.work_relative_path is not None
+            or not isinstance(target, str) or not target or "\x00" in target
+            or not isinstance(original, Mapping) or original.get("link_target") != target):
+        raise fail("INPUT_LINK_METADATA_INVALID", "Registered link metadata is inconsistent.",
+                   file_ref=file.file_entry_id)
+
+
+
 @dataclass(frozen=True, slots=True)
 class ParsingTarget:
     target_id: UUID

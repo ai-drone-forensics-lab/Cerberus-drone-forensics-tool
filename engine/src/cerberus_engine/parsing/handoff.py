@@ -7,6 +7,7 @@ from uuid import UUID
 
 from .errors import ParserError, fail, freeze
 from .runner import ParserRunner
+from .models import validate_link_metadata
 from .outcomes import TargetSnapshot
 from cerberus_engine.persistence.evidence import EvidenceStore
 from cerberus_engine.workspaces.parser_paths import resolve_target_paths
@@ -100,6 +101,11 @@ def _adapt(prepared, received, store):
             raise _reject("The prepared file metadata changed.")
         if freeze(external.original_locator) != locators[item.file_entry_id]:
             raise _reject("The prepared original file locator changed.")
+        if item.entry_type == "symlink":
+            validate_link_metadata(item)
+            if external.work_path is not None:
+                raise _reject("A metadata link must not have a work path.")
+            continue
         if external.work_path is None:
             if item.is_required:
                 raise _reject("A required file has no prepared work path.")

@@ -6,7 +6,7 @@ import stat
 from uuid import UUID
 
 from cerberus_engine.parsing.errors import fail
-from cerberus_engine.parsing.models import ParsingTarget
+from cerberus_engine.parsing.models import ParsingTarget, validate_link_metadata
 
 
 MODULE = "workspaces.parser_paths"
@@ -81,6 +81,12 @@ def resolve_target_paths(
         result = {}
         occupied = {}
         for item in target.files:
+            if item.entry_type == "symlink":
+                validate_link_metadata(item)
+                if item.file_entry_id in file_map:
+                    raise fail("WORK_PATH_MAPPING_INVALID", "Link metadata cannot map to a work file.", MODULE,
+                               file_ref=item.file_entry_id)
+                continue
             identity = item.file_entry_id
             logical = False
             if identity in file_map:

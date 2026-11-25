@@ -11,11 +11,11 @@ from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError, fail, thaw
-from cerberus_engine.parsing.models import ParseExecution, ParsedField, ParsedRecord, ReadRecord, RunResult
+from cerberus_engine.parsing.models import validate_link_metadata, ParseExecution, ParsedField, ParsedRecord, ReadRecord, RunResult
 from cerberus_engine.parsing.readers import default_readers
 from cerberus_engine.parsing.readers.source import ReaderSource
 from cerberus_engine.parsing.readers.embedded import expand_record
-from cerberus_engine.plugin_runtime.decoder import DecoderContext, DecoderInput
+from cerberus_engine.plugin_runtime.decoder import DecoderContext, DecoderInput, LinkMetadataSource
 from cerberus_engine.plugin_runtime.naming import valid_record_kind
 
 
@@ -102,6 +102,10 @@ class ParserRunner:
                             expected_hash=file.content_hash_snapshot or file.sha256, **kwargs)
 
     def _verify_file(self, file, check_cancel):
+        if file.entry_type == "symlink":
+            check_cancel()
+            validate_link_metadata(file)
+            return None
         source = self._source(file, check_cancel)
         digest = hashlib.sha256()
         length = 0
@@ -151,11 +155,18 @@ class ParserRunner:
                     diagnostics.append(replace(diagnostic, severity="warning"))
                 else:
                     raise ParserError(diagnostic) from error
+        links = [file for file in target.files if file.entry_type == "symlink"]
+        if links and (target.data_format != "symlink" or len(target.files) != 1
+                      or links[0].file_role != "primary" or not links[0].is_required):
+            raise fail("INPUT_LINK_METADATA_INVALID", "A symlink target must contain one required primary link.")
         handled = set()
         for definition in plugin.extractions:
             for file in target.files:
                 if file.file_role != definition.file_role or file.file_entry_id not in available:
                     continue
+                if file.entry_type == "symlink" and (definition.file_decoder is None or definition.options.get("companions")):
+                    raise fail("PLUGIN_METADATA_DECODER_REQUIRED", "Link metadata requires a file decoder without companions.",
+                               file_ref=file.file_entry_id)
                 handled.add((file.file_entry_id, file.file_role))
                 for name, role in definition.options.get("companions", {}).items():
                     candidates = [item for item in target.files if item.file_role == role]
@@ -186,7 +197,12 @@ class ParserRunner:
         locator = raw.locator
         kind = locator.get("kind", "byte_range")
         physical = "byte_offset" in locator or "byte_length" in locator
-        if physical:
+        if data_length is None:
+            if physical or kind != "metadata" or locator.get("key", locator.get("field")) != "link_target":
+                raise fail("PLUGIN_INVALID_OUTPUT", "Link records need a link_target metadata locator.")
+        elif kind == "metadata":
+            raise fail("PLUGIN_INVALID_OUTPUT", "Content files cannot use metadata-only locators.")
+        elif physical:
             start, length = locator.get("byte_offset"), locator.get("byte_length")
             if (type(start) is not int or type(length) is not int or start < 0 or
                     length < 0 or start + length > data_length):
@@ -227,6 +243,10 @@ class ParserRunner:
                 raise fail("PLUGIN_INVALID_OUTPUT", "Field identities must be unique within a record.")
             seen.add(key)
             ids.add(item.field_id)
+            if data_length is None and ("byte_offset" in item.locator or "byte_length" in item.locator
+                    or item.locator.get("kind") != "metadata"
+                    or item.locator.get("key", item.locator.get("field")) != "link_target"):
+                raise fail("PLUGIN_INVALID_OUTPUT", "Link fields cannot claim byte positions.")
             if item.value_state == "absent":
                 continue
             if "byte_offset" in item.locator or "byte_length" in item.locator:
@@ -266,18 +286,21 @@ class ParserRunner:
         return replace(stream.result, records=tuple(records) if stream.result.status == "SUCCEEDED" else ())
 
     def _execute(self, target, store, cancel, state):
+        if target.files and all(file.entry_type == "symlink" for file in target.files):
+            yield from self._execute_verified(target, store, cancel, state, target)
+            return
         with TemporaryDirectory(prefix="cerberus-verified-") as scratch:
             current_file = None
             try:
                 _, available, _ = self._preflight(target, lambda: self._check_cancel(cancel))
-                total = sum(available.values())
+                total = sum(size for size in available.values() if size is not None)
                 if total > self.max_snapshot_bytes or shutil.disk_usage(scratch).free < total + self.snapshot_reserve_bytes:
                     raise fail("INPUT_SNAPSHOT_LIMIT", "Verified input snapshots exceed the disk budget.")
                 paths = {}
                 files = []
                 for file in target.files:
                     current_file = file
-                    if file.file_entry_id in available:
+                    if file.file_entry_id in available and file.entry_type != "symlink":
                         if file.file_entry_id not in paths:
                             path = Path(scratch) / (file.file_entry_id.hex + Path(file.path).suffix)
                             self._source(file, lambda: self._check_cancel(cancel)).copy_to(path, max_bytes=available[file.file_entry_id])
@@ -361,14 +384,17 @@ class ParserRunner:
                             if item.input_source_id != file.input_source_id:
                                 raise fail("INPUT_TARGET_INVALID", "A companion belongs to a different input.",
                                            file_ref=item.file_entry_id, details={"companion_role": name})
+                            if item.file_entry_id in available and item.entry_type == "symlink":
+                                raise fail("INPUT_LINK_METADATA_INVALID", "Link metadata cannot be a byte companion.", file_ref=item.file_entry_id)
                             if item.file_entry_id in available:
                                 states[name] = "registered-and-available"
                                 companions[name] = Path(item.path)
                                 hashes[name] = item.content_hash_snapshot or item.sha256
                                 handled.add((item.file_entry_id, item.file_role))
-                    source = self._source(file, check_cancel, companions=companions,
-                                          companion_refs=refs, companion_hashes=hashes,
-                                          companion_states=states)
+                    source = (LinkMetadataSource(check_cancel) if file.entry_type == "symlink" else
+                              self._source(file, check_cancel, companions=companions,
+                                           companion_refs=refs, companion_hashes=hashes,
+                                           companion_states=states))
                     iterator = None
                     context = DecoderContext(target.target_id, target.case_id, file.input_source_id,
                                              file.file_entry_id, file.file_role, file.logical_path,

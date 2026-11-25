@@ -63,6 +63,19 @@ class BinaryCursor:
         return value
 
 
+class LinkMetadataSource:
+    """No content stream exists for a registered symbolic link."""
+
+    size = None
+
+    def __init__(self, check_cancel):
+        self.check_cancel = check_cancel
+
+    def open_binary(self):
+        self.check_cancel()
+        raise fail("INPUT_METADATA_ONLY", "Link metadata has no content bytes.", "plugin_runtime.decoder")
+
+
 class DecoderInput:
     def __init__(self, source, context):
         self._source = source

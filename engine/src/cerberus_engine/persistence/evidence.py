@@ -98,7 +98,15 @@ def _parser_context(value):
     relative = context.get("work_relative_path")
     if relative is not None and (not isinstance(relative, str) or not relative):
         raise _error("INPUT_TARGET_INVALID", "The prepared work path must be a relative path string.")
-    return space, context.get("provenance", {}), relative
+    provenance = dict(context.get("provenance", {}))
+    if metadata.get("link_target") is not None:
+        target = metadata["link_target"]
+        if not isinstance(target, str) or not target or "\x00" in target:
+            raise _error("INPUT_TARGET_INVALID", "The registered link target must be a string.")
+        if "link_target" in provenance and provenance["link_target"] != target:
+            raise _error("INPUT_TARGET_INVALID", "Link target provenance is inconsistent.")
+        provenance["link_target"] = target
+    return space, provenance, relative
 
 
 def _original_locator(value):
