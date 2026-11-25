@@ -192,12 +192,13 @@ def check_row(row, sr, d, table, occ, want, result, db, file_ref, input_ref, use
                 bad.append(f'{at}: quality differs from normalization.records')
         else:
             o, (unit, frame) = source, L.DIRECT_VALID.get(column, (None, None))
+            time_basis, basis_name, origin = L.DIRECT_TIME.get(column, (None, None, None))
             status = 'valid' if column in L.DIRECT_VALID else 'preserved'
             if not same_value(row[column], value):
                 bad.append(f'{at}: value {row[column]!r}, mapped observation gives {value!r}')
             s = q['source_refs'][0] if len(q['source_refs']) == 1 else {}
             if (q['status'], q['unit'], q['coordinate_frame'], q['time_basis'], q['reason_code']) != (
-                    status, unit, frame, None, None) or q['rule_id'] != f'{o["mapping_rule_id"]}.{column}' \
+                    status, unit, frame, time_basis, None) or q['rule_id'] != f'{o["mapping_rule_id"]}.{column}' \
                     or s != {'source_input_ref': input_ref, 'source_file_ref': file_ref, 'run_id': d['run_id'],
                              'record_id': ref['record_id'], 'profile_id': d['profile_id'],
                              'profile_revision': d['profile_revision'], 'snapshot_id': ref['snapshot_id'],
@@ -212,6 +213,13 @@ def check_row(row, sr, d, table, occ, want, result, db, file_ref, input_ref, use
                         or not definition.get('description') or definition['scope'].get('source_input_ref') != input_ref:
                     bad.append(f'{at}: position basis')
                 links['pos_basis_id'] = q['basis_refs'][0]
+            elif time_basis is not None:
+                b = db.bases.get(q['basis_refs'][0]) if len(q['basis_refs']) == 1 else None
+                definition = json.loads(b['definition_json']) if b else {}
+                if b is None or (b['basis_kind'], b['unit'], b['coordinate_frame'], b['time_basis'], b['reference_key'],
+                                 b['anchor_record_id']) != ('time', unit, None, time_basis, f'{origin}.{file_ref}', None)                         or b['basis_key'] != f'{basis_name}.{d["profile_id"]}.{file_ref}'                         or definition.get('origin_kind') != origin or not definition.get('description')                         or definition['scope'].get('source_file_ref') != file_ref:
+                    bad.append(f'{at}: time basis')
+                links['time_basis_id'] = q['basis_refs'][0]
             elif q['basis_refs']:
                 bad.append(f'{at}: basis on a column without one')
     if result is not None:

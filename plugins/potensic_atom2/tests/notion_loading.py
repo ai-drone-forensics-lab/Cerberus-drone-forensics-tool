@@ -72,7 +72,14 @@ QUALITY_KEYS = {'status', 'unit', 'time_basis', 'coordinate_frame', 'basis_refs'
 
 # 3-1: a value loaded as mapped is valid when the column is a final quantity (6-7: 십진도 위경도, 정수 개수) and
 # preserved when it keeps an identifier, code or composition of the source.
-DIRECT_VALID = {'latitude_deg': ('deg', 'WGS84'), 'longitude_deg': ('deg', 'WGS84'), 'satellite_count': (None, None)}
+# The values of the type1 frame the app decoded (degrees, m/s) and the flight seconds of FlightRevRecord are
+# final quantities as well (Atom2 3번: 원래 값이 공통 기준과 같은 형식이면 변환하지 않고 직접 적재한다).
+DIRECT_VALID = {'latitude_deg': ('deg', 'WGS84'), 'longitude_deg': ('deg', 'WGS84'), 'satellite_count': (None, None),
+                'roll_deg': ('deg', None), 'pitch_deg': ('deg', None), 'heading_deg': ('deg', None),
+                'horizontal_speed_m_s': ('m/s', None), 'vertical_speed_m_s': ('m/s', None),
+                'flight_elapsed_s': ('s', None)}
+# 3-6: an elapsed time loaded as mapped needs its time basis: column -> (time basis, basis name, origin kind).
+DIRECT_TIME = {'flight_elapsed_s': ('relative', 'flight_elapsed', 'flight_start')}
 # 6-7: satellite counts are integers of 0 or more.
 MINIMUM = {'satellite_count': 0}
 
