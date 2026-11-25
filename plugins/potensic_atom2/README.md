@@ -36,8 +36,12 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   `format_version` where one rule holds several profiles) and a file decoder that runs the profile parser on the
   bytes the runtime hands over and returns its records as runtime records. A file decoder gets the content of
   one file. The WAL of a SQLite target therefore has an extraction of its own, listed first: its decoder keeps the
-  bytes and returns no records, and the decoder of the main file reads main + WAL. The DCIM entry of an MP4, read
-  from the FAT volume, stops the target with `UNSUPPORTED_FORMAT` until the engine hands the entry over.
+  bytes and returns no records, and the decoder of the main file reads main + WAL. The DCIM entry of an MP4 is
+  the directory entry on the FAT volume; the decoder builds the record from the entry the engine hands over with
+  the file (`provenance.fat_directory_entry`: `directory`, `partition_byte_offset`, `entry_hex`, `lfn_entries`)
+  and stops the target with `UNSUPPORTED_FORMAT` when it is missing or is the entry of another file. A symbolic
+  link has no content: its target comes as `provenance.link_target`, and the record and its field are located as
+  metadata of the entry (`kind` `metadata`, `key` `link_target`).
   Every record carries the parser's own record as text in its context (`atom2_record`), which
   `pipeline.EngineRecords` (stage 2) maps without parsing the file again.
 - `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
@@ -118,4 +122,6 @@ and checks:
   is found by `metadata.internal_path`, and without that path the input stops with `UNSUPPORTED_FORMAT`
 
 `tests/test_parsing.py` runs all fixtures. `tests/test_plugin_entry.py` loads `plugin.py` through the runtime when the
-engine's common parser is importable and is skipped otherwise.
+engine's common parser is importable and is skipped otherwise; it also builds the DCIM record of an MP4 from a FAT
+directory entry handed over in the decoder context, checks that a missing, unreadable or foreign entry stops the
+target, and reads the target of a symbolic link from the decoder context.

@@ -7,13 +7,16 @@
 # Every record also carries the parser's own record as text in its context (RECORD_KEY); pipeline.EngineRecords
 # takes it from there and continues with mapping, so the files are not parsed a second time.
 #
-# A file decoder receives the content of one file. Two reading rules need more than that:
+# A file decoder receives the content of one file. Three reading rules need more than that:
 #   - A SQLite file read with its WAL. The WAL member has an extraction of its own, listed before the one of the
 #     main file: its decoder keeps the bytes for the target and returns no records, and the decoder of the main
 #     file reads main + WAL.
 #   - The DCIM entry of an MP4. It is the directory entry on the FAT volume, not MP4 content, and a decoder
-#     cannot read the volume. The target stops with UNSUPPORTED_FORMAT here until the engine hands the directory
-#     entry over together with the file.
+#     cannot read the volume. The engine hands the entry over with the file (provenance.fat_directory_entry of
+#     the decoder context: directory, partition_byte_offset, entry_hex, lfn_entries); the record is built from
+#     it. Without it the target stops with UNSUPPORTED_FORMAT.
+#   - A symbolic link. It has no content; the engine hands its target over as provenance.link_target, and the
+#     record and its field are located as metadata of the entry (kind metadata, key link_target).
 from collections import Counter
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError
@@ -22,6 +25,7 @@ from cerberus_engine.plugin_runtime.contracts import DetectionBinding, Extractio
 
 from . import profile_ids
 from .parsing.common import FileRejected
+from .parsing.fat import FatError, entry_from_slots
 from .parsing.profiles import MANUFACTURER, PARSER_VERSION, PLUGIN_ID, PROFILES
 from .parsing.record import RECORD_KEY, UNSUPPORTED, raw_to_json
 
@@ -108,7 +112,9 @@ class _DecoderSource:
         self.notes.append(text)
 
     def link(self):
-        return None
+        provenance = self._input.context.provenance
+        target = provenance.get('link_target') if hasattr(provenance, 'get') else None
+        return target if isinstance(target, str) and target else None
 
     def has_role(self, role):
         return (self._target, role.lower()) in _KEPT
@@ -116,11 +122,32 @@ class _DecoderSource:
     def member_data(self, role):
         return _KEPT.get((self._target, role.lower()))
 
+    def _handed_entry(self):
+        provenance = self._input.context.provenance
+        given = provenance.get('fat_directory_entry') if hasattr(provenance, 'get') else None
+        if not hasattr(given, 'get'):
+            raise FileRejected(UNSUPPORTED, 'the engine handed over no FAT directory entry for this file')
+        return given
+
     def fat_entry(self):
-        raise FileRejected(UNSUPPORTED, 'the directory entry on the volume is not available to a file decoder')
+        given = self._handed_entry()
+        try:
+            offsets = [given['partition_byte_offset']] + [s['partition_byte_offset'] for s in given['lfn_entries']]
+            if any(type(o) is not int or o < 0 for o in offsets):
+                raise ValueError('an entry offset is not a byte offset')
+            slots = [(o, bytes.fromhex(s['entry_hex'])) for o, s in zip(offsets[1:], given['lfn_entries'])]
+            entry = entry_from_slots(bytes.fromhex(given['entry_hex']), offsets[0], slots)
+        except (KeyError, TypeError, ValueError) as ex:
+            raise FatError(f'entry handed over by the engine: {type(ex).__name__}: {ex}') from None
+        if self.name.lower() not in (entry.name.lower(), entry.short_name.lower()):
+            raise FatError(f'the entry handed over by the engine is the one of {entry.name}')
+        return entry
 
     def fat_directory(self):
-        return self.fat_entry()
+        directory = self._handed_entry().get('directory')
+        if not isinstance(directory, str) or not directory.startswith('/'):
+            raise FileRejected(UNSUPPORTED, 'the FAT directory entry handed over names no directory')
+        return directory
 
 
 def _read_all(decoder_input):
@@ -158,6 +185,13 @@ def _record_locator(locator):
                 'byte_length': locator['value_byte_end'] - locator['record_byte_start']}
     if 'table' in locator:
         return {'kind': 'sqlite', 'table': locator['table'], 'rowid': locator['rowid']}
+    if 'entry_attribute' in locator:
+        return _link_locator(locator)
+    if 'partition_byte_offset' in locator:
+        # a directory entry on the volume lies outside the content of the file: the byte range in the file is empty
+        return {'kind': 'fat_directory_entry', 'byte_offset': 0, 'byte_length': 0, 'directory': locator['directory'],
+                'partition_byte_offset': locator['partition_byte_offset'],
+                'lfn_partition_byte_offsets': list(locator['lfn_partition_byte_offsets'])}
     if 'plist_key_path' in locator:
         return {'kind': 'plist', 'path': locator['plist_key_path']}
     if 'plist_key' in locator:
@@ -175,6 +209,11 @@ def _record_locator(locator):
     raise FileRejected(UNSUPPORTED, f'record locator {sorted(locator)} has no form in the runtime contract')
 
 
+def _link_locator(locator):
+    """Locator of the target of a symbolic link: metadata of the entry, no position in a content stream."""
+    return {'kind': 'metadata', 'key': 'link_target', 'entry_attribute': locator['entry_attribute']}
+
+
 def _fields(raw):
     """The fields, captures and auxiliary values of one record as runtime fields, in the parser's order."""
     out, seen = [], Counter()
@@ -186,6 +225,8 @@ def _fields(raw):
             if f.get('source_semantics'):
                 context['source_semantics'] = f['source_semantics']
             locator = dict(f.get('locator') or {})
+            if 'entry_attribute' in locator:
+                locator = _link_locator(locator)
             common = {'field_path': path, 'data_type': f['value_type'], 'occurrence': seen[path], 'context': context}
             seen[path] += 1
             if f['field_status'] == 'error':
