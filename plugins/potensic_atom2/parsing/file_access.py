@@ -140,6 +140,8 @@ class EngineReader:
         link = loc.get('link_target')
         p = self._path(loc)
         is_file = link is None and p is not None and p.is_file()
+        if link is None and not is_file and size != 0:
+            raise FileNotFoundError(f'no working copy at {loc.get("work_relative_path")}')
         data = None
         if is_file and size != 0:
             with open(p, 'rb') as f:
@@ -155,11 +157,14 @@ class EngineReader:
     def volume(self, vfs_path_spec):
         """Returns (key, file object of the volume holding the entry, location, type indicator)."""
         from dfvfs.serializer.json_serializer import JsonPathSpecSerializer
-        spec = (self._locator(vfs_path_spec).get('metadata') or {}).get('path_spec')
+        metadata = self._locator(vfs_path_spec).get('metadata') or {}
+        spec = metadata.get('path_spec')
         if not spec or not spec.get('parent'):
             raise OSError('entry was not read from a file system volume')
         path_spec = JsonPathSpecSerializer.ReadSerialized(json.dumps(spec))
         key = path_spec.parent.comparable
         if key not in self._volumes:
             self._volumes[key] = resolver.Resolver.OpenFileObject(path_spec.parent, resolver_context=self._context)
-        return key, self._volumes[key], getattr(path_spec, 'location', None), path_spec.type_indicator
+        # A path spec that names the entry by identifier has no location; the engine keeps the path in the volume.
+        location = getattr(path_spec, 'location', None) or metadata.get('internal_path')
+        return key, self._volumes[key], location, path_spec.type_indicator

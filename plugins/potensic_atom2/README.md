@@ -28,6 +28,9 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   not parsed.
 - `file_access.py`: reads the files of a target. `DfvfsReader` opens `file_entry.vfs_path_spec` through dfVFS and
   holds the opened file systems for the whole run, so nested containers are not opened again for every file.
+  `EngineReader` reads an Evidence DB written by the engine: content from the working copy at
+  `work_relative_path` (a missing copy stops the target), a link from `link_target`, and for a file read from a
+  disk image the path inside the volume from `metadata.internal_path`.
 - `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
   `last_index`, link target, raw byte, RemoteID process line, SRT cues, `media_info` rows and DCIM directory entries.
 - `framelog.py`: Android FlightReplay (lv=2) and iOS FlightLogFiles (lv=0) type / length / payload frames. Frame
@@ -54,6 +57,7 @@ and the other records are unchanged. The whole input stops (`ParseFailed`, spec 
 cannot be found (unreadable XML / YAML / SQLite, unsupported `lv`) or a record passes the limits in `common.py`
 (1 Mi characters per log entry, objects nested 64 deep). A field missing from the source keeps the type the rule
 gives it. For SQLite targets `record_ref.snapshot.read_roles` lists the members the read used (main, WAL).
+Companion roles are matched without case: the engine writes `wal`, Evidence DBs built earlier have `WAL`.
 
 `record_id` is a SHA-256 over the file entry id, the file hash (the target fingerprint for SQLite) and the record
 locator, so identical copies in two acquisitions keep different ids. `profile_id`, `profile_revision` and the
@@ -177,6 +181,10 @@ and checks:
   nesting and size limits, wire checksum, masked data, SRT cue without body, unknown XML type, MMKV inner length).
   Each must either mark exactly one record with the expected status and code, leaving the rest as in the clean run,
   or stop the input with the expected code
+- `[engine DB] ...` (same file): four checks that give a real target the shape of an Evidence DB written by
+  the engine. Cache.db with its companion role in lower case reads the same records as with `WAL` (the main file
+  alone differs), a missing working copy stops the input with `INPUT_READ_FAILED`, an MP4 named by identifier
+  is found by `metadata.internal_path`, and without that path the input stops with `UNSUPPORTED_FORMAT`
 
 `tests/test_parsing.py` runs all fixtures.
 
