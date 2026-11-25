@@ -173,6 +173,54 @@ kind), basis keys and `reference_key` are listed in spec 8.7, the output file na
 python -m potensic_atom2.normalization <dir>/<run>.mapped.manifest.json --out <dir> [--run-id ID]
 ```
 
+## COMMON load (stage 4)
+
+`loading.load_file` reads a published final JSONL through its manifest and the mapped manifest next to it and
+stores it in the COMMON DB (`database/common/migrations`, `user_version` 4). The paths are those of Notion
+"JSONL과 COMMON DB 대응표"; the storage rules are 3-1, 3-5, 3-6, 4-1 and 4-2 of "정규화 규칙 정리(플러그인 3번)".
+
+- One `common_run` per parsing target (spec 8.6). `source_parse_run_id` is the parsing attempt the caller names
+  for the target; the executor records `parse_run` rows, the loader only reads their ids. A target that was
+  skipped has no run, a target that did not finish gets a `FAILED` run without rows.
+- A record is stored from two paths that share the rows of `normalization.row_plan`: columns that need no
+  conversion come from the mapped observations, the others from `normalization.records` as they are written
+  (no value is converted again). Both land in the same row under the same occurrence. A record without a stored
+  column gets no `source_record`.
+- `loading/rules.py`: storage form of a value loaded as mapped (text as it is, an integer identifier or code as its
+  exact decimal string, a number in a numeric column, any JSON value serialised once in a `_json` column), its
+  quality status (`valid` for columns with a unit and for counts, `preserved` for identifiers, codes and
+  compositions) and `control.event_role` by the columns of the row.
+- In a scalar text column a boolean is stored as `1` or `0` and a grouped value (several source fields mapped to
+  one column) as one JSON object keyed by its source field names, serialised like a `_json` column (integrated
+  spec 9.5). Four mapping rows take these forms: `request_result` of Android `CamRevExecuteAIParam` (boolean) and
+  iOS `cam_msg_0x68_rx` (grouped), `command_state` of Android `CameraAiControl` (grouped), `flight_state` of iOS
+  `飞机飞行状态变化` (boolean). COMMON migration 0004 checks the form in `behavior.flight_state`,
+  `control.request_result` and `control.command_state`. A list or a fraction has no form in a text column; such a
+  value is not stored and is listed in the load log (`LOAD_VALUE_NOT_STORABLE`).
+- Ids: `common_run_id`, `source_record_id`, `basis_id`, `aircraft_id` and `device_id` are UUIDv5 names. The run id
+  is derived from the normalization run, the hash of the final JSONL, the target and the parse run, so loading
+  the same file again reuses the runs and writes nothing; a file normalized again gets new runs. The JSONL ids
+  stay in `record_locator.handoff`, `definition_json.handoff.basis_ref` and `source_manifest_json`.
+- The whole file is one transaction. A version, hash, `record_seq` or schema mismatch stops the load with the
+  spec 10.1 error object and leaves the DB as it was. A record whose normalization contradicts the row
+  composition, or whose rows the DB rejects, is rolled back alone and counted in the load log.
+- `run_status`: `SUCCEEDED` when every column both paths gave was stored, `PARTIAL` when some record or value
+  was not stored or normalization recorded a failure (a column the rule keeps empty is not one), `FAILED` when
+  nothing was stored because of that or the target did not finish.
+- Load log: `<normalization run id>.common_load.json` next to the manifest (`cerberus.common_load.v1`), with the
+  run of every target, its row counts and the first entries of each code.
+
+`analysis_input` is not written: no analysis key is registered for Atom2, and a line that carries analysis
+results is refused. Links to aircraft and device rows stay NULL, as normalization leaves them.
+
+```
+python -m potensic_atom2.loading <dir>/<run>.normalized.manifest.json --common <common.db> (--evidence <evidence.db> | --parse-runs <json>)
+```
+
+`--evidence` takes the latest `parse_run` of each target from the Evidence DB; `--parse-runs` names a JSON object
+`{target_id: parse_run_id}`. The exit code is 1 when the load stopped or a run ended `FAILED`, otherwise 0; what a
+`PARTIAL` run left out is in the load log.
+
 ## Test set and harness
 
 The test set is kept outside the repo (real acquisitions). Point the harness at it with `--testset` or
@@ -262,3 +310,46 @@ and checks:
   gap, file that differs from its manifest, missing file) give the error object and publish nothing
 
 `tests/test_normalization.py` runs all fixtures.
+
+`tests/loading_harness.py` (same options, `--keep-db <path>` copies the COMMON DB of the run) runs `parse_and_map`,
+`normalize_file` and `load_file` on every fixture, all into one COMMON DB, and checks:
+
+- `[run]`, `[DB] 제약과 다른 증거`: one run per attempted target; foreign keys and integrity hold; the rows of the
+  evidence loaded before are unchanged. The harness writes the `parse_run` rows the executor would record into a
+  copy of the Evidence DB
+- `[common_run] 대응표와 Evidence 연결`: references, versions, status, config hash and the `inputs`, `files`,
+  `handoff_inputs` and `normalization` paths of `source_manifest_json`; every run leads back to its `parse_run`,
+  `file_entry` and `input_source` (spec 9.4)
+- `[source_record] 대응표`, `[value_basis] 기준`: one row per record with a stored result and no other; the keys of
+  `record_locator`; every basis of the lines once per run, with the JSONL `basis_ref` kept in its definition
+- `[결과 행] 정규화 결과와 그대로 저장`: every column of every row. Columns of `normalization.records` equal the
+  final JSONL (value, quality, links, auxiliary columns); columns loaded as mapped equal the observation in the
+  storage form typed again in `tests/notion_loading.py`; rows and occurrences equal the row rule of 3-5 composed
+  a second time in the harness; no row is left that no line accounts for
+- `[표현 규칙] 참/거짓과 묶음 값 N행`: the booleans and grouped values that go to a text column come from exactly
+  the rows listed in `notion_loading.py` and are stored as `1`/`0` or one JSON object; the DB refuses the words
+  `true` and `false` and a broken object in the three checked columns
+- `[형식 밖의 값]`: on Android `FlightRevState` lines, the words `true` and `False` and a broken object in
+  `flight_state` are refused by the DB, so the record is not stored and is counted as `STORE_WRITE_FAILED`; a
+  list or a fraction there leaves out the value alone (`LOAD_VALUE_NOT_STORABLE`); the other records stay as in
+  the clean load
+- `[Notion 예시]`: PTSC_0014.SRT lines 677-679 and iOS 10.txt frame 2261 as rows of the DB
+- `[rerun]`, `[새 실행]`: loading the same file again, through the command line with the parse runs read from the
+  Evidence DB (the latest attempt of each target), reuses every run and changes no row; a file normalized again
+  gets new runs and leaves the first ones as they were
+- `[상태] ...`: run states the fixtures do not produce. A target that was not parsed to its end keeps a `FAILED`
+  run without rows (exit code 1); a parsed target without records has a `SUCCEEDED` run without rows and a
+  skipped target has none; an input whose platform was not confirmed keeps `source_record.platform` NULL; a
+  record whose parent is stored earlier in the run is linked by `parent_record_id`, and a record whose parent is
+  not in the run is not stored (no Atom2 profile has parent records, so two lines are changed for this)
+- `[changed] ...`: six real lines with one line changed after normalization (valid value of another type or
+  without a value, unavailable without a reason, a value the DB constraint rejects, a result under another
+  occurrence or missing, a basis missing or defined differently, a record normalization refused, an analysis
+  result, a count below zero or given as text, an observation changed after normalization); only that record is
+  left out or loses the column, the run is `PARTIAL` and the load log names the code
+- `[stopped] ...`: inputs that must stop the load (unknown manifest version, other normalization rules, file that
+  differs from its manifest, cut line, `record_seq` gap, missing mapped manifest or file, no `parse_run` for a
+  target, COMMON DB of an older schema) give the error object and write no row and no load log
+- `[공용 DB] 증거별 실행`: the runs of all fixtures share one DB and no id repeats
+
+`tests/test_loading.py` runs all fixtures.
