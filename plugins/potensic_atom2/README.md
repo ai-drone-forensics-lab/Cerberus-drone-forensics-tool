@@ -95,6 +95,33 @@ locator, so identical copies in two acquisitions keep different ids. `profile_id
 python -m potensic_atom2.parsing <evidence_detected.db> [--out records.jsonl]
 ```
 
+## Mapping (stage 2)
+
+`pipeline.parse_and_map` parses every READY target, maps each record in memory and writes one mapped JSONL
+(`cerberus.mapped.v4`, `normalization` = null) with a manifest. The Evidence DB is only read; `parse_run` rows are
+left to the executor, which finds per-target status, record count, record_seq range and error object in the manifest.
+
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 41 Android, 28 iOS
+  rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
+  `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
+- `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
+  repeated field. Raw value, type and encoding are those of the parsed field; rows with several fields give one
+  `component_object` whose names are the ones written in the table. 보류 rows, unmet row conditions, missing or
+  null source fields and fields that could not be read give no observation and one issue each (unread fields point
+  to the parsing error through `cause_issue_ids`). The issue codes are listed in spec 10.4.
+- Record status: `mapped`, `partial` (some observation plus an unread or incomplete source), `unmapped`,
+  `upstream_error` (record not parsed, or every mapped source unread) and `error` (the mapper raised; the line keeps
+  the parsed record).
+- `mapping/jsonl.py`: UTF-8 without BOM, one object per line, LF. Lines go to `<name>.partial`, the file is
+  re-read and compared, then renamed; the manifest (`cerberus.mapped_manifest.v1`, spec 8.6) follows the same way.
+- Android `app_id` comes from the `Package [...]` block of `meta/dumpsys_package.txt` (acquisition metadata).
+- `model` is `Atom2` for aircraft inputs and the app flight logs, null for app data that does not identify the
+  aircraft (`parsing/profiles.py`). `analysis_observations` is always empty: no analysis key is registered for Atom2.
+
+```
+python -m potensic_atom2.pipeline <evidence_detected.db> --out <dir> [--run-id ID]
+```
+
 ## Test set and harness
 
 The test set is kept outside the repo (real acquisitions). Point the harness at it with `--testset` or
@@ -146,3 +173,18 @@ and checks:
   or stop the input with the expected code
 
 `tests/test_parsing.py` runs all fixtures.
+
+`tests/mapping_harness.py` (same options) runs `parse_and_map` on every fixture and checks:
+
+- `[run]`, `[file] JSONL과 manifest`: all READY targets parsed; UTF-8, LF, no duplicate keys or blank lines; hash,
+  size, count and target record ranges equal the manifest; no `.partial` left
+- `[contract] JSONL 필드`: the 17 top-level fields, observation and issue objects, id uniqueness, status rules
+- `[stage 1 preserved]`: `record_ref` and `parsed_snapshot` of every line equal a fresh parse of the same target
+- `[Notion 매핑표 N행]`: per record, the observations equal what the table re-typed in `tests/notion_mapping.py`
+  gives; nothing outside the 넣음 rows is mapped; every 보류 row leaves an issue with its reason
+- `[Notion 예시]`: the two example records of the Notion page (PTSC_0014.SRT lines 677-679, iOS 10.txt frame 2261)
+- `[rerun]`: the same run id gives a byte-identical file
+- `[damaged] ...`: unread source values, a cut frame, a failing wire checksum, an input that stops and a mapper
+  that raises; only the affected line changes and it carries the expected status
+
+`tests/test_mapping.py` runs all fixtures.
