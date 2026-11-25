@@ -89,6 +89,8 @@ def _execution_snapshot(connection, target_id):
 
 def _parser_context(value):
     metadata = json.loads(value) if value else {}
+    if not isinstance(metadata, dict):
+        raise _error("INPUT_TARGET_INVALID", "Parser provenance must be an object.")
     context = metadata.get("parser_context", {}) if isinstance(metadata, dict) else {}
     if not isinstance(context, dict) or not isinstance(context.get("provenance", {}), dict):
         raise _error("INPUT_TARGET_INVALID", "Parser provenance must be an object.")
