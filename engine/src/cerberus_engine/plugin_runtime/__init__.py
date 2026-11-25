@@ -43,10 +43,10 @@ class PluginRegistry:
                     or not binding.artifact_key.strip()
                     or any(value is not None and (not isinstance(value, str) or not value.strip())
                            for value in (binding.format_version, binding.aircraft_model, binding.manufacturer,
-                                         binding.data_format))):
+                                         binding.data_format, binding.format_variant))):
                 raise fail("PLUGIN_INVALID_CONTRACT", "Detection binding metadata is invalid.", "plugin_runtime")
             model = binding.aircraft_model.casefold().removeprefix("dji ") if binding.aircraft_model else None
-            selector = (binding.artifact_key, binding.format_version, model, binding.data_format)
+            selector = (binding.artifact_key, binding.format_version, model, binding.data_format, binding.format_variant)
             if selector in selectors:
                 raise fail("PLUGIN_INVALID_CONTRACT", "Duplicate detection selectors are not allowed.", "plugin_runtime")
             selectors.add(selector)

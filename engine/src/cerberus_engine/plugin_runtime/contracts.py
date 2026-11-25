@@ -27,6 +27,7 @@ class DetectionBinding:
     manufacturer: str | None = None
     companions: tuple[CompanionBinding, ...] = ()
     data_format: str | None = None
+    format_variant: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "companions", tuple(self.companions))
