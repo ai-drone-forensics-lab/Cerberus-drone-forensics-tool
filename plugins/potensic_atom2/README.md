@@ -31,6 +31,13 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   `EngineReader` reads an Evidence DB written by the engine: content from the working copy at
   `work_relative_path` (a missing copy stops the target), a link from `link_target`, and for a file read from a
   disk image the path inside the volume from `metadata.internal_path`.
+- `../plugin.py`: entry for the common parser runtime of the engine. `get_plugins()` returns one profile per
+  parsing profile: the detection rule it is bound to (POT01 to POT23, with `data_format`, `format_variant` or
+  `format_version` where one rule holds several profiles) and a file decoder that runs the profile parser on the
+  bytes the runtime hands over and returns its records as runtime records. A file decoder gets the content of
+  one file, so two rules are limited there: the WAL of a SQLite target is taken from the companion paths of the
+  runtime's source object (the decoder input has no accessor yet), and the DCIM entry of an MP4, which is read
+  from the FAT volume, stops the target with `UNSUPPORTED_FORMAT`. The plugin's own runner reads both.
 - `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
   `last_index`, link target, raw byte, RemoteID process line, SRT cues, `media_info` rows and DCIM directory entries.
 - `framelog.py`: Android FlightReplay (lv=2) and iOS FlightLogFiles (lv=0) type / length / payload frames. Frame
@@ -186,7 +193,8 @@ and checks:
   alone differs), a missing working copy stops the input with `INPUT_READ_FAILED`, an MP4 named by identifier
   is found by `metadata.internal_path`, and without that path the input stops with `UNSUPPORTED_FORMAT`
 
-`tests/test_parsing.py` runs all fixtures.
+`tests/test_parsing.py` runs all fixtures. `tests/test_plugin_entry.py` loads `plugin.py` through the runtime when the
+engine's common parser is importable and is skipped otherwise.
 
 `tests/mapping_harness.py` (same options) runs `parse_and_map` on every fixture and checks:
 
