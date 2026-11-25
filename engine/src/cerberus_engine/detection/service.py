@@ -260,24 +260,28 @@ def prepare_parsing_input(case: CaseSession, input_source_id: UUID | str) -> Pre
         targets = load_ready_targets(database, case.case_id, input_id)
     if not targets:
         return None
-    try:
-        workspace, restored = _current_workspace(case, database, input_id)
-    except (OSError, ValueError) as error:
-        block_unprepared_targets(database, case.case_id, input_id, [
-            _preparation_failure(target, "WORKSPACE_RESTORE_FAILED", str(error)) for target, _ in targets
-        ])
-        return None
-    if restored:
-        targets = load_ready_targets(database, case.case_id, input_id)
-        if not targets:
-            return None
-    _, recovery_errors = _recover_working_copies(case, input_id, workspace, (
-        (member["file_entry_id"], member["work_relative_path"])
-        for _, members in targets for member in members if (
-            member["access_state"] == "READY" and member["sha256"] is not None
-            and member["sha256"] == member["content_hash_snapshot"]
-        )
-    ))
+    workspace = case.workspace_path
+    recovery_errors = {}
+    byte_targets = [target for target, _ in targets if target["data_format"] != "symlink"]
+    if byte_targets:
+        try:
+            workspace, restored = _current_workspace(case, database, input_id)
+        except (OSError, ValueError) as error:
+            block_unprepared_targets(database, case.case_id, input_id, [
+                _preparation_failure(target, "WORKSPACE_RESTORE_FAILED", str(error)) for target in byte_targets
+            ])
+            targets = [(target, members) for target, members in targets if target["data_format"] == "symlink"]
+        else:
+            if restored:
+                targets = load_ready_targets(database, case.case_id, input_id)
+            _, recovery_errors = _recover_working_copies(case, input_id, workspace, (
+                (member["file_entry_id"], member["work_relative_path"])
+                for target, members in targets if target["data_format"] != "symlink"
+                for member in members if (
+                    member["access_state"] == "READY" and member["sha256"] is not None
+                    and member["sha256"] == member["content_hash_snapshot"]
+                )
+            ))
     prepared_targets = []
     failures = []
     for target, members in targets:
@@ -288,7 +292,7 @@ def prepare_parsing_input(case: CaseSession, input_source_id: UUID | str) -> Pre
             ))
             continue
         try:
-            files = tuple(_target_file(workspace, member) for member in members)
+            files = _target_files(workspace, target, members)
         except _RequiredFileUnavailable as error:
             basis = recovery_errors.get(error.file_id)
             failures.append(_preparation_failure(
@@ -928,7 +932,8 @@ def _inspect_candidate(
         return _outcome(file, detail, "UNSUPPORTED", reason)
     if probe.status == "unknown":
         return _outcome(file, detail, "UNCONFIRMED", "FORMAT_UNCONFIRMED")
-    if file.entry_type != "file":
+    link_target = file.link_target if probe.format == "symlink" else None
+    if file.entry_type != "file" and link_target is None:
         return _outcome(file, detail, "BLOCKED", "METADATA_ONLY_ARTIFACT")
 
     model_observation = input_conditions.get(rule.model_condition) if rule.model_condition else None
@@ -937,9 +942,17 @@ def _inspect_candidate(
         rule.key, probe.version, aircraft_model, profiles, available_profiles, model_observation=model_observation,
         data_format=probe.format, format_variant=format_variant,
     )
-    members, relations, gaps = _companions(
-        file, rule.companions, profile.companions if profile is not None else (), probe, inventory, workspace, siblings,
-    )
+    profile_companions = profile.companions if profile is not None else ()
+    if link_target is None:
+        members, relations, gaps = _companions(
+            file, rule.companions, profile_companions, probe, inventory, workspace, siblings,
+        )
+    else:
+        if profile_issue is None and (rule.companions or profile_companions):
+            detail["basis"] = "Symbolic link targets cannot include companion files."
+            return _outcome(file, detail, "BLOCKED", "ARTIFACT_CONDITIONS_PENDING")
+        detail["link_target"] = link_target
+        members, relations, gaps = [_member(file, "primary", True)], [], []
     detail.update(
         aircraft_model_hint=aircraft_model,
         profile_candidates=profile_candidates,
@@ -966,13 +979,14 @@ def _inspect_candidate(
         detail["hold_kinds"] = [(model_observation or {}).get("hold_kind", "input_evidence")]
     elif profile_issue == "MODEL_INCOMPATIBLE":
         detail["basis"] = "The verified aircraft model does not match the available profile."
-    if profile is None:
+    if profile is None or (link_target is not None and status != "READY"):
         return _outcome(file, detail, status, reason, relations=relations)
 
     profile_model = profile.aircraft_model
     model = confirmed_model or profile_model
     fingerprint = _fingerprint(inventory.input_source_id, profile, probe, members,
-                               confirmed_model if confirmed_model != profile_model else None)
+                               confirmed_model if confirmed_model != profile_model else None,
+                               link_target=link_target)
     target = {
         "manufacturer": profile.manufacturer,
         "device_model": model,
@@ -986,6 +1000,8 @@ def _inspect_candidate(
         "target_fingerprint": fingerprint,
         "files": members,
     }
+    if link_target is not None:
+        target["link_target"] = link_target
     return _outcome(file, detail, status, reason, target=target, relations=relations)
 
 
@@ -1113,7 +1129,7 @@ def _verified_siblings(
 
 def _fingerprint(
     input_id: UUID, profile: ParserProfile, probe: FormatProbe, members: list[dict],
-    changed_model: str | None = None,
+    changed_model: str | None = None, *, link_target: str | None = None,
 ) -> str:
     files = [
         (str(member["file_entry_id"]), member["file_role"], member["is_required"], member["content_hash_snapshot"])
@@ -1124,19 +1140,36 @@ def _fingerprint(
     ]
     if changed_model is not None:
         identity.append(changed_model)
+    if link_target is not None:
+        identity.append({"link_target": link_target})
     return hashlib.sha256(_json(identity).encode("utf-8")).hexdigest()
 
 
-def _target_file(workspace: Path, member: dict) -> TargetFile:
+def _target_files(workspace: Path, target: dict, members: list[dict]) -> tuple[TargetFile, ...]:
+    if target["data_format"] != "symlink":
+        return tuple(_target_file(workspace, member) for member in members)
+    member = members[0]
+    if (
+        len(members) != 1 or member["file_role"] != "primary" or not member["is_required"]
+        or member["content_hash_snapshot"] is not None or member["link_target"] is None
+        or member["link_target"] != target["decision_detail"].get("link_target")
+    ):
+        raise _RequiredFileUnavailable(member["file_entry_id"], member["original_path"])
+    return (_target_file(workspace, member, link_member=True),)
+
+
+def _target_file(workspace: Path, member: dict, *, link_member: bool = False) -> TargetFile:
     required = bool(member["is_required"])
     work_path = None
-    try:
-        if member["access_state"] != "READY" or member["sha256"] != member["content_hash_snapshot"]:
-            raise OSError("The file no longer matches the target snapshot.")
-        work_path = _working_file(workspace, member["work_relative_path"])
-    except (OSError, ValueError) as error:
-        if required:
-            raise _RequiredFileUnavailable(member["file_entry_id"], member["original_path"]) from error
+    if not link_member:
+        try:
+            if (member["access_state"] != "READY" or member["sha256"] is None
+                    or member["sha256"] != member["content_hash_snapshot"]):
+                raise OSError("The file no longer matches the target snapshot.")
+            work_path = _working_file(workspace, member["work_relative_path"])
+        except (OSError, ValueError) as error:
+            if required:
+                raise _RequiredFileUnavailable(member["file_entry_id"], member["original_path"]) from error
     locator = member["locator"].copy()
     locator.pop("work_relative_path", None)
     return TargetFile(

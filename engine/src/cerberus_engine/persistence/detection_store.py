@@ -65,11 +65,21 @@ def _object(value: str | None) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _registered_link_target(row: sqlite3.Row, locator: dict) -> str | None:
+    target = locator.get("link_target")
+    if (
+        row["entry_type"] in {"link", "symlink"} and row["access_state"] == "NOT_FOLLOWED"
+        and row["hash_status"] == "NOT_APPLICABLE" and row["sha256"] is None and row["size_bytes"] is None
+        and locator.get("work_relative_path") is None and isinstance(target, str) and target and "\0" not in target
+    ):
+        return target
+    return None
+
+
 def _inventory_file(row: sqlite3.Row, locator: dict) -> InventoryFile:
     original_path = locator.get("original_path")
     work_relative_path = locator.get("work_relative_path")
     error = locator.get("error")
-    link_target = locator.get("link_target")
     metadata = locator.get("metadata")
     restored = locator.get("restored_filesystem_metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
@@ -87,7 +97,7 @@ def _inventory_file(row: sqlite3.Row, locator: dict) -> InventoryFile:
         metadata=metadata,
         size_bytes=row["size_bytes"],
         modified_at=locator.get("modified_at") if isinstance(locator.get("modified_at"), str) else None,
-        link_target=link_target if isinstance(link_target, str) else None,
+        link_target=_registered_link_target(row, locator),
     )
 
 
@@ -104,7 +114,8 @@ def load_inventory(path: Path, case_id: UUID, input_id: UUID) -> DetectionInvent
 
         files = {}
         for row in db.execute(
-            """SELECT file_entry_id, parent_file_id, entry_type, logical_path, vfs_path_spec, access_state, sha256, size_bytes
+            """SELECT file_entry_id, parent_file_id, entry_type, logical_path, vfs_path_spec,
+                      access_state, hash_status, sha256, size_bytes
                FROM file_entry WHERE input_source_id = ?""",
             (input_id.bytes,),
         ):
@@ -275,7 +286,8 @@ def _latest_detection(db: sqlite3.Connection, case_id: UUID, input_id: UUID) -> 
 
 def _file_state(db: sqlite3.Connection, input_id: UUID, file_id: UUID) -> sqlite3.Row:
     row = db.execute(
-        "SELECT sha256, access_state FROM file_entry WHERE input_source_id = ? AND file_entry_id = ?",
+        """SELECT sha256, access_state, entry_type, hash_status, size_bytes, vfs_path_spec
+           FROM file_entry WHERE input_source_id = ? AND file_entry_id = ?""",
         (input_id.bytes, file_id.bytes),
     ).fetchone()
     if row is None:
@@ -287,6 +299,9 @@ def _target_members(
     db: sqlite3.Connection, input_id: UUID, target: dict,
 ) -> dict[tuple[bytes, str], tuple[int, str | None]]:
     members = {}
+    link_input = target["data_format"] == "symlink"
+    if link_input and (target["target_status"] != "READY" or len(target["files"]) != 1):
+        raise ValueError("A symbolic link target must be ready with one primary member.")
     for member in target["files"]:
         file_id = member["file_entry_id"]
         snapshot = member["content_hash_snapshot"]
@@ -296,7 +311,12 @@ def _target_members(
         state = _file_state(db, input_id, file_id)
         if state["sha256"] != snapshot:
             raise ValueError(f"The recorded hash changed for detection file {file_id}.")
-        if target["target_status"] == "READY" and required and (snapshot is None or state["access_state"] != "READY"):
+        if link_input:
+            link_target = _registered_link_target(state, _object(state["vfs_path_spec"]))
+            if (member["file_role"] != "primary" or not required or link_target is None
+                    or link_target != target.get("link_target")):
+                raise ValueError(f"The registered symbolic link {file_id} does not match the target snapshot.")
+        elif target["target_status"] == "READY" and required and (snapshot is None or state["access_state"] != "READY"):
             raise ValueError(f"Required file {file_id} is unavailable for a ready target.")
         key = (file_id.bytes, member["file_role"])
         value = (int(required), snapshot)
@@ -534,7 +554,7 @@ def load_ready_targets(path: Path, case_id: UUID, input_id: UUID) -> list[tuple[
             for member in db.execute(
                 """SELECT m.target_file_id, m.file_role, m.is_required, m.content_hash_snapshot,
                           f.file_entry_id, f.input_source_id, f.parent_file_id, f.entry_type, f.logical_path,
-                          f.vfs_path_spec, f.access_state, f.sha256, f.size_bytes,
+                          f.vfs_path_spec, f.access_state, f.hash_status, f.sha256, f.size_bytes,
                           (
                               SELECT a.event_detail FROM audit_event AS a
                               WHERE a.file_entry_id = f.file_entry_id AND a.case_id = ?
@@ -555,6 +575,7 @@ def load_ready_targets(path: Path, case_id: UUID, input_id: UUID) -> list[tuple[
                     "file_entry_id": file.file_id,
                     "parent_id": file.parent_id,
                     "entry_type": file.entry_type,
+                    "link_target": file.link_target,
                     "file_role": member["file_role"],
                     "is_required": bool(member["is_required"]),
                     "content_hash_snapshot": member["content_hash_snapshot"],
