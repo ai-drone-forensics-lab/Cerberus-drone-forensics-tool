@@ -4,7 +4,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.1.0'
+MAPPING_VERSION = '0.2.0'
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,8 @@ RULES = (
     _r('android.app_log', 'App版本号', 'app_version', 'App版本号'),
     _r('android.app_log', 'FlightRevGps', 'raw_latitude', _GPS + 'lat'),
     _r('android.app_log', 'FlightRevGps', 'raw_longitude', _GPS + 'lng'),
-    _r('android.app_log', 'FlightRevGps', 'raw_altitude', _GPS + 'altitude'),
+    # the height above the takeoff point; altitude (mm above mean sea level) is left unmapped
+    _r('android.app_log', 'FlightRevGps', 'raw_altitude', _GPS + 'verticalDistance'),
     _r('android.app_log', 'FlightRevGps', 'raw_satellite_count', _GPS + 'satellitesNum'),
     _r('android.app_log', 'FlightRevGps', 'roll', _GPS + 'angleOfRoll'),
     _r('android.app_log', 'FlightRevGps', 'pitch', _GPS + 'angleOfPitch'),

@@ -50,7 +50,7 @@ ROWS = {
         ('android.app_log', 'App版本号', 'App版本号', 'app_version', None),
         ('android.app_log', 'FlightRevGps', 'FlightRevGps.lat', 'raw_latitude', None),
         ('android.app_log', 'FlightRevGps', 'FlightRevGps.lng', 'raw_longitude', None),
-        ('android.app_log', 'FlightRevGps', 'FlightRevGps.altitude', 'raw_altitude', None),
+        ('android.app_log', 'FlightRevGps', 'FlightRevGps.verticalDistance', 'raw_altitude', None),
         ('android.app_log', 'FlightRevGps', 'FlightRevGps.satellitesNum', 'raw_satellite_count', None),
         ('android.app_log', 'FlightRevGps', 'FlightRevGps.angleOfRoll', 'roll', None),
         ('android.app_log', 'FlightRevGps', 'FlightRevGps.angleOfPitch', 'pitch', None),
