@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import notion_mapping as NM  # noqa: E402
 import notion_normalization as N  # noqa: E402
+from engine_targets import detected_db  # noqa: E402
 from mapping_harness import kind_of, load_line  # noqa: E402
 from parsing_harness import FIXTURES, Report  # noqa: E402
 import potensic_atom2.normalization.normalizer as Z  # noqa: E402
@@ -309,7 +310,7 @@ def read_json(path):
 
 
 def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
-    con = sqlite3.connect(f'file:{fdir / "evidence_detected.db"}?mode=ro', uri=True)
+    con = sqlite3.connect(f'file:{detected_db(fdir)}?mode=ro', uri=True)
     out, run_id = work / fixture, f'harness-norm-{fixture}'
     mapped = parse_and_map(con, reader, out, f'harness-{fixture}')
     mapped_path = out / mapped['file']['name']
@@ -700,7 +701,7 @@ def main(argv=None):
     testset = Path(args.testset)
     if not (testset / 'aircraft-001' / 'manifest.json').exists():
         sys.exit(f'test set not found: {testset}')
-    from potensic_atom2.detection.file_access import DfvfsReader
+    from potensic_atom2.parsing.file_access import DfvfsReader
     reader, rep = DfvfsReader(), Report()
     columns = value_columns(common_db())
     work = Path(tempfile.mkdtemp(prefix='atom2norm_'))
