@@ -35,9 +35,11 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   parsing profile: the detection rule it is bound to (POT01 to POT23, with `data_format`, `format_variant` or
   `format_version` where one rule holds several profiles) and a file decoder that runs the profile parser on the
   bytes the runtime hands over and returns its records as runtime records. A file decoder gets the content of
-  one file, so two rules are limited there: the WAL of a SQLite target is taken from the companion paths of the
-  runtime's source object (the decoder input has no accessor yet), and the DCIM entry of an MP4, which is read
-  from the FAT volume, stops the target with `UNSUPPORTED_FORMAT`. The plugin's own runner reads both.
+  one file. The WAL of a SQLite target therefore has an extraction of its own, listed first: its decoder keeps the
+  bytes and returns no records, and the decoder of the main file reads main + WAL. The DCIM entry of an MP4, read
+  from the FAT volume, stops the target with `UNSUPPORTED_FORMAT` until the engine hands the entry over.
+  Every record carries the parser's own record as text in its context (`atom2_record`), which
+  `pipeline.EngineRecords` (stage 2) maps without parsing the file again.
 - `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
   `last_index`, link target, raw byte, RemoteID process line, SRT cues, `media_info` rows and DCIM directory entries.
 - `framelog.py`: Android FlightReplay (lv=2) and iOS FlightLogFiles (lv=0) type / length / payload frames. Frame

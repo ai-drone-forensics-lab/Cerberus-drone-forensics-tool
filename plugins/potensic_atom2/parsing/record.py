@@ -113,6 +113,23 @@ class RawRecord:
                                           array_index=array_index))
 
 
+# Key of the record context in which a record of the engine's common parser carries the parser's own record.
+RECORD_KEY = 'atom2_record'
+
+
+def raw_to_json(raw):
+    """A RawRecord as text. raw_from_json gives back a record that finish() turns into the same ParsedRecord."""
+    return canonical({'kind': raw.kind, 'locator': raw.locator, 'fields': raw.fields, 'captures': raw.captures,
+                      'auxiliary': raw.auxiliary, 'structure': raw.structure, 'status': raw.status,
+                      'problems': [[p.code, p.message, p.field_path, p.locator, p.severity] for p in raw.problems]})
+
+
+def raw_from_json(text):
+    d = json.loads(text)
+    return RawRecord(d['kind'], d['locator'], d['fields'], d['captures'], d['auxiliary'],
+                     [Problem(*p) for p in d['problems']], d['structure'], d['status'])
+
+
 @dataclass(frozen=True)
 class ParsedRecord:
     """Read-only record handed to the mapper. Each access returns a fresh copy."""

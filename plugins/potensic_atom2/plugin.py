@@ -4,16 +4,17 @@
 # decoder of the target's profile. The decoder runs the profile parser of this plugin (parsing/) on the bytes the
 # runtime hands over and returns its records in the runtime's record form. The detection bindings name the
 # detection rule each profile belongs to, so the engine writes the profile id into parsing_target.profile_key.
+# Every record also carries the parser's own record as text in its context (RECORD_KEY); pipeline.EngineRecords
+# takes it from there and continues with mapping, so the files are not parsed a second time.
 #
 # A file decoder receives the content of one file. Two reading rules need more than that:
-#   - A SQLite file read with its WAL. The decoder input has no accessor for companion files yet, so the WAL is
-#     taken from the companion paths of the runtime's source object. When they cannot be reached the target stops;
-#     the main file is never read alone in place of main + WAL.
+#   - A SQLite file read with its WAL. The WAL member has an extraction of its own, listed before the one of the
+#     main file: its decoder keeps the bytes for the target and returns no records, and the decoder of the main
+#     file reads main + WAL.
 #   - The DCIM entry of an MP4. It is the directory entry on the FAT volume, not MP4 content, and a decoder
-#     cannot read the volume. The target stops with UNSUPPORTED_FORMAT here; the plugin's own runner
-#     (parsing/runner.py with EngineReader) reads it.
+#     cannot read the volume. The target stops with UNSUPPORTED_FORMAT here until the engine hands the directory
+#     entry over together with the file.
 from collections import Counter
-from pathlib import Path
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError
 from cerberus_engine.parsing.models import MISSING, ParsedField, ReadRecord
@@ -21,10 +22,9 @@ from cerberus_engine.plugin_runtime.contracts import DetectionBinding, Extractio
 
 from . import profile_ids
 from .parsing.common import FileRejected
-from .parsing.profiles import MANUFACTURER, PARSER_VERSION, PROFILES
-from .parsing.record import UNSUPPORTED
+from .parsing.profiles import MANUFACTURER, PARSER_VERSION, PLUGIN_ID, PROFILES
+from .parsing.record import RECORD_KEY, UNSUPPORTED, raw_to_json
 
-PLUGIN_ID = 'potensic_atom2'
 MODULE = 'potensic_atom2.parsing'
 OUTPUT_CONTRACT = 'cerberus-parsed-record-draft-v1'
 MODEL = 'Potensic Atom2'
@@ -73,8 +73,10 @@ RECORD_KIND = {
     'ios.cache_db': 'cfurl_cache_response_row',
 }
 
-# Companion files of the SQLite targets: name used here -> file role the engine writes in target_file.
-COMPANIONS = {'wal': 'wal', 'shm': 'shm', 'journal': 'journal'}
+# File role of the WAL member in target_file, as the engine writes it.
+WAL_ROLE = 'wal'
+# (target id, role) -> bytes of a companion file, kept between the decoder of the companion and the one of the main file
+_KEPT = {}
 
 ENCODING = {'native': 'json', 'int_decimal': 'json-number-lexeme', 'ieee754_bits': 'hex', 'binary_base64': 'base64'}
 STATE = {'present': 'present', 'explicit_null': 'null', 'missing': 'absent'}
@@ -85,6 +87,7 @@ class _DecoderSource:
 
     def __init__(self, decoder_input):
         self._input = decoder_input
+        self._target = decoder_input.context.target_id
         path = decoder_input.context.logical_path.replace(chr(92), '/')
         self.name = path.rsplit('/', 1)[-1].rsplit('!', 1)[-1]
         self.notes = []
@@ -92,16 +95,7 @@ class _DecoderSource:
 
     def data(self):
         if self._data is None:
-            chunks = []
-            with self._input.open() as cursor:
-                remaining = cursor.size
-                while remaining:
-                    chunk = cursor.read(min(remaining, CHUNK))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    remaining -= len(chunk)
-            self._data = b''.join(chunks)
+            self._data = _read_all(self._input)
         return self._data
 
     def read(self, size):
@@ -116,18 +110,11 @@ class _DecoderSource:
     def link(self):
         return None
 
-    def _companions(self):
-        paths = getattr(getattr(self._input, '_source', None), 'companions', None)
-        if paths is None:
-            raise FileRejected(UNSUPPORTED, 'the decoder input gives no access to companion files')
-        return paths
-
     def has_role(self, role):
-        return any(name.lower() == role.lower() for name in self._companions())
+        return (self._target, role.lower()) in _KEPT
 
     def member_data(self, role):
-        path = next((p for name, p in self._companions().items() if name.lower() == role.lower()), None)
-        return None if path is None else Path(path).read_bytes()
+        return _KEPT.get((self._target, role.lower()))
 
     def fat_entry(self):
         raise FileRejected(UNSUPPORTED, 'the directory entry on the volume is not available to a file decoder')
@@ -136,8 +123,29 @@ class _DecoderSource:
         return self.fat_entry()
 
 
+def _read_all(decoder_input):
+    chunks = []
+    with decoder_input.open() as cursor:
+        remaining = cursor.size
+        while remaining:
+            chunk = cursor.read(min(remaining, CHUNK))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    return b''.join(chunks)
+
+
+def _keep(role):
+    """Decoder of a companion file: keeps its bytes for the decoder of the main file and returns no records."""
+    def decode(decoder_input):
+        _KEPT[(decoder_input.context.target_id, role)] = _read_all(decoder_input)
+        return ()
+    return decode
+
+
 def _record_locator(locator):
-    """The record locator in a form the runtime accepts. The parser's own locator stays in the record context."""
+    """The record locator in a form the runtime accepts. The parser's own locator is in the record context."""
     if 'file_byte_start' in locator:
         out = {'kind': 'text', 'byte_offset': locator['file_byte_start'],
                'byte_length': locator['file_byte_end'] - locator['file_byte_start']}
@@ -198,16 +206,8 @@ def _fields(raw):
 
 
 def _read_record(raw, sequence):
-    context = {'parser_locator': raw.locator}
-    if raw.structure:
-        context['structure'] = raw.structure
-    if raw.status:
-        context['parse_status'] = raw.status
-    if raw.problems:
-        context['problems'] = [{'code': p.code, 'message': p.message, 'field_path': p.field_path,
-                                'severity': p.severity} for p in raw.problems]
     return ReadRecord(fields=tuple(_fields(raw)), locator=_record_locator(raw.locator), source_sequence=sequence,
-                      record_kind=raw.kind, context=context)
+                      record_kind=raw.kind, context={RECORD_KEY: raw_to_json(raw)})
 
 
 def _decoder(profile):
@@ -220,19 +220,22 @@ def _decoder(profile):
         except FileRejected as ex:
             raise ParserError(Diagnostic(code=ex.code, message=str(ex), module=MODULE, scope='target',
                                          details={k: str(v) for k, v in ex.details.items()})) from None
+        finally:
+            for key in [k for k in _KEPT if k[0] == src._target]:
+                del _KEPT[key]
     return decode
 
 
 def _spec(key):
     profile = PROFILES[key]
     artifact, selectors = BINDINGS[key]
-    options = {'companions': COMPANIONS} if profile.db else {}
+    main = ExtractionDefinition('primary', 'decoder-v1', RECORD_KIND[key], file_decoder=_decoder(profile))
+    companion = (ExtractionDefinition(WAL_ROLE, 'decoder-v1', RECORD_KIND[key], file_decoder=_keep(WAL_ROLE)),)
     return PluginSpec(
         plugin_id=PLUGIN_ID, plugin_version=PARSER_VERSION,
         profile_key=profile.profile_id, profile_version=profile.revision,
         parser_ruleset_version=PARSER_VERSION, output_contract_version=OUTPUT_CONTRACT,
-        extractions=(ExtractionDefinition('primary', 'decoder-v1', RECORD_KIND[key], options,
-                                          file_decoder=_decoder(profile)),),
+        extractions=(companion if profile.db else ()) + (main,),
         detection_bindings=(DetectionBinding(artifact_key=artifact, format_version=selectors.get('format_version'),
                                              aircraft_model=MODEL, manufacturer=MANUFACTURER,
                                              data_format=selectors.get('data_format'),
