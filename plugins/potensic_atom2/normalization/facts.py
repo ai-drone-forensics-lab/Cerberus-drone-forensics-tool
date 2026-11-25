@@ -1,6 +1,10 @@
 # What the records of one input say about each other. A line alone cannot give the UTC time of a subtitle cue
 # (the start of its video is a row of the media DB) or of a flight frame (the phone time is in the header of the
-# file), so one pass over the mapped JSONL collects these before the lines are normalized.
+# file) or of an app log entry (the UTC offset of the phone clock is told by other entries of the log), so one
+# pass over the mapped JSONL collects these before the lines are normalized.
+import calendar
+import datetime
+
 from ..mapping.mapper import record_kind
 from .rules import ANCHOR_TOLERANCE_S, READERS, Unusable
 
@@ -11,6 +15,16 @@ _CUE = 'atom2.aircraft.srt.state_sample.raw_log_elapsed'
 _TICKS = ('atom2.android.flight_replay.state_sample.raw_sample_time', 'atom2.ios.flight_log.state_sample.raw_sample_time')
 _FLIGHT_FILES = ('potensic.atom2.android.flight_replay', 'potensic.atom2.ios.flight_log')
 _HEADER, _HEADER_TIME = 'flight_log_header', 't'
+_APP_LOGS = ('potensic.atom2.android.app_log', 'potensic.atom2.ios.app_log')
+_CLOCK = 'log_clock'
+# Android: the app sends the calendar time of the phone and its zone in hours. kind -> names of the date parts.
+_SENT_TIME = {'RemoterSyncBean': ('year', 'month', 'day', 'hour', 'minute', 'second'),
+              'CameraDateTime': ('year', 'month', 'day', 'hour', 'min', 'second')}
+_SENT_ZONE, _SENT_ZONE_PART = 'timeZone', {'CameraDateTime': 'timeZone1'}
+# iOS: a request printed with the Unix time the app put into it.
+_REQUEST, _REQUEST_TIME = 'jsonExtra', 'timestamp'
+_OFFSET_STEP_S = 900            # UTC offsets are whole quarters of an hour
+_OFFSET_RANGE_S = (-12 * 3600, 14 * 3600)
 
 
 class Anchor:
@@ -50,6 +64,36 @@ def _field(line, path):
     return None, None
 
 
+def _utc_offset(line, kind):
+    """(UTC offset in seconds, field that gives it) an app log entry tells for the clock of its log; (None, None)
+    when the entry cannot be used: a part is missing, or what it reports lies more than the tolerance from the
+    calendar time the entry starts with."""
+    try:
+        wall_s = READERS['calendar_ms'](_field(line, _CLOCK)[0]) / 1000
+    except Unusable:
+        return None, None
+    if kind == _REQUEST:
+        stamp = _whole(*_field(line, _REQUEST_TIME))
+        if stamp is None:
+            return None, None
+        offset, field = round((wall_s - stamp) / _OFFSET_STEP_S) * _OFFSET_STEP_S, _REQUEST_TIME
+        sent_s = stamp + offset
+    else:
+        parts = [_whole(*_field(line, f'{kind}.{name}')) for name in _SENT_TIME[kind]]
+        hours, field = _whole(*_field(line, f'{kind}.{_SENT_ZONE}')), f'{kind}.{_SENT_ZONE}'
+        part = _SENT_ZONE_PART.get(kind)    # a second zone value whose meaning is not known: only 0 is taken
+        if None in parts or hours is None or (part is not None and _whole(*_field(line, f'{kind}.{part}')) != 0):
+            return None, None
+        try:
+            datetime.datetime(*parts)
+        except ValueError:
+            return None, None
+        offset, sent_s = hours * 3600, calendar.timegm(parts)
+    if abs(wall_s - sent_s) > ANCHOR_TOLERANCE_S or not _OFFSET_RANGE_S[0] <= offset <= _OFFSET_RANGE_S[1]:
+        return None, None
+    return offset, field
+
+
 class Here:
     """The facts as one record sees them."""
 
@@ -62,6 +106,9 @@ class Here:
     def clock(self):
         return self.facts.clock(self.file_ref)
 
+    def zone(self):
+        return self.facts.zone(self.file_ref)
+
 
 class Facts:
     def __init__(self, source_input_ref=None):
@@ -70,7 +117,8 @@ class Facts:
         self.ends = {}          # video -> FAT calendar time of the MP4; None when the entries disagree
         self.cues = {}          # file of a subtitle -> (video, last cue in ms)
         self.clocks = {}        # flight file -> header time, first tick and how the ticks run
-        self._videos, self._clocks = {}, {}
+        self.zones = {}         # app log file -> UTC offsets its entries give and how many gave none
+        self._videos, self._clocks, self._zones = {}, {}, {}
 
     def at(self, line, file_ref):
         return Here(self, line, file_ref)
@@ -128,6 +176,38 @@ class Facts:
                 elif tick < clock['last']:
                     clock['back'] += 1
                 clock['last'] = tick
+
+        if line['profile_id'] in _APP_LOGS:
+            kind = record_kind(line['record_ref'])
+            if kind in _SENT_TIME or kind == _REQUEST:
+                zone = self.zones.setdefault(file_ref, {'offsets': {}, 'turned_down': 0})
+                offset, field = _utc_offset(line, kind)
+                if offset is None:
+                    zone['turned_down'] += 1
+                else:
+                    seen = zone['offsets'].setdefault(offset, {
+                        'entries': 0, 'field': field, 'evidence': self._ref(line, file_ref, path=field)})
+                    seen['entries'] += 1
+
+    def zone(self, file_ref):
+        """UTC offset in seconds of the phone clock the entries of an app log file start with."""
+        if file_ref not in self._zones:
+            self._zones[file_ref] = self._file_zone(file_ref)
+        return self._zones[file_ref]
+
+    def _file_zone(self, file_ref):
+        zone = self.zones.get(file_ref)
+        if zone is None:
+            return Anchor('the log file has no entry that gives the UTC offset of the phone clock', missing=True)
+        if not zone['offsets']:
+            return Anchor(f'none of the {zone["turned_down"]} entries that could give the UTC offset of the phone '
+                          'clock agrees with the calendar time it starts with')
+        if len(zone['offsets']) != 1:
+            return Anchor(f'the entries of the log file give {len(zone["offsets"])} different UTC offsets')
+        (offset, seen), = zone['offsets'].items()
+        detail = {'field': seen['field'], 'utc_offset_s': offset, 'entries': seen['entries'],
+                  'entries_turned_down': zone['turned_down'], 'tolerance_s': ANCHOR_TOLERANCE_S}
+        return Anchor(value=offset, detail=detail, evidence=[seen['evidence']])
 
     def video(self, file_ref):
         """Start of the video a subtitle file belongs to, as epoch ms of the camera clock."""

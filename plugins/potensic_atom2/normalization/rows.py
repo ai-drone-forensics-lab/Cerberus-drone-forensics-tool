@@ -30,8 +30,9 @@ class Cell:
 
 
 class Row:
-    def __init__(self, table, occurrence, role, element):
+    def __init__(self, table, occurrence, role, element, apart=None):
         self.table, self.occurrence, self.role, self.element = table, occurrence, role, element
+        self.apart = apart
         self.cells = []
 
     def has(self, column):
@@ -90,7 +91,16 @@ def _frame_utc(cell, here):
         cell.anchor = anchor
 
 
-DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc}
+def _entry_utc(cell, here):
+    anchor = _anchor(cell, here.zone() if here is not None else None)
+    if anchor is not None:
+        ms = READERS[cell.target.read](cell.observation['raw_value'])
+        cell.valid(within(cell.target, (ms - anchor.value * 1000) / 1000))
+        cell.anchor = anchor
+
+
+DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc,
+           'entry_utc': _entry_utc}
 
 
 def _settle(cell, here):
@@ -140,9 +150,10 @@ def compose(role, observations, here=None):
         element = _element(o)
         for t in targets(o):
             same = by_table.setdefault(t.table, [])
-            row = next((r for r in same if r.element == element and not r.has(t.column)), None)
+            row = next((r for r in same if r.element == element and r.apart == t.apart and not r.has(t.column)),
+                       None)
             if row is None:
-                row = Row(t.table, len(same), role, element)
+                row = Row(t.table, len(same), role, element, t.apart)
                 same.append(row)
                 rows.append(row)
             row.cells.append(_settle(Cell(t, o), here))

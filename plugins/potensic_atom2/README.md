@@ -146,6 +146,8 @@ Values written:
 | SRT `cue_start` | `time_position.log_elapsed_s` | `HH:MM:SS,mmm` to seconds since the start of the video |
 | SRT `cue_start` | `sample_time_utc_s` | `media_info.time` of the same MP4 / 1000 - 32,400 + elapsed seconds |
 | Android, iOS type1 tick | `sample_time_utc_s` | header `t` of the same file / 1000 + (tick - first tick of the file) / 10^6 |
+| Android, iOS app log `log_clock` | `sample_time_utc_s` | calendar time the entry starts with - UTC offset an entry of the same log file gives for the phone clock |
+| Android, iOS flight file header `t` | `sample_time_utc_s` | raw / 1000, the phone time in UTC |
 | SD `media_info.time` | `media.media_start_utc_s` | raw / 1000 - 32,400 |
 | MP4 FAT time, Android `capturetime`, iOS `timeinfo` | `media.media_end_utc_s` | calendar time of UTC+09:00 to UTC |
 | SRT `gps_lat`, `gps_lng` | `latitude_deg`, `longitude_deg` | decimal text to number, WGS84 |
@@ -165,10 +167,22 @@ and `heading_raw` (whole degrees).
 A value that needs another record stays empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` when that record is
 not usable: the media DB has no row for the video of a subtitle file, or two rows with different times; the FAT
 time of the MP4 lies more than 5 s (`ANCHOR_TOLERANCE_S`) from video start + last cue; a flight file has no
-header, more than one, or ticks that step back. The issue is `info` when the record is simply not part of the
+header, more than one, or ticks that step back; an app log file has no entry that gives the UTC offset of the
+phone clock, none that agrees with its own entry time within 5 s, or entries that give different offsets. The issue is `info` when the record is simply not part of the
 input and `warning` when it is there and was turned down. The anchor (field, value, check) and the record it came
 from (`evidence_refs`) are written into the definition of the time basis; `anchor_record_ref` stays null because
 the start of a video lies in another parsing target than its subtitle file.
+
+An app log entry starts with the calendar time of the phone. Its UTC offset is taken from the same log file:
+on Android the `RemoterSyncBean` and `CameraDateTime` entries, in which the app sends its calendar time and
+`timeZone` (hours) to the remote and the camera, on iOS the `jsonExtra` requests, which carry a Unix `timestamp`
+(the difference to the entry time, to the nearest quarter of an hour). `CameraDateTime.timeZone1` is only taken
+as 0. The entry time is mapped on the entries that give a state, an input, a command, an event, the iOS
+`phoneType` label or a file listing (`file_list`, `GalleryData`); the time of a listing is the time of its
+entry, the end times of the listed files stay in `media`. The header line of an Android log has no time. The
+entry time joins the `time_position` row of the record, except for `FlightRevRecord`, whose row already holds
+`flight_elapsed_s` on another time basis: there it forms a row of its own. The header of a flight file gets
+its phone time `t` (epoch ms, UTC) as `sample_time_utc_s`.
 
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
@@ -188,6 +202,7 @@ What the rules rest on, measured on the test set (SD image, Android and iOS extr
 | heading is clockwise from north | heading - course over ground above 2 m/s peaks between -5 and +5 degrees (232 of 478 samples within 25 degrees); true and magnetic north are not told apart by this |
 | `FlightRevRecord.yaw` is 0.01 degree | yaw / 100 against `directToNorth` of the entry before it: median +0.34 degrees, within 3 degrees on 1,817 of 2,331 |
 | `singleFlightDuration` is seconds since the flight start | equals the whole seconds of `singleFlightEndTime - singleFlightStartTime` (ms) on 2,333 of 2,333 entries and grows by 1 between in-flight entries |
+| an app log entry starts with the local time of the phone, and the log tells its UTC offset | Android: 2,080 `RemoterSyncBean` and `CameraDateTime` records in 5 of 5 files report their own calendar time (0.00 to 1.00 s before the entry time, whole seconds) with `timeZone` 9 and `timeZone1` 0; iOS: 104 `jsonExtra` records in 5 of 5 files carry a Unix `timestamp` 32,400 s + 0.03 to 1.04 s before the entry time; 13-digit Unix values in Android entries (`fileName`, `flightNo`) lie 9.00 h before the entry time as well |
 | `verticalDistance` is the height above the takeoff point | SRT `H` minus the phone value at the same instant: median 0.00 m, 95 % within 0.42 m on the 10 pairs |
 
 The offset of 32,400 s is the time zone the camera clock was set to on the test set (UTC+09:00). An aircraft
