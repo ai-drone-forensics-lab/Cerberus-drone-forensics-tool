@@ -1,0 +1,213 @@
+"""Tracing an analysis result back to the evidence (spec 4.5 and 11.10).
+
+    analysis row -> norm_record -> COMMON source_record, its result rows and its common_run
+                 -> Evidence input_source -> file_entry and the files that contain it
+                 -> parsing_target, target_file and parse_run of the COMMON run
+
+The trace reads the three databases only. It refuses a COMMON DB whose SHA-256 is not the one the analysis run
+recorded, because the records it would show could differ from the ones the run read. An Evidence DB is matched to
+a record by input_source_id; when none of the given Evidence DBs holds the input, the trace stops at COMMON and
+says so.
+
+    python -m cerberus_engine.analysis.trace --analysis <db> --common <db> --evidence <db> [--evidence <db> ...]
+                                             (--record <record_id> | --table <table> --row <id>)
+"""
+
+import argparse
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+from .common_db import CommonDb
+from .errors import AnalysisError
+
+ANALYSIS_SCHEMA_VERSION = 2
+EVIDENCE_SCHEMA_VERSION = 1
+ROW_KEYS = {"norm_record": "record_id", "identity": "identity_id", "event": "event_id", "action": "action_id",
+            "flight_session": "session_id", "session_link": "link_id", "time_basis": "basis_id"}
+
+
+def _read_only(path: Path, label: str, version: int) -> sqlite3.Connection:
+    if not Path(path).is_file():
+        raise AnalysisError("INPUT_NOT_FOUND", f"The {label} {path} does not exist.")
+    db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    found = db.execute("PRAGMA user_version").fetchone()[0]
+    if found != version:
+        db.close()
+        raise AnalysisError("UNSUPPORTED_VERSION", f"The {label} {path} has schema version {found}.")
+    return db
+
+
+def _json(text: str | None) -> object:
+    return None if text is None else json.loads(text)
+
+
+def _row(cursor: sqlite3.Cursor) -> dict | None:
+    row = cursor.fetchone()
+    return None if row is None else dict(zip([column[0] for column in cursor.description], row))
+
+
+class Tracer:
+    def __init__(self, analysis_db: Path, common_db: Path, evidence_dbs: list[Path]):
+        self._analysis = _read_only(analysis_db, "analysis DB", ANALYSIS_SCHEMA_VERSION)
+        self._common = CommonDb(common_db)
+        self._common_sha256 = self._common.sha256()
+        self._evidence: dict[str, tuple[Path, sqlite3.Connection]] = {}
+        self._opened: list[sqlite3.Connection] = []
+        try:
+            for path in evidence_dbs:
+                db = _read_only(path, "Evidence DB", EVIDENCE_SCHEMA_VERSION)
+                self._opened.append(db)
+                for (input_ref,) in db.execute("SELECT lower(hex(input_source_id)) FROM input_source"):
+                    if input_ref in self._evidence:
+                        raise AnalysisError("INPUT_READ_FAILED",
+                                            f"Input {input_ref} is in {self._evidence[input_ref][0]} and in {path}.")
+                    self._evidence[input_ref] = (Path(path), db)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        self._analysis.close()
+        self._common.close()
+        for db in self._opened:
+            db.close()
+
+    def __enter__(self) -> "Tracer":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def records_of(self, table: str, row_id: int) -> list[tuple[str, int]]:
+        """The norm_record rows an analysis row rests on, each with its role in that row."""
+        if table not in ROW_KEYS:
+            raise AnalysisError("UNSUPPORTED_FORMAT", f"{table} is not an analysis table that names records.")
+        found = _row(self._analysis.execute(f"SELECT * FROM {table} WHERE {ROW_KEYS[table]} = ?", (row_id,)))  # noqa: S608
+        if found is None:
+            raise AnalysisError("INPUT_NOT_FOUND", f"{table} {row_id} is not in the analysis DB.")
+        if table == "norm_record":
+            return [("record", row_id)]
+        if table == "identity":
+            return [("identity", found["record_id"])]
+        if table == "event":
+            return [("event", found["record_id"])] + \
+                   ([("before_change", found["prev_record_id"])] if found["prev_record_id"] is not None else [])
+        if table == "action":
+            rows = self._analysis.execute(
+                "SELECT step_no, step, record_id, prev_record_id FROM event WHERE action_id = ? ORDER BY step_no",
+                (row_id,))
+            roles = []
+            for step_no, step, record_id, prev_record_id in rows:
+                roles.append((f"step {step_no} {step}", record_id))
+                if prev_record_id is not None:
+                    roles.append((f"step {step_no} before_change", prev_record_id))
+            return roles
+        if table == "flight_session":
+            roles = [(entry["kind"], entry["record_id"]) for entry in _json(found["boundary"]) or []]
+            for column, role in (("takeoff_record_id", "takeoff_point"), ("landing_record_id", "landing_point")):
+                if found[column] is not None:
+                    roles.append((role, found[column]))
+            return roles
+        if table == "session_link":
+            return [(role, record_id) for pair in _json(found["offset_records"]) or []
+                    for role, record_id in zip(("aircraft", "device"), pair)]
+        return [("basis", record_id) for record_id in _json(found["basis_records"]) or []]    # time_basis
+
+    def trace(self, record_id: int) -> dict:
+        """The chain from one norm_record row to the evidence file and the place of the record in it."""
+        record = _row(self._analysis.execute(
+            """SELECT n.record_id, n.analysis_run_id, n.source_record_id, n.source_type, n.utc_s, r.common_db_sha256
+               FROM norm_record n JOIN analysis_run r USING (analysis_run_id) WHERE n.record_id = ?""", (record_id,)))
+        if record is None:
+            raise AnalysisError("INPUT_NOT_FOUND", f"norm_record {record_id} is not in the analysis DB.")
+        if record.pop("common_db_sha256") != self._common_sha256:
+            raise AnalysisError("PARSE_CHECKSUM_MISMATCH",
+                                f"The COMMON DB is not the one analysis run {record['analysis_run_id']} read.")
+        common = self._common.source_record(record["source_record_id"])
+        if common is None:
+            raise AnalysisError("INPUT_NOT_FOUND", f"COMMON source_record {record['source_record_id']} is missing.")
+        result = {"analysis": record, "common": common, "evidence": None, "missing": None}
+        found = self._evidence.get(common["source_input_ref"])
+        if found is None:
+            result["missing"] = f"No Evidence DB was given for input {common['source_input_ref']}."
+            return result
+        path, db = found
+        result["evidence"] = self._evidence_chain(path, db, common)
+        return result
+
+    def _evidence_chain(self, path: Path, db: sqlite3.Connection, common: dict) -> dict:
+        source = _row(db.execute(
+            """SELECT lower(hex(input_source_id)) AS input_source_id, lower(hex(case_id)) AS case_id, source_kind,
+                      original_uri, source_sha256, source_platform
+               FROM input_source WHERE input_source_id = ?""", (bytes.fromhex(common["source_input_ref"]),)))
+        file_ref = common["source_file_ref"]
+        file = self._file(db, file_ref)
+        containers = []
+        parent = file and file.pop("parent_file_id")
+        while parent is not None and len(containers) < 64:
+            container = self._file(db, parent)
+            if container is None:
+                break
+            parent = container.pop("parent_file_id")
+            containers.append(container)
+        run = common["run"]
+        parse_run = _row(db.execute(
+            """SELECT lower(hex(parse_run_id)) AS parse_run_id, lower(hex(target_id)) AS target_id, attempt_number,
+                      plugin_id, plugin_version, parser_version, parse_status, parsed_record_count, started_at, finished_at
+               FROM parse_run WHERE parse_run_id = ?""", (bytes.fromhex(run["source_parse_run_id"]),)))
+        target = None
+        if parse_run is not None:
+            target = _row(db.execute(
+                """SELECT t.profile_key, t.profile_version, t.data_format, t.format_version, t.target_status,
+                          f.file_role, f.is_required, f.content_hash_snapshot
+                   FROM parsing_target t LEFT JOIN target_file f
+                        ON f.target_id = t.target_id AND f.file_entry_id = ?
+                   WHERE t.target_id = ?""", (bytes.fromhex(file_ref), bytes.fromhex(parse_run["target_id"]))))
+        hash_matches = None
+        if file is not None and target is not None and target["content_hash_snapshot"] and file["sha256"]:
+            hash_matches = file["sha256"].lower() == target["content_hash_snapshot"].lower()
+        return {"database": str(path), "input_source": source, "file": file, "containers": containers,
+                "parse_run": parse_run, "target": target, "file_hash_matches_target": hash_matches}
+
+    @staticmethod
+    def _file(db: sqlite3.Connection, file_ref: str) -> dict | None:
+        found = _row(db.execute(
+            """SELECT lower(hex(file_entry_id)) AS file_entry_id, lower(hex(parent_file_id)) AS parent_file_id,
+                      entry_type, logical_path, vfs_path_spec, size_bytes, sha256, hash_status, access_state
+               FROM file_entry WHERE file_entry_id = ?""", (bytes.fromhex(file_ref),)))
+        if found is not None:
+            found["vfs_path_spec"] = _json(found["vfs_path_spec"])
+        return found
+
+    def trace_row(self, table: str, row_id: int) -> dict:
+        records = self.records_of(table, row_id)
+        return {"table": table, "row": row_id,
+                "records": [{"role": role, **self.trace(record_id)} for role, record_id in records]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="cerberus_engine.analysis.trace")
+    parser.add_argument("--analysis", required=True, type=Path, help="analysis result DB")
+    parser.add_argument("--common", required=True, type=Path, help="COMMON DB the analysis run read")
+    parser.add_argument("--evidence", action="append", default=[], type=Path, help="Evidence DB; repeat for several")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--record", type=int, help="norm_record.record_id")
+    which.add_argument("--table", choices=sorted(ROW_KEYS), help="analysis table of the row")
+    parser.add_argument("--row", type=int, help="row id in --table")
+    args = parser.parse_args(argv)
+    if args.table is not None and args.row is None:
+        parser.error("--table needs --row")
+    try:
+        with Tracer(args.analysis, args.common, args.evidence) as tracer:
+            result = tracer.trace(args.record) if args.record is not None else tracer.trace_row(args.table, args.row)
+    except AnalysisError as error:
+        print(json.dumps({"code": error.code, "message": error.message}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

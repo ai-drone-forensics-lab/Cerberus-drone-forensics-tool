@@ -1,6 +1,7 @@
 """Read-only access to the COMMON DB an analysis run works on."""
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -48,6 +49,8 @@ class RecordTimes:
     media_ends: tuple[float, ...] = ()
 
 
+# COMMON tables with one row per result of a source record.
+RESULT_TABLES = ("time_position", "behavior", "control", "media", "aircraft", "device", "app_info", "analysis_input")
 # Columns that hold the UTC time of the record itself, by result table. The names go into SQL.
 RECORD_TIME_COLUMNS = (("time_position", "sample_time_utc_s"), ("behavior", "sample_time_utc_s"),
                        ("control", "event_time_utc_s"))
@@ -230,6 +233,40 @@ class CommonDb:
         ):
             for record_id, value in self._db.execute(sql, (run.common_run_id,)):
                 yield record_id, kind, value
+
+    def source_record(self, source_record_id: str) -> dict | None:
+        """One source record with its COMMON run and the location of each of its result rows, for a trace."""
+        cursor = self._db.execute(
+            """SELECT source_record_id, common_run_id, lower(hex(source_input_ref)), lower(hex(source_file_ref)),
+                      parent_record_id, platform, record_kind, source_sequence, record_locator
+               FROM source_record WHERE source_record_id = ?""",
+            (source_record_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        keys = ("source_record_id", "common_run_id", "source_input_ref", "source_file_ref", "parent_record_id",
+                "platform", "record_kind", "source_sequence", "record_locator")
+        record = dict(zip(keys, row))
+        record["record_locator"] = json.loads(record["record_locator"])
+        run = self._db.execute(
+            """SELECT common_run_id, plugin_id, manufacturer, parser_version, mapping_version, normalization_version,
+                      run_status, started_at_utc, lower(hex(source_parse_run_id))
+               FROM common_run WHERE common_run_id = ?""",
+            (record["common_run_id"],),
+        ).fetchone()
+        record["run"] = dict(zip(("common_run_id", "plugin_id", "manufacturer", "parser_version", "mapping_version",
+                                  "normalization_version", "run_status", "started_at_utc", "source_parse_run_id"), run))
+        record["rows"] = []
+        for table in RESULT_TABLES:
+            for occurrence, role, location in self._db.execute(
+                f"SELECT occurrence, observation_role, source_location FROM {table} "   # noqa: S608 - fixed names
+                "WHERE source_record_id = ? ORDER BY occurrence",
+                (source_record_id,),
+            ):
+                record["rows"].append({"table": table, "occurrence": occurrence, "observation_role": role,
+                                       "source_location": json.loads(location)})
+        return record
 
     def aircraft_models(self, run: CommonRun) -> dict[str, str]:
         """aircraft.model by source record. A record naming two models gets none."""
