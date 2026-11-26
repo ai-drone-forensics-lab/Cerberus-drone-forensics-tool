@@ -217,9 +217,9 @@ def _entry_records(e):
     if m and (m['key'], m['function']) in KEY_COMMANDS:
         found.append((0, 'key_command', m))
     if 'CamRevHeartbeatNotify' in body:
+        # every heartbeat names the mode; a line naming the camera state comes only while the camera records
         hit = next(((n, b, t, s) for n, b, t in e.rest if (s := CAMERA_STATE.search(t))), None)
-        if hit:
-            found.append((0, 'camera_state', hit))
+        found.append((0, 'camera_state', hit))
     if e.tag == 'AIFollowParamFragment' and body.startswith('ExecuteType:') and 'CamExecuteType(' in body:
         found.append((0, 'ui_execute', None))
     for index, (pos, what, m) in enumerate(sorted(found, key=lambda x: x[0])):
@@ -235,10 +235,11 @@ def _entry_records(e):
                     _text(rec, e, 'record_result', r.start('record_result'), r.end('record_result'))
         elif what == 'camera_state':
             rec = _message(e, 'CamRevHeartbeatNotify', index)
-            n, b, t, s = m
-            start, end = span(t, b, s.start('camera_state'), s.end('camera_state'))
-            rec.add('captures', 'camera_state', 'str', s['camera_state'],
-                    {'line': n, 'file_byte_start': start, 'file_byte_end': end})
+            if m is not None:
+                n, b, t, s = m
+                start, end = span(t, b, s.start('camera_state'), s.end('camera_state'))
+                rec.add('captures', 'camera_state', 'str', s['camera_state'],
+                        {'line': n, 'file_byte_start': start, 'file_byte_end': end})
             mode = CAMERA_MODE.search(body)
             if mode is None:
                 rec.captures.append(missing('cur模式', 'str', None))

@@ -3,7 +3,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.9.0'
+MAPPING_VERSION = '0.10.0'
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class MapRule:
     keys: tuple = ()            # component names when several fields form one value
     hold: str | None = None     # reason of a 보류 row; such rows create no observation
     when: tuple | None = None   # (field_path, value) the row requires on the record
+    optional: tuple = ()        # components the source writes only at times; the value then leaves them out
 
     @property
     def condition_id(self):
@@ -99,10 +100,10 @@ RULES = (
     _r('android.app_log', 'CameraKey_录像', 'request_parameters', 'key_value'),
     _r('android.app_log', 'CamRevRecord', 'request_result', 'CamRevRecord.isStart', 'record_result',
        keys=('isStart', 'result')),
-    # the mode and the state the camera's heartbeat names while it records (录像, RECORDING); the runs start after
-    # a start command
+    # the mode of every heartbeat of the camera (录像) and the state it names only while it records (RECORDING):
+    # the runs start after a start command, and the first heartbeat without the state follows a stop command
     _r('android.app_log', 'CamRevHeartbeatNotify', 'command_state', 'cur模式', 'camera_state',
-       keys=('cur模式', '相机状态')),
+       keys=('cur模式', '相机状态'), optional=('camera_state',)),
     # the AI task the camera answered as started; a selection in the UI is not always sent
     _r('android.app_log', 'CamRevExecuteAIParam', 'flight_task', 'CamRevExecuteAIParam.shortVideoParam.executeType.code',
        'CamRevExecuteAIParam.shortVideoParam.executeType.param', keys=('executeType.code', 'executeType.param'),

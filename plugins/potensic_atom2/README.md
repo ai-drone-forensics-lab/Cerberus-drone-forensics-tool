@@ -54,8 +54,8 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   warnings, CameraKey requests, the flight control and video recording commands the app sends (`FlightKey:飞行控制`,
   `CameraKey:录像`), header labels), map.db rows, the MMKV account key and the dumpsys Package block. A
   `CamRevRecord` entry also gets `record_result`, the word that follows the object (`SUCCESS`). A
-  `CamRevHeartbeatNotify` entry is read when one of its lines names the camera state (`相机状态:RECORDING`),
-  with the mode its first line names (`cur模式`).
+  `CamRevHeartbeatNotify` entry gives the mode its first line names (`cur模式`) and, when one of its lines names
+  the camera state (`相机状态:RECORDING`), that state (`camera_state`).
   Every entry record carries `log_clock`, the calendar time its entry starts with. The labels in the lines
   above the first entry have no time of their own: each of their records carries `file_name_clock`, the 14
   digits in the name of the log file (`APP_LOG_yyyyMMddHHmmss.log`, located as a part of the file name, not as
@@ -123,7 +123,8 @@ again; a READY target it has no successful run for is listed as failed with the 
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
 - `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
   repeated field. Raw value, type and encoding are those of the parsed field; rows with several fields give one
-  `component_object` whose names are the ones written in the table. 보류 rows, unmet row conditions, missing or
+  `component_object` whose names are the ones written in the table. A component marked `(있을 때만)` in the table
+  is one the source writes only at times: without it the object leaves that name out. 보류 rows, unmet row conditions, missing or
   null source fields and fields that could not be read give no observation and one issue each (unread fields point
   to the parsing error through `cause_issue_ids`). The issue codes are listed in spec 10.4.
 - Record status: `mapped`, `partial` (some observation plus an unread or incomplete source), `unmapped`,
@@ -161,13 +162,14 @@ again; a READY target it has no successful run for is listed as failed with the 
     camera's `CamRevRecord(isStart=...) SUCCESS` → `request_result` (grouped `isStart`, `result`). Each of the 10
     commands has an answer with the same start or stop 0.156 to 0.895 s later (10 of 10); 3 of the 13 answers have
     no command before them in the log.
-  - The camera's heartbeat `CamRevHeartbeatNotify` names its state on a line of its own only while it records
-    (`相机状态:RECORDING`, 676 of the 3,435 heartbeats; the others have no such line) → `command_state`, grouped
-    with the mode its first line names (`cur模式:录像`), `{"cur模式":"录像","相机状态":"RECORDING"}`. The
-    heartbeats come about once a second in 5 runs. Four runs start 0.17 to 0.69 s after a start command (the first
-    starts 2 s after an answer without a command); four end 0.43 to 0.74 s before a stop command (the last runs to
-    the end of the log). A stop leaves no state of its own: the `相机状态=IDLE` of `CamRevAllParams` comes only when the app
-    connects to the camera, so it is not mapped.
+  - The camera's heartbeat `CamRevHeartbeatNotify` names the mode on its first line (`cur模式:录像` on all 3,435
+    heartbeats) and its state on a line of its own only while it records (`相机状态:RECORDING`, 676 heartbeats)
+    → `command_state`, grouped: `{"cur模式":"录像","相机状态":"RECORDING"}` while it records, `{"cur模式":"录像"}`
+    otherwise (the state is an optional component: a heartbeat without the line leaves the key out). The heartbeats
+    come about once a second. The recording runs start 0.17 to 0.69 s after a start command (the first starts 2 s
+    after an answer without a command); after a stop command the next heartbeat, 1.6 to 2.6 s later, has no state
+    line. A stop and a start 1 s apart leave no heartbeat between them. The `相机状态=IDLE` of `CamRevAllParams` comes
+    only when the app connects to the camera, so it is not mapped.
 - `aircraft_model` (`aircraft.model`) comes from `makermodel` of the iOS `identiferModel.data` media record
   (`Potensic ATOM 2`) and of the Android `map.db` `localfileitem` rows (null in the test set). The source names
   the model nowhere else: the SD media DB has no such column and the MP4 files name only `Potensic VIDEO`. The
@@ -300,6 +302,12 @@ before it (within 5 s of the time set). A line lies within 12 h of the time its 
 midnight too. The zone is the one of the camera clock (UTC+09:00, `KST_OFFSET_S`). Each setting and each dated
 file start is a time basis of its own (`camera_log_clock` with `set_line<N>` or `file_start` in its key).
 Lines without a date stay empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` (`info`).
+
+The time bases name their clock in `uncertainty.clock` (integrated spec 4.3): every app log entry basis reads the
+phone clock (`entry_clock`, `{"id": "phone"}`), and a camera log basis after a setting follows it
+(`{"follows": "phone", "offset_min_s": -1.0, "offset_max_s": 0.0}`): the camera reads the phone time cut to the
+second it was set to, so it is up to 1 s behind the phone and never ahead. A dated file start has no such bound,
+since the setting it follows is not in the file.
 
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not

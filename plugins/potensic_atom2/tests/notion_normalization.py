@@ -9,6 +9,12 @@ from fractions import Fraction
 NORMALIZATION_KEYS = ['run_id', 'version', 'config_hash', 'status', 'bases', 'records', 'analysis_results', 'issues']
 BASIS_KEYS = {'basis_ref', 'kind', 'key', 'unit', 'time_basis', 'coordinate_frame', 'reference_key',
               'anchor_record_ref', 'definition', 'uncertainty'}
+# uncertainty.clock of a time basis (spec 4.3), by basis name: (clock entry, part of the key it needs or None).
+# Every app log entry reads the phone clock; the camera log after a setting reads it cut to whole seconds.
+BASIS_CLOCK = {
+    'entry_clock': ({'id': 'phone'}, None),
+    'camera_log_clock': ({'follows': 'phone', 'offset_min_s': -1.0, 'offset_max_s': 0.0}, 'set_line'),
+}
 RECORD_KEYS = {'result_id', 'table', 'occurrence', 'observation_role', 'values', 'quality', 'links',
                'source_location'}
 QUALITY_KEYS = {'status', 'unit', 'time_basis', 'coordinate_frame', 'basis_refs', 'rule_id', 'source_refs',

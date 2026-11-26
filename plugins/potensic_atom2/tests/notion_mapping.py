@@ -89,7 +89,7 @@ ROWS = {
         ('android.app_log', 'CameraKey_录像', 'key_value', 'request_parameters', None),
         ('android.app_log', 'CamRevRecord', 'CamRevRecord.isStart=isStart, record_result=result', 'request_result',
          None),
-        ('android.app_log', 'CamRevHeartbeatNotify', 'cur模式=cur模式, camera_state=相机状态', 'command_state', None),
+        ('android.app_log', 'CamRevHeartbeatNotify', 'cur模式=cur模式, camera_state=相机状态(있을 때만)', 'command_state', None),
         ('android.app_log', 'CamRevExecuteAIParam',
          'CamRevExecuteAIParam.shortVideoParam.executeType.code=executeType.code, '
          'CamRevExecuteAIParam.shortVideoParam.executeType.param=executeType.param', 'flight_task', None),
