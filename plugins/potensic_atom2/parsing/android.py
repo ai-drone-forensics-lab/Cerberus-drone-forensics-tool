@@ -11,6 +11,8 @@ from .record import TRUNCATED, UNSUPPORTED, Problem, RawRecord, missing, ok
 
 ENTRY = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} ([VDIWEFA])/(?P<tag>[^:]+): ?(?P<body>.*)$')
 HEADER_LABEL = re.compile(r'(?P<label>手机型号|系统版本|App版本号):(?P<value>[^，,]*)')
+# the app names a log file after the calendar time at which it opens it: APP_LOG_yyyyMMddHHmmss.log
+FILE_CLOCK = re.compile(r'APP_LOG_(?P<clock>[0-9]{14})\.log')
 
 _B = ('isFlight', 'isFollowing', 'isHotCircle', 'isLanding', 'isPointFly', 'isPointFlyFinished', 'isReceiveGps',
       'isReturning', 'isUnLock')
@@ -253,19 +255,47 @@ def _entry_records(e):
         yield rec
 
 
+def _header_records(headers, name, first):
+    """Records of the labels in the lines above the first entry.
+
+    Those lines carry no time. Each record gets the two values that tell when they were written: the calendar
+    time in the name of the log file (a part of the file name, so it has no byte range) and the calendar time
+    the first entry of the file starts with.
+    """
+    named = FILE_CLOCK.fullmatch(name)
+    for n, start, text in headers:
+        for m in HEADER_LABEL.finditer(text):
+            s, t_end = span(text, start, m.start('value'), m.end('value'))
+            ls, _ = span(text, start, m.start('label'), m.end('label'))
+            rec = RawRecord('log_header_label', {'line': n, 'file_byte_start': ls, 'file_byte_end': t_end},
+                            structure={'message_kind': m['label']})
+            rec.add('captures', m['label'], 'str', m['value'], {'line': n, 'file_byte_start': s, 'file_byte_end': t_end})
+            if named is None:
+                rec.captures.append(missing('file_name_clock', 'str', {'entry_attribute': 'name'}))
+            else:
+                rec.add('captures', 'file_name_clock', 'str', named['clock'],
+                        {'entry_attribute': 'name', 'char_start': named.start('clock'), 'char_end': named.end('clock')})
+            if first is None:
+                rec.captures.append(missing('first_entry_clock', 'str', None))
+            else:
+                rec.add('captures', 'first_entry_clock', 'str', first.clock,
+                        {'line': first.line_start, 'file_byte_start': first.byte_start,
+                         'file_byte_end': first.byte_start + CLOCK_CHARS})
+            yield rec
+
+
 def app_log(src):
+    headers, first = [], None
     for what, item in _entries(src.data()):
-        if what == 'header':
-            n, start, text = item
-            for m in HEADER_LABEL.finditer(text):
-                s, t_end = span(text, start, m.start('value'), m.end('value'))
-                ls, _ = span(text, start, m.start('label'), m.end('label'))
-                rec = RawRecord('log_header_label', {'line': n, 'file_byte_start': ls, 'file_byte_end': t_end},
-                                structure={'message_kind': m['label']})
-                rec.add('captures', m['label'], 'str', m['value'], {'line': n, 'file_byte_start': s, 'file_byte_end': t_end})
-                yield rec
-        else:
-            yield from _entry_records(item)
+        if what == 'header':        # only the lines above the first entry come as header lines
+            headers.append(item)
+            continue
+        if first is None:
+            first = item
+            yield from _header_records(headers, src.name, first)
+        yield from _entry_records(item)
+    if first is None:
+        yield from _header_records(headers, src.name, None)
 
 
 # ---- SQLite rows (map.db here, Cache.db in ios.py) ----

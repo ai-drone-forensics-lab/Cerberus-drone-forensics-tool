@@ -214,6 +214,14 @@ def _link_locator(locator):
     return {'kind': 'metadata', 'key': 'link_target', 'entry_attribute': locator['entry_attribute']}
 
 
+def _entry_locator(locator):
+    """Locator of a field read from the entry of the file instead of its content: the target of a symbolic link,
+    or a part of the file name (characters char_start to char_end of the name)."""
+    if locator['entry_attribute'] == 'name':
+        return {'kind': 'metadata', 'key': 'file_name', **locator}
+    return _link_locator(locator)
+
+
 def _fields(raw):
     """The fields, captures and auxiliary values of one record as runtime fields, in the parser's order."""
     out, seen = [], Counter()
@@ -226,7 +234,7 @@ def _fields(raw):
                 context['source_semantics'] = f['source_semantics']
             locator = dict(f.get('locator') or {})
             if 'entry_attribute' in locator:
-                locator = _link_locator(locator)
+                locator = _entry_locator(locator)
             common = {'field_path': path, 'data_type': f['value_type'], 'occurrence': seen[path], 'context': context}
             seen[path] += 1
             if f['field_status'] == 'error':

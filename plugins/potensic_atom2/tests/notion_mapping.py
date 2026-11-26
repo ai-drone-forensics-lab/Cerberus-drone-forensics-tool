@@ -98,6 +98,9 @@ ROWS = {
         ('android.app_log', 'CameraAiControl', 'log_clock', 'raw_sample_time', None),
         ('android.app_log', 'FlightRevFlyCtrl', 'log_clock', 'raw_sample_time', None),
         ('android.app_log', 'WarningFragment', 'log_clock', 'raw_sample_time', None),
+        # 첫 항목 위 줄: 로그 파일 이름의 시각(file_name_clock)
+        ('android.app_log', '手机型号', 'file_name_clock', 'raw_sample_time', None),
+        ('android.app_log', 'App版本号', 'file_name_clock', 'raw_sample_time', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.id', 'media_id', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.oldname', 'file_name', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.localabspath', 'file_path', None),
@@ -156,7 +159,7 @@ ROW_CONDITIONS = {
     ('android.app_log', 'WarningFragment', 'raw_sample_time'): ('action', '添加告警'),
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): ('subMsgID', '4'),
 }
-NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 52, 'ios': 37}   # rows above (CAMLinux rows are not parsed yet)
+NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 54, 'ios': 37}   # rows above (CAMLinux rows are not parsed yet)
 
 # Examples written in the Notion page (5. JSONL 전달 구조): locator -> {common field: raw value}.
 EXAMPLES = {

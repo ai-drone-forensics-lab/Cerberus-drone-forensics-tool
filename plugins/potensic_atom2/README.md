@@ -41,7 +41,8 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   the file (`provenance.fat_directory_entry`: `directory`, `partition_byte_offset`, `entry_hex`, `lfn_entries`)
   and stops the target with `UNSUPPORTED_FORMAT` when it is missing or is the entry of another file. A symbolic
   link has no content: its target comes as `provenance.link_target`, and the record and its field are located as
-  metadata of the entry (`kind` `metadata`, `key` `link_target`).
+  metadata of the entry (`kind` `metadata`, `key` `link_target`). The time in the name of an Android log file
+  is a field located the same way (`key` `file_name`, with its character range in the name).
   Every record carries the parser's own record as text in its context (`atom2_record`), which
   `pipeline.EngineRecords` (stage 2) maps without parsing the file again.
 - `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
@@ -51,7 +52,10 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
 - `android.py`: APP_LOG entries (10 basic message groups / 104 paths, 7 extended classes / 21 paths and the 2
   clock classes `RemoterSyncBean` and `CameraDateTime` / 16 paths of Kotlin object output, FlightRevState lines,
   warnings, CameraKey requests, header labels), map.db rows, the MMKV account key and the dumpsys Package block.
-  Every entry record carries `log_clock`, the calendar time its entry starts with.
+  Every entry record carries `log_clock`, the calendar time its entry starts with. The labels in the lines
+  above the first entry have no time of their own: each of their records carries `file_name_clock`, the 14
+  digits in the name of the log file (`APP_LOG_yyyyMMddHHmmss.log`, located as a part of the file name, not as
+  bytes of the content), and `first_entry_clock`, the calendar time the first entry of the file starts with.
 - `ios.py`: iOS_APP_LOG header labels, camera / flight wire frames (length and XOR checked, 0xCC JSON),
   file_list and GalleryData entries, warning and state lines, the `timestamp` of `jsonExtra` requests,
   Preferences / container plists, identiferModel.data and Cache.db read together with its WAL. Every entry
@@ -92,7 +96,7 @@ left to the executor, which finds per-target status, record count, record_seq ra
 `consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
 again; a READY target it has no successful run for is listed as failed with the error code of that run.
 
-- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 52 Android, 37 iOS
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 54 Android, 37 iOS
   rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
 - `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
@@ -253,6 +257,7 @@ and checks:
 - `[Notion 보조설정 190개]`: 190 setting records per acquisition (aircraft)
 - Android / iOS rows (`tests/terminal_checks.py`, expected values in `tests/notion_terminal.py`): frame walk and
   every frame field re-read with `struct`, APP_LOG class counts, the 104 + 21 + 16 Notion paths with their types and `log_clock` at the start of each entry,
+  `file_name_clock` and `first_entry_clock` of the header labels read again from the file name and the first entry,
   wire frame bytes and JSON, SQLite rows re-read with the WAL, plist values, the MMKV record walk (22,035 B,
   249 records) and the Notion facts (1,185 type3 frames, 215 adjacent tick duplicates, PTSC_0005 / PTSC_0014 times)
 
@@ -269,7 +274,8 @@ and checks:
 `tests/test_parsing.py` runs all fixtures. `tests/test_plugin_entry.py` loads `plugin.py` through the runtime when the
 engine's common parser is importable and is skipped otherwise; it also builds the DCIM record of an MP4 from a FAT
 directory entry handed over in the decoder context, checks that a missing, unreadable or foreign entry stops the
-target, and reads the target of a symbolic link from the decoder context.
+target, reads the target of a symbolic link from the decoder context, and reads the time in the name of an
+Android log file as a field located in the file name.
 
 `tests/mapping_harness.py` (same options) runs `parse_and_map` on every fixture and checks:
 
