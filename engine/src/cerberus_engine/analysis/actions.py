@@ -1,0 +1,684 @@
+"""Step 4: event chains, step 5: who asked for and who carried out each action, step 7: the course of each action.
+
+Every rule reads the events of step 4 and the sessions, links and tracks of steps 3 and 6; nothing a manufacturer
+writes is interpreted, and the same rule holds for every aircraft.
+
+Sessions. An event belongs to the session of its record. An event of a record outside every session belongs to
+the session of the same source whose span, widened by EVENT_ATTACH_S on both sides, holds its time (the nearest
+one), so that a command written just before the first record of a flight is not lost.
+
+Clocks. Two times compare only on one clock: records of one Evidence input whose times come from the same COMMON
+time basis (value_basis.basis_key). An app log and a camera log of one phone keep two clocks; an aircraft and a
+phone too, which the clock offset of their link (step 1) brings together.
+
+Chains. An action is one chain of events:
+
+    request   a request, and what answers and follows it
+    execute   an action a source reports (control.flight_action) that no request took
+    capture   a media start, with its end
+
+Inside one session the steps of a request are found in this order of grounds, the strongest first; matched_by names
+the ground:
+
+    request_id  equal link_key (control.link_key) anywhere in the session
+    function    a reply within REPLY_WINDOW_S after the request, or a step within STEP_WINDOW_S after it and before
+                the next request, that names the same function (as its function name or as the value of a field
+                of its JSON object), or whose JSON object has a field of the same name and value as the request
+                parameters, or whose function name or value equals the parameters of the request when they are one
+                word (a JSON string that is no number)
+    order       the reply is the only one between the request and the next request, within REPLY_WINDOW_S, on the
+                clock of the request
+    time        the first change of each state stream and the first action of each action stream within
+                STEP_WINDOW_S after the request and before the next request
+
+A step found by time is accepted, as a step of the request, when it is on the clock of the request and no other
+request lies within STEP_WINDOW_S before it; otherwise it stays a candidate. time_ground records both.
+
+Across a linked pair of sessions (step 3, state linked) a request of the device session is joined to the aircraft
+session: a request the aircraft recorded (the aircraft received it), a reply, a state change or an action there.
+
+    request_id  equal link_key, at any time. A step an aircraft request took by time goes to the device request
+                with its link_key.
+    function    with a clock offset: within STEP_WINDOW_S after the request on the aircraft clock (device time +
+                offset_s), the same function or a shared parameter field
+    order       without a clock offset: the k-th request of a function name on the device and the k-th request of
+                that name recorded by the aircraft, when both sides have as many
+    time        with a clock offset: the first change of each aircraft stream within STEP_WINDOW_S after the request
+                and before the next device request. The two clocks differ by the offset's error, so such a step is
+                never accepted.
+
+A joined chain is an action of the aircraft session with link_id the link; its times are on the aircraft clock, and
+device events have no place on it without an offset.
+
+The reply of a request is the one reply its strongest ground finds; two or more on that ground are candidates, and
+so are the replies in its window that no request took once every request has had its turn.
+A capture start is ended by its own media end, by a media end with the same media_id or file_name (function), or
+by the only end between it and the next start (order); two or more such ends are candidates.
+
+    linked    every step was found by request_id, function or order, or by time and accepted
+    pending   a step found by time was not accepted, or there are candidates (candidates lists them)
+    unlinked  the chain has its first event only
+
+Verdicts (step 5). The request stage and the execution stage are judged apart.
+
+    request_verdict   user_request when a request has a reply, or a request recorded by the aircraft, found by
+                      request_id, function or order, or a state change or action that holds as for execute_verdict:
+                      either shows that the request reached the aircraft. Otherwise undetermined.
+    execute_verdict   user_request when the request stage is user_request, no reply is a reject, and a state
+                      change or action follows by request_id, function, or by time and accepted; otherwise
+                      undetermined.
+    aircraft_internal is not given: COMMON has no column for an internal reason of the aircraft, and an action
+                      without a request is not taken for one.
+
+An action without a request (execute, capture) is undetermined at both stages: a missing command record does not
+show that nobody asked. confirmed_facts lists the events of each stage and the stretches of control input
+during the execution; missing_links lists the stages that are missing and why.
+
+Course (step 7). The execution starts at the first state change or action of the chain that holds as in step 5
+(found by request_id, function or order, or by time and accepted; the action itself for an execute chain, the media
+start for a capture). A request chain without one has no execution: accepting a request does not show that it was
+carried out, and a step found by time alone that was not accepted does not either. The execution ends at the earliest of
+
+    capture_end   the end of the media
+    function_end  the next value of the state stream that started the execution, or its last record when the
+                  stream stops; the next action of the same action stream; the next request with the same
+                  function name
+    flight_end    the first landing or motor stop of the session after the start
+
+and, when none of those is seen, at position_end (the last track record of the session after the start) or
+last_record (the last record of the session). movement measures the session's track between the two times: the
+path along the track (within its segments), the straight distance and the height change (heights of the track's
+reference). position_gap is 1 when the track has a break in the execution or leaves more than MAX_GAP_S of it
+without a record, also when it has no record there at all.
+"""
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from .events import CAPTURE, EXECUTE, INPUT, REPLY, REQUEST, STATE, Event
+from .links import LINKED as LINK_LINKED
+from .links import Link, distance_m
+from .records import Rec, order_key
+from .sessions import Session
+from .track import MAX_GAP_S, Track
+
+RULE_VERSION = "0.3.0"
+EVENT_ATTACH_S = 5.0
+REPLY_WINDOW_S = 5.0
+STEP_WINDOW_S = 5.0
+LINKED, PENDING, UNLINKED = "linked", "pending", "unlinked"
+USER_REQUEST, AIRCRAFT_INTERNAL, UNDETERMINED = "user_request", "aircraft_internal", "undetermined"
+BY_REQUEST_ID, BY_FUNCTION, BY_ORDER, BY_TIME = "request_id", "function", "order", "time"
+CAPTURE_END, FUNCTION_END, FLIGHT_END, POSITION_END, LAST_RECORD = (
+    "capture_end", "function_end", "flight_end", "position_end", "last_record")
+STEP_OF = {REQUEST: "request", REPLY: "receive", STATE: "state_change", EXECUTE: "execute", CAPTURE: "execute"}
+FLIGHT_ENDS = ("landing", "motor_stop")
+NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
+
+
+@dataclass(slots=True, eq=False)
+class Action:
+    session: Session                            # the session whose clock the action's times are on
+    anchor: Event
+    chain: str                                  # request, execute or capture
+    events: list[Event] = field(default_factory=list)
+    link: Link | None = None                    # a chain joined across a linked pair
+    other: Session | None = None                # the device session of such a chain
+    link_state: str = UNLINKED
+    link_keys: dict = field(default_factory=dict)
+    candidates: list[tuple[str, list[Event]]] = field(default_factory=list)
+    request_verdict: str = UNDETERMINED
+    execute_verdict: str = UNDETERMINED
+    missing: list[dict] = field(default_factory=list)
+    exec_from: float | None = None
+    exec_to: float | None = None
+    end_kind: str | None = None
+    movement: dict | None = None
+    position_gap: int | None = None
+    inputs: list[tuple[Event, float]] = field(default_factory=list)
+    action_id: int | None = None
+
+    @property
+    def function_name(self) -> str | None:
+        return self.anchor.function_name
+
+    def shift(self, session: object) -> float | None:
+        """What turns a time of a session into a time on the action's clock; None when there is no such thing."""
+        if session is self.session:
+            return 0.0
+        if self.link is not None and session is self.other and self.link.offset_s is not None:
+            return self.link.offset_s
+        return None
+
+    def at(self, event: Event) -> float | None:
+        shift = self.shift(event.session)
+        return None if shift is None or event.utc_s is None else event.utc_s + shift
+
+    def add(self, event: Event, matched_by: str | None) -> None:
+        event.action, event.matched_by = self, matched_by
+        self.events.append(event)
+
+    def facts(self) -> dict:
+        """confirmed_facts: the events of each stage, and the control input during the execution."""
+        stages: dict[str, list] = {}
+        for event in self.events:
+            stages.setdefault(event.step, []).append(self._fact(event))
+        if self.inputs:
+            stages["control_input"] = [{"event_id": e.event_id, "record_id": e.rec.record_id, "utc_s": e.utc_s,
+                                        "until_utc_s": e.until.when, "platform": e.rec.platform}
+                                       for e, _ in self.inputs]
+        return stages
+
+    def _fact(self, event: Event) -> dict:
+        fact = {"event_id": event.event_id, "record_id": event.rec.record_id, "utc_s": event.utc_s,
+                "event_type": event.event_type, "platform": event.rec.platform}
+        if event.session is not self.session and self.at(event) is not None:
+            fact["action_clock_s"] = self.at(event)
+        for name in ("matched_by", "function_name", "state_item", "value", "accepted", "time_ground"):
+            value = getattr(event, name)
+            if value is not None:
+                fact[name] = value
+        return fact
+
+
+def _text_value(text: str | None) -> str | None:
+    """The parameters of a request when they are one word: a JSON string that is no number. A number (1, 0, ...)
+    is too common a value to name a function."""
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, str) or not value or NUMBER.fullmatch(value):
+        return None
+    return value
+
+
+def _same_function(request: Event, other: Event) -> dict | None:
+    """The function name, the parameter fields or the one-word parameter a request and another event share."""
+    if request.function_name is not None and request.function_name == other.function_name:
+        return {"function_name": request.function_name}
+    if request.function_name is not None and other.params and request.function_name in other.params.values():
+        return {"function_name": request.function_name}
+    if request.params and other.params:
+        shared = {name: value for name, value in request.params.items()
+                  if name in other.params and other.params[name] == value}
+        if shared:
+            return {"parameters": shared}
+    word = _text_value(request.value) if request.kind == REQUEST else None
+    if word is not None and word in (other.function_name, other.value):
+        return {"parameter_value": word}
+    return None
+
+
+def _same_clock(a: Rec, b: Rec) -> bool:
+    return a.clock is not None and a.clock == b.clock
+
+
+def _session_of(events: list[Event], sessions: list[Session]) -> None:
+    member = {id(rec): session for session in sessions for rec in session.members}
+    by_source: dict[tuple, list[Session]] = {}
+    for session in sessions:
+        if session.lo is not None:
+            by_source.setdefault((session.input_ref, session.platform), []).append(session)
+    for event in events:
+        event.session = member.get(id(event.rec))
+        if event.session is None and event.utc_s is not None:
+            near = []
+            for session in by_source.get((event.rec.input_ref, event.rec.platform), []):
+                if session.lo - EVENT_ATTACH_S <= event.utc_s <= session.hi + EVENT_ATTACH_S:
+                    near.append((max(session.lo - event.utc_s, event.utc_s - session.hi, 0.0), session.lo, session))
+            if near:
+                event.session = min(near, key=lambda item: item[:2])[2]
+
+
+def _sorted(events: list[Event]) -> list[Event]:
+    return sorted(events, key=lambda e: (e.utc_s is None, e.utc_s or 0.0, e.rec.file_ref, order_key(e.rec)))
+
+
+def _chain_requests(session: Session, events: list[Event]) -> list[Action]:
+    """Request chains inside one session."""
+    taken: set[int] = set()
+    actions = []
+    requests = [e for e in events if e.kind == REQUEST]
+    timed_requests = [e for e in requests if e.utc_s is not None]
+    replies = [e for e in events if e.kind == REPLY]
+    steps = [e for e in events if e.kind in (STATE, EXECUTE)]
+    chains: dict[int, Action] = {}
+
+    # request_id: events with the link_key of a request, anywhere in the session
+    for request in requests:
+        if id(request) in taken:
+            continue
+        action = Action(session, request, "request")
+        action.add(request, None)
+        taken.add(id(request))
+        chains[id(request)] = action
+        actions.append(action)
+        if request.link_key is None:
+            continue
+        for other in events:
+            if id(other) not in taken and other.link_key == request.link_key and other.kind in (REQUEST, REPLY,
+                                                                                                STATE, EXECUTE):
+                action.add(other, BY_REQUEST_ID)
+                taken.add(id(other))
+                action.link_keys["request_id"] = request.link_key
+
+    def next_request(request: Event) -> float | None:
+        later = [e.utc_s for e in timed_requests if e is not request and e.utc_s > request.utc_s]
+        return min(later) if later else None
+
+    def has_reply(action: Action) -> bool:
+        return any(e.kind == REPLY for e in action.events)
+
+    def window(request: Event) -> list[Event]:
+        return [e for e in replies if id(e) not in taken and e.utc_s is not None
+                and request.utc_s <= e.utc_s <= request.utc_s + REPLY_WINDOW_S]
+
+    # function, then order, for the reply of each timed request
+    for request in timed_requests:
+        action = chains[id(request)]
+        if has_reply(action):
+            continue
+        same = [(e, _same_function(request, e)) for e in window(request)]
+        same = [(e, key) for e, key in same if key is not None]
+        if len(same) == 1:
+            action.add(same[0][0], BY_FUNCTION)
+            taken.add(id(same[0][0]))
+            action.link_keys.update(same[0][1])
+        elif len(same) > 1:
+            action.candidates.append(("receive", [e for e, _ in same]))
+    for request in timed_requests:
+        action = chains[id(request)]
+        if has_reply(action) or action.candidates:
+            continue
+        until = next_request(request)
+        found = window(request)
+        before_next = [e for e in found if until is None or e.utc_s < until]
+        if len(before_next) == 1 and _same_clock(request.rec, before_next[0].rec):
+            action.add(before_next[0], BY_ORDER)
+            taken.add(id(before_next[0]))
+            action.link_keys["order"] = "reply_after_request"
+    # what is left in the window, once every request has had its reply, is a candidate
+    for request in timed_requests:
+        action = chains[id(request)]
+        if not has_reply(action) and not action.candidates and window(request):
+            action.candidates.append(("receive", window(request)))
+
+    # state changes and actions after each timed request
+    for request in timed_requests:
+        action = chains[id(request)]
+        until = next_request(request)
+        first: dict[tuple, Event] = {}
+        for step in steps:
+            if id(step) in taken or step.utc_s is None or step.stream in first:
+                continue
+            if request.utc_s <= step.utc_s <= request.utc_s + STEP_WINDOW_S and (until is None or step.utc_s < until):
+                first[step.stream] = step
+        for step in first.values():
+            key = _same_function(request, step)
+            if key is not None:
+                action.add(step, BY_FUNCTION)
+                action.link_keys.update(key)
+            else:
+                action.add(step, BY_TIME)
+                same = _same_clock(request.rec, step.rec)
+                sole = sum(1 for e in timed_requests if step.utc_s - STEP_WINDOW_S <= e.utc_s <= step.utc_s) == 1
+                step.time_ground = {"same_clock": same, "sole_request": sole}
+                step.accepted = same and sole
+            taken.add(id(step))
+    return actions
+
+
+def _join_pair(link: Link, actions: list[Action], events_of: dict[int, list[Event]]) -> None:
+    """Join the request chains of a device session with what its linked aircraft session recorded."""
+    aircraft, device = link.aircraft, link.device
+    offset = link.offset_s
+    on_device = sorted((a for a in actions if a.session is device and a.chain == "request"),
+                       key=lambda a: (a.anchor.utc_s is None, a.anchor.utc_s or 0.0))
+    on_aircraft = [a for a in actions if a.session is aircraft and a.chain == "request"]
+    loose = [e for e in events_of.get(id(aircraft), []) if e.action is None and e.kind in (REPLY, STATE, EXECUTE)]
+    joined: set[int] = set()
+
+    def bind(action: Action) -> None:
+        if action.link is None:
+            action.link, action.other, action.session = link, device, aircraft
+
+    def merge(action: Action, recorded: Action, matched_by: str, keys: dict) -> None:
+        bind(action)
+        for event in recorded.events:
+            event.action = action
+            action.events.append(event)
+        recorded.anchor.matched_by = matched_by
+        action.candidates.extend(recorded.candidates)
+        for name, value in recorded.link_keys.items():
+            action.link_keys.setdefault(f"aircraft_{name}", value)
+        action.link_keys.update(keys)
+        joined.add(id(recorded))
+
+    _join_keys(on_device, on_aircraft, events_of.get(id(aircraft), []), bind, merge, joined)
+    loose = [e for e in loose if e.action is None]
+    if offset is None:
+        _join_order(on_device, on_aircraft, merge, joined)
+    else:
+        _join_window(on_device, on_aircraft, loose, offset, bind, merge, joined)
+    actions[:] = [a for a in actions if id(a) not in joined]
+
+
+def _join_keys(on_device, on_aircraft, recorded_events, bind, merge, joined) -> None:
+    """request_id across a linked pair. A step an aircraft request took by time only goes to the device request
+    whose link_key it carries: an equal link_key is the stronger ground."""
+    for action in on_device:
+        key = action.anchor.link_key
+        if key is None:
+            continue
+        for recorded in on_aircraft:
+            if id(recorded) not in joined and recorded.anchor.link_key == key:
+                merge(action, recorded, BY_REQUEST_ID, {"request_id": key})
+        for event in recorded_events:
+            if event.link_key != key or event.kind not in (REPLY, STATE, EXECUTE) or event.action is action:
+                continue
+            if event.action is not None:
+                if event.matched_by != BY_TIME or event.action.chain != "request":
+                    continue
+                event.action.events.remove(event)
+                event.time_ground = event.accepted = None
+            bind(action)
+            action.add(event, BY_REQUEST_ID)
+            action.link_keys["request_id"] = key
+
+
+def _join_order(on_device, on_aircraft, merge, joined) -> None:
+    """Without a clock offset: the k-th request of a function name on both sides, when both have as many."""
+    names = {a.anchor.function_name for a in on_device if a.anchor.function_name is not None and a.link is None}
+    for name in sorted(names):
+        mine = [a for a in on_device if a.anchor.function_name == name and a.link is None]
+        theirs = sorted((a for a in on_aircraft if id(a) not in joined and a.anchor.function_name == name),
+                        key=lambda a: (a.anchor.utc_s is None, a.anchor.utc_s or 0.0))
+        if len(mine) == len(theirs):
+            for rank, (action, recorded) in enumerate(zip(mine, theirs)):
+                merge(action, recorded, BY_ORDER, {"function_name": name, "order": rank})
+
+
+def _join_window(on_device, on_aircraft, loose, offset, bind, merge, joined) -> None:
+    """With a clock offset: function and time within STEP_WINDOW_S after the request on the aircraft clock."""
+    timed = [a for a in on_device if a.anchor.utc_s is not None]
+    for index, action in enumerate(timed):
+        lo = action.anchor.utc_s + offset
+        hi = lo + STEP_WINDOW_S
+        until = timed[index + 1].anchor.utc_s + offset if index + 1 < len(timed) else None
+        recorded = [a for a in on_aircraft if id(a) not in joined and a.anchor.utc_s is not None
+                    and lo <= a.anchor.utc_s <= hi and _same_function(action.anchor, a.anchor) is not None]
+        if len(recorded) == 1:
+            merge(action, recorded[0], BY_FUNCTION, _same_function(action.anchor, recorded[0].anchor))
+        elif len(recorded) > 1:
+            action.candidates.append(("receive", [a.anchor for a in recorded]))
+        near = [e for e in loose if e.action is None and e.utc_s is not None and lo <= e.utc_s <= hi
+                and (until is None or e.utc_s < until)]
+        answers = [e for e in near if e.kind == REPLY and _same_function(action.anchor, e) is not None]
+        if len(answers) == 1:
+            bind(action)
+            action.add(answers[0], BY_FUNCTION)
+            action.link_keys.update(_same_function(action.anchor, answers[0]))
+        elif len(answers) > 1:
+            action.candidates.append(("receive", answers))
+        first: dict[tuple, Event] = {}
+        for event in _sorted(near):
+            if event.kind in (STATE, EXECUTE) and event.stream not in first:
+                first[event.stream] = event
+        for event in first.values():
+            bind(action)
+            key = _same_function(action.anchor, event)
+            if key is not None:
+                action.add(event, BY_FUNCTION)
+                action.link_keys.update(key)
+            else:
+                action.add(event, BY_TIME)
+                event.time_ground, event.accepted = {"other_session": True}, False
+
+
+def _chain_executes(session: Session, events: list[Event]) -> list[Action]:
+    actions = []
+    for event in events:
+        if event.kind == EXECUTE and event.action is None:
+            action = Action(session, event, "execute")
+            action.add(event, None)
+            actions.append(action)
+    return actions
+
+
+def _chain_captures(session: Session, events: list[Event]) -> list[Action]:
+    captures = [e for e in events if e.kind == CAPTURE and e.action is None]
+    starts = [e for e in captures if e.capture_start is not None]
+    ends = [e for e in captures if e.capture_start is None and e.capture_end is not None]
+    taken: set[int] = set()
+    actions = []
+    for index, start in enumerate(starts):
+        action = Action(session, start, "capture")
+        action.add(start, None)
+        actions.append(action)
+        if start.capture_end is not None:
+            continue
+        same = [e for e in ends if id(e) not in taken and start.media_key is not None and e.media_key == start.media_key]
+        if len(same) == 1:
+            action.add(same[0], BY_FUNCTION)
+            taken.add(id(same[0]))
+            action.link_keys["media_key"] = start.media_key
+            continue
+        following = starts[index + 1].capture_start if index + 1 < len(starts) else None
+        after = [e for e in ends if id(e) not in taken and e.capture_end >= start.capture_start
+                 and (following is None or e.capture_end < following)]
+        if len(after) == 1:
+            action.add(after[0], BY_ORDER)
+            taken.add(id(after[0]))
+            action.link_keys["order"] = "end_after_start"
+        elif after:
+            action.candidates.append(("execute", after))
+    return actions
+
+
+def _counts(event: Event) -> bool:
+    """A step that holds: found by request_id, function or order, or by time and accepted."""
+    return event.matched_by in (BY_REQUEST_ID, BY_FUNCTION, BY_ORDER) or (
+        event.matched_by == BY_TIME and bool(event.accepted))
+
+
+def _link_state(action: Action) -> str:
+    if action.candidates or any(not _counts(e) for e in action.events if e is not action.anchor):
+        return PENDING
+    return LINKED if len(action.events) > 1 else UNLINKED
+
+
+def _judge(action: Action) -> None:
+    """Step 5."""
+    if action.chain != "request":
+        action.request_verdict = action.execute_verdict = UNDETERMINED
+        action.missing.append({"step": "request", "reason": "no_request_record"})
+        action.missing.append({"step": "internal_reason", "reason": "no_common_column"})
+        return
+    received = [e for e in action.events if e is not action.anchor and e.kind in (REPLY, REQUEST) and _counts(e)]
+    executed = [e for e in action.events if e is not action.anchor and e.kind in (STATE, EXECUTE)]
+    carried = [e for e in executed if _counts(e)]
+    if not received:
+        action.missing.append({"step": "receive", "reason": "candidates" if action.candidates else "no_reply"})
+    if not received and not carried:
+        action.request_verdict = action.execute_verdict = UNDETERMINED
+        action.missing.append({"step": "execute", "reason": "time_only" if executed else "no_execution_record"})
+        return
+    # a reply, or an execution that holds, shows that the request reached the aircraft
+    action.request_verdict = USER_REQUEST
+    if any(e.event_type == "reject" for e in received):
+        action.execute_verdict = UNDETERMINED
+        action.missing.append({"step": "execute", "reason": "rejected"})
+    elif carried:
+        action.execute_verdict = USER_REQUEST
+    else:
+        action.execute_verdict = UNDETERMINED
+        action.missing.append({"step": "execute", "reason": "time_only" if executed else "no_execution_record"})
+
+
+def _ends(action: Action, events_of: dict[int, list[Event]], track: Track | None) -> None:
+    """Step 7: the execution span, how it ends, and the movement in it. Times are on the action's clock."""
+    session = action.session
+    if action.chain == "capture":
+        start = action.anchor
+        action.exec_from = start.capture_start
+        end = start.capture_end if start.capture_end is not None else next(
+            (e.capture_end for e in action.events if e is not start), None)
+        found = [(end, CAPTURE_END)] if end is not None and end >= action.exec_from else []
+    else:
+        # only a step that holds as the execution opens it (step 5); one found by time and not accepted does not
+        opened = [e for e in action.events if e.kind in (STATE, EXECUTE) and action.at(e) is not None
+                  and (e is action.anchor or _counts(e))]
+        if not opened:
+            return
+        first = min(opened, key=action.at)
+        shift = action.shift(first.session)
+        action.exec_from = action.at(first)
+        found = []
+        if first.kind == STATE:
+            stop = first.changed_at or first.until
+            if stop is not None and stop.when is not None and stop is not first.rec:
+                found.append((stop.when + shift, FUNCTION_END))
+        else:
+            later = [e.utc_s + shift for e in events_of.get(id(first.session), []) if e.kind == EXECUTE
+                     and e.stream == first.stream and e.utc_s is not None and e.utc_s > first.utc_s]
+            if later:
+                found.append((min(later), FUNCTION_END))
+        anchor_shift = action.shift(action.anchor.session)
+        if action.chain == "request" and action.function_name is not None and anchor_shift is not None:
+            later = [e.utc_s + anchor_shift for e in events_of.get(id(action.anchor.session), [])
+                     if e.kind == REQUEST and e.function_name == action.function_name and e.utc_s is not None
+                     and action.anchor.utc_s is not None and e.utc_s > action.anchor.utc_s]
+            later = [when for when in later if when > action.exec_from]
+            if later:
+                found.append((min(later), FUNCTION_END))
+    flight = [b.rec.when for b in session.boundaries if b.kind in FLIGHT_ENDS and b.rec.when is not None
+              and b.rec.when > action.exec_from]
+    if flight:
+        found.append((min(flight), FLIGHT_END))
+    found = [(when, kind) for when, kind in found if when >= action.exec_from]
+    if found:
+        action.exec_to, action.end_kind = min(found, key=lambda item: item[0])
+    else:
+        points = [] if track is None else [p.rec.when for p in track.points if p.rec.when >= action.exec_from]
+        last = [rec.when for rec in session.members if rec.when is not None]
+        if points:
+            action.exec_to, action.end_kind = max(points), POSITION_END
+        elif last and max(last) >= action.exec_from:
+            action.exec_to, action.end_kind = max(last), LAST_RECORD
+        else:
+            action.exec_to, action.end_kind = action.exec_from, LAST_RECORD
+    _movement(action, track)
+
+
+def _movement(action: Action, track: Track | None) -> None:
+    lo, hi = action.exec_from, action.exec_to
+    points = [] if track is None else [p for p in track.points if lo <= p.rec.when <= hi]
+    if not points:
+        action.position_gap = 1
+        return
+    path = 0.0
+    broken = False
+    for before, point in zip(points, points[1:]):
+        if point.segment_no != before.segment_no:
+            broken = True
+            continue
+        path += distance_m(before.rec.position.lat, before.rec.position.lon, point.rec.position.lat,
+                           point.rec.position.lon)
+    first, last = points[0].rec, points[-1].rec
+    height_ref = None if track.bounds is None else track.bounds.get("height_ref")
+    heights = [(p.rec.position.alt_m, p.rec) for p in points
+               if p.rec.position.alt_m is not None and p.rec.position.height_ref == height_ref]
+    action.movement = {
+        "points": len(points), "from_record_id": first.record_id, "to_record_id": last.record_id,
+        "path_m": round(path, 2),
+        "straight_m": round(distance_m(first.position.lat, first.position.lon, last.position.lat,
+                                       last.position.lon), 2),
+        "height_ref": height_ref if heights else None,
+        "height_change_m": round(heights[-1][0] - heights[0][0], 2) if heights else None,
+        "height_min_m": min(h for h, _ in heights) if heights else None,
+        "height_max_m": max(h for h, _ in heights) if heights else None,
+    }
+    edge = first.when - lo > MAX_GAP_S or hi - last.when > MAX_GAP_S
+    action.position_gap = 1 if broken or edge else 0
+
+
+def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int, Track],
+                  links: list[Link]) -> list[Action]:
+    """Chains, verdicts and courses of every session. tracks maps id(session) to its track."""
+    _session_of(events, sessions)
+    events_of: dict[int, list[Event]] = {}
+    for event in events:
+        if event.session is not None:
+            events_of.setdefault(id(event.session), []).append(event)
+    for key in events_of:
+        events_of[key] = _sorted(events_of[key])
+    inputs_of: dict[tuple, list[Event]] = {}       # a stretch of control input may begin before the session
+    for event in events:
+        if event.kind == INPUT:
+            inputs_of.setdefault((event.rec.input_ref, event.rec.platform), []).append(event)
+
+    actions: list[Action] = []
+    for session in sessions:
+        actions.extend(_chain_requests(session, events_of.get(id(session), [])))
+    for link in links:
+        if link.state == LINK_LINKED:
+            _join_pair(link, actions, events_of)
+    for session in sessions:
+        own = events_of.get(id(session), [])
+        actions.extend(_chain_executes(session, own) + _chain_captures(session, own))
+
+    for action in actions:
+        anchor = action.anchor
+        rest = sorted((e for e in action.events if e is not anchor),
+                      key=lambda e: (action.at(e) is None, action.at(e) or 0.0, e.rec.file_ref, order_key(e.rec)))
+        action.events = [anchor, *rest]
+        for number, event in enumerate(action.events):
+            event.step = "receive" if event.kind == REQUEST and event is not anchor else STEP_OF[event.kind]
+            event.step_no = number
+        action.link_state = _link_state(action)
+        _judge(action)
+        _ends(action, events_of, tracks.get(id(action.session)))
+        if action.exec_from is not None:
+            for side in (action.session, action.other):
+                shift = None if side is None else action.shift(side)
+                if shift is None:
+                    continue
+                for event in inputs_of.get((side.input_ref, side.platform), []):
+                    if event.utc_s + shift <= action.exec_to and event.until.when + shift >= action.exec_from:
+                        action.inputs.append((event, shift))
+    order = {id(session): number for number, session in enumerate(sessions)}
+    actions.sort(key=lambda a: (order.get(id(a.session), 0), a.anchor.utc_s is None, a.anchor.utc_s or 0.0))
+    return actions
+
+
+def as_row(action: Action) -> dict:
+    """Column values of the action row; event ids must be set."""
+    return {
+        "session_id": action.session.session_id,
+        "link_id": None if action.link is None else action.link.link_id,
+        "function_name": action.function_name,
+        "link_state": action.link_state,
+        "link_keys": action.link_keys or None,
+        "candidates": [{"step": step, "event_ids": [e.event_id for e in found]} for step, found in action.candidates]
+        if action.link_state == PENDING and action.candidates else None,
+        "request_verdict": action.request_verdict,
+        "execute_verdict": action.execute_verdict,
+        "reason": None,
+        "confirmed_facts": action.facts(),
+        "missing_links": action.missing or None,
+        "acquisition": action.session.acquisition,
+        "rule_id": action.anchor.rule_id,
+        "exec_from_utc_s": action.exec_from,
+        "exec_to_utc_s": action.exec_to,
+        "movement": action.movement,
+        "end_kind": action.end_kind,
+        "position_gap": action.position_gap,
+    }
+
+
+def dumps(value: object) -> str | None:
+    return None if value is None else json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

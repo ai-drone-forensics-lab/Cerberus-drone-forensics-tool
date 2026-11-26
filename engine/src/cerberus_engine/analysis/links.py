@@ -75,6 +75,7 @@ class Link:
     candidate_count: int = 0
     offset_s: float | None = None
     offset_records: list[list[int]] | None = None
+    link_id: int | None = None          # session_link row, once written
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

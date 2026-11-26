@@ -5,7 +5,9 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .actions import Action, as_row, dumps
 from .errors import AnalysisError
+from .events import Event
 from .identity import Identity
 from .links import Link
 from .position import Position
@@ -133,9 +135,38 @@ def add_link(db: sqlite3.Connection, link: Link) -> int:
         (link.aircraft.session_id, link.device.session_id, link.state, _json(link.matched), _json(link.mismatched),
          link.candidate_count, link.offset_s, None if link.offset_records is None else _json(link.offset_records)),
     )
-    return cursor.lastrowid
+    link.link_id = cursor.lastrowid
+    return link.link_id
 
 
 def add_identities(db: sqlite3.Connection, rows: list[Identity]) -> None:
     db.executemany("INSERT INTO identity (record_id, id_kind, id_hash, id_masked) VALUES (?, ?, ?, ?)",
                    ((row.record_id, row.id_kind, row.id_hash, row.id_masked) for row in rows))
+
+
+def add_events_and_actions(db: sqlite3.Connection, events: list[Event], actions: list[Action]) -> None:
+    """event and action rows. Ids are given here so that an action can name its events (confirmed_facts,
+    candidates) and an event its action; the actions go in first."""
+    next_event = db.execute("SELECT coalesce(max(event_id), 0) + 1 FROM event").fetchone()[0]
+    for number, event in enumerate(events):
+        event.event_id = next_event + number
+    next_action = db.execute("SELECT coalesce(max(action_id), 0) + 1 FROM action").fetchone()[0]
+    columns = ("session_id", "link_id", "function_name", "link_state", "link_keys", "candidates", "request_verdict",
+               "execute_verdict", "reason", "confirmed_facts", "missing_links", "acquisition", "rule_id",
+               "exec_from_utc_s", "exec_to_utc_s", "movement", "end_kind", "position_gap")
+    json_columns = {"link_keys", "candidates", "confirmed_facts", "missing_links", "movement"}
+    for number, action in enumerate(actions):
+        action.action_id = next_action + number
+        row = as_row(action)
+        db.execute(
+            f"INSERT INTO action (action_id, {', '.join(columns)}) VALUES ({', '.join('?' * (len(columns) + 1))})",
+            (action.action_id, *(dumps(row[c]) if c in json_columns else row[c] for c in columns)),
+        )
+    db.executemany(
+        """INSERT INTO event (event_id, record_id, prev_record_id, action_id, step, step_no, matched_by, event_type,
+                              state_item, function_name, value, meaning)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        ((e.event_id, e.rec.record_id, None if e.prev is None else e.prev.record_id,
+          None if e.action is None else e.action.action_id, e.step, e.step_no, e.matched_by, e.event_type,
+          e.state_item, e.function_name, e.value, e.meaning) for e in events),
+    )

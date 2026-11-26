@@ -25,6 +25,12 @@ class CommonRun:
     started_at_utc: str
     source_input_ref: str
     source_parse_run_id: str
+    mapping_version: str | None = None
+
+    @property
+    def rule_id(self) -> str:
+        """The plugin rule that gave the run's rows their roles: plugin_id@mapping_version."""
+        return f"{self.plugin_id}@{self.mapping_version}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +86,75 @@ class RecordSamples:
     elapsed: tuple[str, float] | None = None    # first elapsed time of the record: column name and seconds
 
 
+# control.event_role values (COMMON migration 0002) and, for a mixed row, the columns that give each role. This is
+# the trigger list of COMMON itself; the engine adds nothing to it.
+EVENT_ROLES = ("request", "response", "command_state", "action", "control_input")
+ROLE_COLUMNS = {
+    "request": ("request_command", "request_parameters_json"), "response": ("request_result",),
+    "command_state": ("command_state",), "action": ("flight_action",),
+    "control_input": ("control_aileron", "control_elevator", "control_throttle", "control_rudder"),
+}
+# behavior columns whose value is a state; a change of value is an event. on_ground is 1 or 0 by its definition.
+STATE_COLUMNS = ("flight_mode", "flight_state", "flight_substate", "flight_task", "motor_state", "on_ground",
+                 "tracking_state", "target_detection_state")
+
+
+@dataclass(frozen=True, slots=True)
+class ControlRow:
+    """The event columns of one control row, as stored."""
+
+    source_record_id: str
+    observation_role: str | None
+    roles: tuple[str, ...]                      # event roles of the row; a mixed row has several
+    link_key: str | None
+    request_command: str | None
+    request_parameters_json: str | None
+    request_result: str | None
+    command_state: str | None
+    flight_action: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class StateRow:
+    """One state value of one behavior row, or the command_state of a control row."""
+
+    source_record_id: str
+    observation_role: str | None
+    column: str
+    value: str                                  # text as stored; on_ground as '1' or '0'
+    defined: bool                               # the value has a COMMON reading: on_ground, motor_state 1/0
+    link_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MediaRow:
+    source_record_id: str
+    observation_role: str | None
+    media_id: str | None
+    file_name: str | None
+    media_type: str | None
+    start_utc_s: float | None
+    end_utc_s: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class EventRows:
+    """What the control, behavior and media rows of one run hold for the events of step 4."""
+
+    control: list[ControlRow]
+    states: list[StateRow]
+    warnings: list[tuple[str, str | None, str]]     # source_record_id, observation_role, warning_events_json
+    media: list[MediaRow]
+    boolean_results: bool                           # request_result is read as 1 approve and 0 reject
+
+
+def _form_is_boolean(values: list[str]) -> bool:
+    """Every scalar of a column is written in the true/false form of spec 9.5. A grouped value (a JSON object)
+    is not a scalar. A run that writes any other scalar keeps a manufacturer's code there."""
+    scalars = [value for value in values if not value.startswith("{")]
+    return bool(scalars) and all(value in ("0", "1") for value in scalars)
+
+
 class CommonDb:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -110,10 +185,10 @@ class CommonDb:
     def runs(self) -> list[CommonRun]:
         rows = self._db.execute(
             """SELECT common_run_id, plugin_id, manufacturer, run_status, started_at_utc,
-                      hex(source_input_ref), hex(source_parse_run_id)
+                      hex(source_input_ref), hex(source_parse_run_id), mapping_version
                FROM common_run ORDER BY started_at_utc, common_run_id"""
         )
-        return [CommonRun(r[0], r[1], r[2], r[3], r[4], r[5].lower(), r[6].lower()) for r in rows]
+        return [CommonRun(r[0], r[1], r[2], r[3], r[4], r[5].lower(), r[6].lower(), r[7]) for r in rows]
 
     def select_runs(self, common_run_ids: list[str] | None = None) -> list[CommonRun]:
         """The runs an analysis reads.
@@ -307,6 +382,89 @@ class CommonDb:
             )
             for record_id in samples.keys() | starts.keys() | ends.keys()
         }
+
+    def record_clocks(self, run: CommonRun) -> dict[str, str]:
+        """The COMMON time basis (value_basis.basis_key) of the time of each record of a run: the basis of its own
+        time rows, or of its media rows when it has none. A record whose times come from two bases gets none."""
+        keys: dict[str, set[str]] = {}
+        for table, column in RECORD_TIME_COLUMNS:
+            for record_id, key in self._db.execute(
+                f"SELECT DISTINCT t.source_record_id, v.basis_key FROM {table} t "      # noqa: S608 - fixed names
+                f"JOIN value_basis v ON v.basis_id = t.time_basis_id "
+                f"WHERE t.common_run_id = ? AND t.{column} IS NOT NULL",
+                (run.common_run_id,),
+            ):
+                keys.setdefault(record_id, set()).add(key)
+        media: dict[str, set[str]] = {}
+        for record_id, key in self._db.execute(
+            """SELECT DISTINCT t.source_record_id, v.basis_key FROM media t
+               JOIN value_basis v ON v.basis_id = t.time_basis_id
+               WHERE t.common_run_id = ? AND (t.media_start_utc_s IS NOT NULL OR t.media_end_utc_s IS NOT NULL)""",
+            (run.common_run_id,),
+        ):
+            media.setdefault(record_id, set()).add(key)
+        for record_id, found in media.items():
+            keys.setdefault(record_id, found)
+        return {record_id: next(iter(found)) for record_id, found in keys.items() if len(found) == 1}
+
+    def event_rows(self, run: CommonRun) -> EventRows:
+        """The control, behavior and media rows of a run that step 4 turns into events."""
+        control: list[ControlRow] = []
+        states: list[StateRow] = []
+        results: list[str] = []
+        for row in self._db.execute(
+            """SELECT source_record_id, observation_role, event_role, link_key, request_command,
+                      request_parameters_json, request_result, command_state, flight_action, control_aileron,
+                      control_elevator, control_throttle, control_rudder
+               FROM control WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",
+            (run.common_run_id,),
+        ):
+            record_id, role, event_role, link_key = row[:4]
+            columns = dict(zip(("request_command", "request_parameters_json", "request_result", "command_state",
+                                "flight_action", "control_aileron", "control_elevator", "control_throttle",
+                                "control_rudder"), row[4:]))
+            if event_role in EVENT_ROLES:
+                roles = (event_role,)
+            elif event_role == "mixed":
+                roles = tuple(name for name in EVENT_ROLES
+                              if any(columns[column] is not None for column in ROLE_COLUMNS[name]))
+            else:
+                roles = ()
+            if not roles:
+                continue
+            control.append(ControlRow(record_id, role, roles, link_key, *row[4:9]))
+            if "response" in roles and columns["request_result"] is not None:
+                results.append(columns["request_result"])
+            if "command_state" in roles and columns["command_state"] is not None:
+                states.append(StateRow(record_id, role, "command_state", columns["command_state"], False, link_key))
+        motor_defined = True
+        motor_values = [value for (value,) in self._db.execute(
+            "SELECT DISTINCT motor_state FROM behavior WHERE common_run_id = ? AND motor_state IS NOT NULL",
+            (run.common_run_id,))]
+        if motor_values and not all(value in ("0", "1") for value in motor_values):
+            motor_defined = False
+        warnings = []
+        for row in self._db.execute(
+            f"""SELECT source_record_id, observation_role, warning_events_json, {", ".join(STATE_COLUMNS)}
+                FROM behavior WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",   # noqa: S608
+            (run.common_run_id,),
+        ):
+            record_id, role, warning = row[:3]
+            if warning is not None:
+                warnings.append((record_id, role, warning))
+            for column, value in zip(STATE_COLUMNS, row[3:]):
+                if value is None:
+                    continue
+                defined = column == "on_ground" or (column == "motor_state" and motor_defined)
+                states.append(StateRow(record_id, role, column, str(value), defined))
+        media = [MediaRow(*row) for row in self._db.execute(
+            """SELECT source_record_id, observation_role, media_id, file_name, media_type, media_start_utc_s,
+                      media_end_utc_s
+               FROM media WHERE common_run_id = ? AND (media_start_utc_s IS NOT NULL OR media_end_utc_s IS NOT NULL)
+               ORDER BY source_record_id, occurrence""",
+            (run.common_run_id,),
+        )]
+        return EventRows(control, states, warnings, media, _form_is_boolean(results))
 
     def models(self, run: CommonRun) -> list[str]:
         rows = self._db.execute(
