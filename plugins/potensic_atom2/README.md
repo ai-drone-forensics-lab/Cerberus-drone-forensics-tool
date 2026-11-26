@@ -53,7 +53,9 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   clock classes `RemoterSyncBean` and `CameraDateTime` / 16 paths of Kotlin object output, FlightRevState lines,
   warnings, CameraKey requests, the flight control and video recording commands the app sends (`FlightKey:飞行控制`,
   `CameraKey:录像`), header labels), map.db rows, the MMKV account key and the dumpsys Package block. A
-  `CamRevRecord` entry also gets `record_result`, the word that follows the object (`SUCCESS`).
+  `CamRevRecord` entry also gets `record_result`, the word that follows the object (`SUCCESS`). A
+  `CamRevHeartbeatNotify` entry is read when one of its lines names the camera state (`相机状态:RECORDING`),
+  with the mode its first line names (`cur模式`).
   Every entry record carries `log_clock`, the calendar time its entry starts with. The labels in the lines
   above the first entry have no time of their own: each of their records carries `file_name_clock`, the 14
   digits in the name of the log file (`APP_LOG_yyyyMMddHHmmss.log`, located as a part of the file name, not as
@@ -116,7 +118,7 @@ left to the executor, which finds per-target status, record count, record_seq ra
 `consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
 again; a READY target it has no successful run for is listed as failed with the error code of that run.
 
-- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 76 Android, 52 iOS
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 78 Android, 52 iOS
   rows, 13 of each phone on the CAMLinux camera log). The table has no ids, so `mapping_rule_id` is
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
 - `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
@@ -159,6 +161,13 @@ again; a READY target it has no successful run for is listed as failed with the 
     camera's `CamRevRecord(isStart=...) SUCCESS` → `request_result` (grouped `isStart`, `result`). Each of the 10
     commands has an answer with the same start or stop 0.156 to 0.895 s later (10 of 10); 3 of the 13 answers have
     no command before them in the log.
+  - The camera's heartbeat `CamRevHeartbeatNotify` names its state on a line of its own only while it records
+    (`相机状态:RECORDING`, 676 of the 3,435 heartbeats; the others have no such line) → `command_state`, grouped
+    with the mode its first line names (`cur模式:录像`), `{"cur模式":"录像","相机状态":"RECORDING"}`. The
+    heartbeats come about once a second in 5 runs. Four runs start 0.17 to 0.69 s after a start command (the first
+    starts 2 s after an answer without a command); four end 0.43 to 0.74 s before a stop command (the last runs to
+    the end of the log). A stop leaves no state of its own: the `相机状态=IDLE` of `CamRevAllParams` comes only when the app
+    connects to the camera, so it is not mapped.
 - `aircraft_model` (`aircraft.model`) comes from `makermodel` of the iOS `identiferModel.data` media record
   (`Potensic ATOM 2`) and of the Android `map.db` `localfileitem` rows (null in the test set). The source names
   the model nowhere else: the SD media DB has no such column and the MP4 files name only `Potensic VIDEO`. The
@@ -358,8 +367,8 @@ stores it in the COMMON DB (`database/common/migrations`, `user_version` 5). The
   compositions) and `control.event_role` by the columns of the row.
 - In a scalar text column a boolean is stored as `1` or `0` and a grouped value (several source fields mapped to
   one column) as one JSON object keyed by its source field names, serialised like a `_json` column (integrated
-  spec 9.5). Nine mapping rows take these forms: `request_result` of Android `CamRevExecuteAIParam` (boolean),
-  Android `CamRevRecord` (grouped) and iOS `cam_msg_0x68_rx` (grouped), `command_state` of Android `CameraAiControl` (grouped), `flight_state` of iOS
+  spec 9.5). Ten mapping rows take these forms: `request_result` of Android `CamRevExecuteAIParam` (boolean),
+  Android `CamRevRecord` (grouped), `command_state` of Android `CamRevHeartbeatNotify` (grouped) and iOS `cam_msg_0x68_rx` (grouped), `command_state` of Android `CameraAiControl` (grouped), `flight_state` of iOS
   `飞机飞行状态变化` (boolean), `flight_task` of Android `CamRevExecuteAIParam` (grouped), `flight_action` of the
   iOS `flight_msg_0x020A` frame (grouped) and `command_state` of the `mode_change` lines of both camera logs
   (grouped). COMMON migration 0004 checks the form in `behavior.flight_state`,
@@ -475,7 +484,7 @@ setting, after a restart, after the step back of a setting and across midnight.
 - `[contract] normalization`: object, basis, result row, quality, source_refs, links and issue fields of Notion
   "JSONL 필드" 7-1; every `unavailable` column has its issue; status rules
 - `[Notion 정규화 규칙 N항목]`: for every observation, the columns the rows re-typed in
-  `tests/notion_normalization.py` give (one entry per mapped field, 141 in all), with the value recomputed in
+  `tests/notion_normalization.py` give (one entry per mapped field, 143 in all), with the value recomputed in
   exact fractions; observations of 그대로 저장 rows must not appear in `normalization.records`
 - `[COMMON] 결과 행 저장`: bases and result rows are inserted into an empty COMMON DB built from
   `database/common/migrations` and must pass its types, CHECKs, triggers and foreign keys

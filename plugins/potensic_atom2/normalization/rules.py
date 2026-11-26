@@ -20,7 +20,7 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.8.0'
+NORMALIZATION_VERSION = '0.9.0'
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
@@ -466,7 +466,8 @@ RULES = {
 _ENTRY_KINDS = {
     'android.app_log': ('FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState',
                         'CamRevVisionTarget', 'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl',
-                        'FlightRevFlyCtrl', 'WarningFragment', 'FlightKey', 'CameraKey_录像', 'CamRevRecord'),
+                        'FlightRevFlyCtrl', 'WarningFragment', 'FlightKey', 'CameraKey_录像', 'CamRevRecord',
+                        'CamRevHeartbeatNotify'),
     'ios.app_log': ('phoneType', '飞机飞行状态变化', '告警刷新', 'cam_msg_0x68_tx', 'cam_msg_0x68_rx',
                     'cam_msg_0xCC_rx', 'file_list', 'GalleryData_file_name'),
 }

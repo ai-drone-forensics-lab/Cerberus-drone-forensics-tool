@@ -7,7 +7,7 @@ from typing import Callable
 from .. import profile_ids
 from . import aircraft, android, camlinux, framelog, ios
 
-PARSER_VERSION = '0.6.0'
+PARSER_VERSION = '0.7.0'
 PLUGIN_ID = 'potensic_atom2'
 MANUFACTURER = 'Potensic'
 ATOM2 = 'Atom2'

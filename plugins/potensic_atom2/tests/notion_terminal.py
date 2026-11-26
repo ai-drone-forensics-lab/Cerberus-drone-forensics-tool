@@ -108,7 +108,7 @@ LOG_FILE_NAME = ('APP_LOG_', 14, '.log')
 APP_LOG_SPECIAL = {'display_lines': 'list[str]', 'position_text': 'str', 'mode_text': 'str', 'flight_text': 'str',
                    'unlock_text': 'str', 'ai_text': 'str', 'action': 'str', 'code': 'str', 'ai_state_0': 'str',
                    'ai_state_1': 'str', 'event_text': 'str', 'deleteBox': 'str', 'CameraKey': 'str', '发送链路': 'str',
-                   'FlightKey': 'str', 'key_value': 'str', 'record_result': 'str',
+                   'FlightKey': 'str', 'key_value': 'str', 'record_result': 'str', 'camera_state': 'str', 'cur模式': 'str',
                    '手机型号': 'str', '系统版本': 'str', 'App版本号': 'str', 'log_clock': 'str',
                    'file_name_clock': 'str', 'first_entry_clock': 'str'}
 # 앱이 기체로 보내는 명령 줄 '<Key>:<기능>,<값> 发送链路:<경로>' 가운데 읽는 것: 비행 제어와 녹화 -> 메시지 종류
@@ -209,7 +209,7 @@ MAPPING_FIELDS = {
                         'ai_state_0', 'ai_state_1', 'FlightRevFlyCtrl.ctrl', 'display_lines', 'log_clock',
                         'CamRevExecuteAIParam.shortVideoParam.executeType.code',
                         'CamRevExecuteAIParam.shortVideoParam.executeType.param', 'FlightKey', 'key_value',
-                        'CamRevRecord.isStart', 'record_result'},
+                        'CamRevRecord.isStart', 'record_result', 'camera_state', 'cur模式'},
     'android.map_db': {'localfileitem.id', 'localfileitem.oldname', 'localfileitem.localabspath',
                        'localfileitem.mediatype', 'localfileitem.capturetime', 'localfileitem.makermodel'},
     'android.mmkv': {'key_login_account'},

@@ -89,6 +89,7 @@ ROWS = {
         ('android.app_log', 'CameraKey_录像', 'key_value', 'request_parameters', None),
         ('android.app_log', 'CamRevRecord', 'CamRevRecord.isStart=isStart, record_result=result', 'request_result',
          None),
+        ('android.app_log', 'CamRevHeartbeatNotify', 'cur模式=cur模式, camera_state=相机状态', 'command_state', None),
         ('android.app_log', 'CamRevExecuteAIParam',
          'CamRevExecuteAIParam.shortVideoParam.executeType.code=executeType.code, '
          'CamRevExecuteAIParam.shortVideoParam.executeType.param=executeType.param', 'flight_task', None),
@@ -105,6 +106,7 @@ ROWS = {
         ('android.app_log', 'FlightKey', 'log_clock', 'raw_sample_time', None),
         ('android.app_log', 'CameraKey_录像', 'log_clock', 'raw_sample_time', None),
         ('android.app_log', 'CamRevRecord', 'log_clock', 'raw_sample_time', None),
+        ('android.app_log', 'CamRevHeartbeatNotify', 'log_clock', 'raw_sample_time', None),
         ('android.app_log', 'WarningFragment', 'log_clock', 'raw_sample_time', None),
         # 첫 항목 위 줄: 로그 파일 이름의 시각(file_name_clock)
         ('android.app_log', '手机型号', 'file_name_clock', 'raw_sample_time', None),
@@ -198,7 +200,7 @@ ROW_CONDITIONS = {
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): ('subMsgID', '4'),
     ('android.app_log', 'CamRevExecuteAIParam', 'flight_task'): ('CamRevExecuteAIParam.isSuccess', True),
 }
-NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 76, 'ios': 52}   # rows above (rows marked 넣지 않음 are not
+NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 78, 'ios': 52}   # rows above (rows marked 넣지 않음 are not
                                                                  # listed)
 
 # Examples written in the Notion page (5. JSONL 전달 구조): locator -> {common field: raw value}.

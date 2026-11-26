@@ -85,6 +85,10 @@ KEY_COMMANDS = {('FlightKey', '飞行控制'): 'FlightKey', ('CameraKey', '录�
 KEY_COMMAND = re.compile(r'(?P<key>FlightKey|CameraKey):(?P<function>[^,]+),(?P<key_value>[^ ]*)')
 # the camera answers a recording command with its state and a result word: 'CamRevRecord(isStart=true) SUCCESS'
 RECORD_RESULT = re.compile(r'CamRevRecord\([^)]*\)[ ]+(?P<record_result>[A-Z_]+)')
+# a heartbeat of the camera names its state on a line of its own while it records: '相机状态:RECORDING'. Heartbeats
+# without that line are not read. Its first line names the current mode of the camera: 'cur模式:录像'.
+CAMERA_STATE = re.compile(r'相机状态:(?P<camera_state>[A-Z_]+)')
+CAMERA_MODE = re.compile(r'CamRevHeartbeatNotify:cur模式:(?P<mode>[^ ,]+)')
 
 
 class Entry:
@@ -212,6 +216,10 @@ def _entry_records(e):
     m = KEY_COMMAND.match(body)
     if m and (m['key'], m['function']) in KEY_COMMANDS:
         found.append((0, 'key_command', m))
+    if 'CamRevHeartbeatNotify' in body:
+        hit = next(((n, b, t, s) for n, b, t in e.rest if (s := CAMERA_STATE.search(t))), None)
+        if hit:
+            found.append((0, 'camera_state', hit))
     if e.tag == 'AIFollowParamFragment' and body.startswith('ExecuteType:') and 'CamExecuteType(' in body:
         found.append((0, 'ui_execute', None))
     for index, (pos, what, m) in enumerate(sorted(found, key=lambda x: x[0])):
@@ -225,6 +233,17 @@ def _entry_records(e):
                     rec.captures.append(missing('record_result', 'str', None))
                 else:
                     _text(rec, e, 'record_result', r.start('record_result'), r.end('record_result'))
+        elif what == 'camera_state':
+            rec = _message(e, 'CamRevHeartbeatNotify', index)
+            n, b, t, s = m
+            start, end = span(t, b, s.start('camera_state'), s.end('camera_state'))
+            rec.add('captures', 'camera_state', 'str', s['camera_state'],
+                    {'line': n, 'file_byte_start': start, 'file_byte_end': end})
+            mode = CAMERA_MODE.search(body)
+            if mode is None:
+                rec.captures.append(missing('cur模式', 'str', None))
+            else:
+                _text(rec, e, 'cur模式', mode.start('mode'), mode.end('mode'))
         elif what == 'key_command':
             rec = _message(e, KEY_COMMANDS[(m['key'], m['function'])], index)
             _text(rec, e, m['key'], m.start('function'), m.end('function'))
