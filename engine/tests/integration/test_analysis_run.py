@@ -1,8 +1,10 @@
 """Analysis run on a COMMON DB built from the repository migrations.
 
-Run row and base records, step 0 (acquisition), step 1 (record time) and step 2 (position check).
+Run row and base records, step 0 (acquisition), step 1 (record time), step 2 (position check)
+and step 3 (sessions, identifiers).
 """
 
+import hashlib
 import json
 import sqlite3
 import sys
@@ -16,6 +18,7 @@ sys.path.insert(0, str(REPO / "engine" / "src"))
 from cerberus_engine.analysis import AnalysisError, run_analysis  # noqa: E402
 from cerberus_engine.analysis.acquisition import condition  # noqa: E402
 from cerberus_engine.analysis.common_db import RecordTimes  # noqa: E402
+from cerberus_engine.analysis.identity import mask  # noqa: E402
 from cerberus_engine.analysis.record_time import record_time  # noqa: E402
 
 INPUT_A, INPUT_B, INPUT_C, INPUT_D, FILE_1, FILE_2, FILE_3, FILE_4, CASE = (
@@ -175,6 +178,19 @@ class EngineCase(unittest.TestCase):
         finally:
             db.close()
 
+    def record_ids(self):
+        return dict(self.rows("SELECT source_record_id, record_id FROM norm_record"))
+
+    def members(self):
+        """source_record_id -> session_id (None outside a session)."""
+        return dict(self.rows("SELECT source_record_id, session_id FROM norm_record"))
+
+    def state(self, run, name, platform, utc_s, in_air, *, input_ref=INPUT_A, file_ref=FILE_1, key=None):
+        """A state record: its time, and behavior.on_ground 0 in the air or 1 on the ground."""
+        c = self.common
+        c.sample(run, c.record(run, name, platform, input_ref=input_ref, file_ref=file_ref), utc_s, role="State", key=key)
+        c.behavior(run, name, on_ground=0 if in_air else 1)
+
 
 class AnalysisRunTest(EngineCase):
     def test_run_writes_the_run_row_and_one_record_row_per_source_record(self):
@@ -197,7 +213,7 @@ class AnalysisRunTest(EngineCase):
         self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.2.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
-        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position"})
+        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "identity"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -213,6 +229,7 @@ class AnalysisRunTest(EngineCase):
         ])
         for table in ("time_basis", "flight_session", "session_link", "identity"):  # no on_ground, keys or identifiers
             self.assertEqual(self.rows(f"SELECT count(*) FROM {table}"), [(0,)], table)
+        self.assertEqual((summary.sessions, summary.identities), ({}, {}))
 
     def test_only_runs_with_rows_are_read_and_of_two_loads_the_later_one(self):
         c = self.common
@@ -255,8 +272,8 @@ class AnalysisRunTest(EngineCase):
         c = self.common
         run = c.run("run-android")
         new = lambda name: c.record(run, name, "android", kind="log_entry")  # noqa: E731
-        c.sample(run, new("g1"), 100.0)
-        c.sample(run, new("g2"), 110.0)
+        c.sample(run, new("g1"), 100.0, key="K", lat=37.0, lon=127.0)          # the session: 100 to 110
+        c.sample(run, new("g2"), 110.0, key="K", lat=37.0, lon=127.0)
         c.behavior(run, new("state"), utc_s=104.0, flight_state="飞行中")      # a time on a behavior row only
         c.control(run, new("command"), 105.5, command="takeoff")               # a time on a control row only
         same = new("same")
@@ -272,17 +289,28 @@ class AnalysisRunTest(EngineCase):
 
         summary = self.analyse()
 
-        self.assertEqual(self.rows("SELECT source_record_id, utc_s, end_utc_s, time_status FROM norm_record "
+        session = self.rows("SELECT session_id FROM flight_session")[0][0]
+        self.assertEqual(self.rows("SELECT source_record_id, utc_s, end_utc_s, time_status, session_id FROM norm_record "
                                    "WHERE source_record_id NOT LIKE 'g_' ORDER BY record_id"), [
-            ("state", 104.0, None, "confirmed"),
-            ("command", 105.5, None, "confirmed"),
-            ("same", 106.0, None, "confirmed"),
-            ("two", None, None, "unconfirmed"),
-            ("late", 200.0, None, "confirmed"),
-            ("untimed", None, None, "unconfirmed"),
+            ("state", 104.0, None, "confirmed", session),
+            ("command", 105.5, None, "confirmed", session),
+            ("same", 106.0, None, "confirmed", session),
+            ("two", None, None, "unconfirmed", None),
+            ("late", 200.0, None, "confirmed", None),
+            ("untimed", None, None, "unconfirmed", None),
         ])
         self.assertEqual((summary.time_confirmed, summary.time_ambiguous), (6, 1))
         self.assertEqual(json.loads(self.rows("SELECT rule_versions FROM analysis_run")[0][0])["record_time"], "0.3.0")
+
+    def test_a_behavior_or_control_key_puts_a_record_in_its_session(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        new = lambda name: c.record(run, name, "aircraft")  # noqa: E731
+        c.behavior(run, new("b1"), utc_s=10.0, key="K")
+        c.control(run, new("c1"), 20.0, key="K")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT start_utc_s, end_utc_s, group_key FROM flight_session"), [(10.0, 20.0, "K")])
+        self.assertEqual(self.rows("SELECT count(DISTINCT session_id), count(session_id) FROM norm_record"), [(1, 2)])
 
     def test_failed_run_keeps_its_row_and_no_records(self):
         c = self.common
@@ -383,6 +411,298 @@ class PositionTest(EngineCase):
         self.assertFalse(self.analysis.exists())                # refused before the analysis DB is opened
 
 
+class SessionTest(EngineCase):
+    def test_flights_from_on_ground_records_and_a_session_key(self):
+        c = self.common
+        run = c.run("run-android")
+        log = lambda name, utc_s=None, **more: c.sample(run, c.record(run, name, "android"), utc_s, **more)  # noqa: E731
+        self.state(run, "s0", "android", 100.0, False)
+        self.state(run, "s1", "android", 101.0, False)
+        self.state(run, "s2", "android", 102.0, True)
+        self.state(run, "s3", "android", 103.0, True)
+        self.state(run, "s4", "android", 104.0, False)
+        log("e1", 104.5)
+        log("e2", 108.0)
+        c.record(run, "e3", "android")                                  # no rows, no time
+        self.state(run, "s5", "android", 110.0, False)
+        self.state(run, "s6", "android", 120.0, True)
+        self.state(run, "s7", "android", 121.0, True)                   # the log ends in the air
+        frame = lambda name, utc_s=None: c.sample(run, c.record(run, name, "android", file_ref=FILE_2), utc_s, key="F1")  # noqa: E731
+        frame("h0")                                                     # keyed, no time
+        frame("f0", 99.5)
+        frame("f1", 103.5)
+        frame("f2", 105.0)
+        c.behavior(run, "e1", flight_state="飞行中", motor_state="7")   # a maker's text and code are not read
+
+        summary = self.analyse()
+
+        ids = self.record_ids()
+        sessions = self.rows("SELECT session_id, source_type, acquisition, group_key, model, start_utc_s, end_utc_s, "
+                             "duration_s, start_raw, end_raw, time_status, boundary FROM flight_session ORDER BY start_utc_s")
+        self.assertEqual([row[1:11] for row in sessions], [   # the first runs from its key group, not from its takeoff
+            ("android", "device_only", "F1", None, 99.5, 105.0, 5.5, None, None, "confirmed"),
+            ("android", "device_only", None, None, 120.0, 121.0, 1.0, None, None, "confirmed"),
+        ])
+        first, second = sessions[0][0], sessions[1][0]
+        self.assertEqual(json.loads(sessions[0][11]), [
+            {"kind": "key_start", "utc_s": 99.5, "record_id": ids["f0"]},
+            {"kind": "takeoff", "utc_s": 102.0, "record_id": ids["s2"], "prev_record_id": ids["s1"], "prev_utc_s": 101.0},
+            {"kind": "landing", "utc_s": 104.0, "record_id": ids["s4"], "prev_record_id": ids["s3"], "prev_utc_s": 103.0},
+            {"kind": "key_end", "utc_s": 105.0, "record_id": ids["f2"]},
+        ])
+        self.assertEqual(json.loads(sessions[1][11]), [
+            {"kind": "takeoff", "utc_s": 120.0, "record_id": ids["s6"], "prev_record_id": ids["s5"], "prev_utc_s": 110.0},
+            {"kind": "last_observed", "utc_s": 121.0, "record_id": ids["s7"], "state": "on_ground"},
+        ])
+        self.assertEqual(self.members(), {
+            "s0": first, "s1": first, "s2": first, "s3": first, "s4": first, "e1": first, "h0": first, "f0": first,
+            "f1": first, "f2": first, "e2": None, "e3": None, "s5": None, "s6": second, "s7": second,
+        })
+        self.assertEqual(summary.sessions, {"android": 2})
+
+    def test_a_file_that_opens_in_the_air_has_no_takeoff_and_a_flight_does_not_run_into_the_next_file(self):
+        c = self.common
+        run = c.run("run-android")
+        self.state(run, "s1", "android", 300.0, True)
+        c.sample(run, c.record(run, "both", "android"), 305.0)
+        c.behavior(run, "both", occurrence=0, on_ground=0)              # two rows that disagree: not read
+        c.behavior(run, "both", occurrence=1, on_ground=1)
+        self.state(run, "s2", "android", 310.0, False)
+        self.state(run, "t1", "android", 400.0, True, file_ref=FILE_2)  # this file ends in the air
+        self.state(run, "u1", "android", 500.0, False, file_ref=FILE_3)  # the next file starts on the ground
+
+        self.analyse()
+
+        ids = self.record_ids()
+        sessions = self.rows("SELECT start_utc_s, end_utc_s, boundary FROM flight_session ORDER BY 1")
+        self.assertEqual([row[:2] for row in sessions], [(300.0, 310.0), (400.0, 400.0)])
+        self.assertEqual(json.loads(sessions[0][2]), [
+            {"kind": "first_observed", "utc_s": 300.0, "record_id": ids["s1"], "state": "on_ground"},
+            {"kind": "landing", "utc_s": 310.0, "record_id": ids["s2"], "prev_record_id": ids["s1"], "prev_utc_s": 300.0},
+        ])
+        self.assertEqual([b["kind"] for b in json.loads(sessions[1][2])], ["first_observed", "last_observed"])
+        self.assertIsNone(self.members()["u1"])
+
+    def test_a_key_group_with_two_flights_is_split_by_them(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, utc_s, in_air in (("g1", 10.0, False), ("f1", 20.0, True), ("f2", 30.0, True), ("g2", 40.0, False),
+                                    ("g3", 45.0, False), ("f3", 50.0, True), ("g4", 60.0, False)):
+            self.state(run, name, "aircraft", utc_s, in_air, key="flight0143")
+
+        self.analyse()
+
+        sessions = self.rows("SELECT session_id, start_utc_s, end_utc_s, acquisition, group_key FROM flight_session ORDER BY 2")
+        self.assertEqual([row[1:] for row in sessions], [(20.0, 40.0, "aircraft_only", "flight0143"),
+                                                         (50.0, 60.0, "aircraft_only", "flight0143")])
+        first, second = sessions[0][0], sessions[1][0]
+        self.assertEqual(self.members(), {"g1": None, "f1": first, "f2": first, "g2": first, "g3": None, "f3": second,
+                                          "g4": second})
+
+    def test_sessions_from_session_keys_without_on_ground_records(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        new = lambda name, file_ref=FILE_1: c.record(run, name, "aircraft", file_ref=file_ref)  # noqa: E731
+        c.sample(run, new("v1"), 100.0, key="V1", elapsed=("log_elapsed_s", 0.0))
+        c.sample(run, new("v3"), 105.0, key="V1b")                              # another key over the same time
+        c.sample(run, new("v2"), 110.0, key="V1", elapsed=("log_elapsed_s", 10.0))
+        c.aircraft(run, "v1", model="ATOM 2")
+        c.sample(run, new("k1", FILE_2), 200.0, key="flight0143")
+        c.sample(run, new("k2", FILE_3), 210.0, key="flight0143")
+        c.sample(run, new("k3", FILE_3), key="flight0143")                      # no time
+        c.sample(run, new("b1", FILE_4), key="B", elapsed=("boot_elapsed_s", 5.0))
+        c.sample(run, new("b2", FILE_4), key="B", elapsed=("boot_elapsed_s", 9.0))
+        c.sample(run, new("x1", FILE_2), 150.0)                                 # between the sessions, no key
+        c.sample(run, new("x2", FILE_4), elapsed=("boot_elapsed_s", 7.0))       # same file as B, no key, no time
+
+        self.analyse()
+
+        ids = self.record_ids()
+        sessions = self.rows("SELECT session_id, group_key, model, start_utc_s, end_utc_s, duration_s, start_raw, end_raw, "
+                             "time_status, acquisition, boundary FROM flight_session ORDER BY start_utc_s IS NULL, start_utc_s")
+        self.assertEqual([row[1:10] for row in sessions], [
+            (None, "ATOM 2", 100.0, 110.0, 10.0, "log_elapsed_s=0.0", "log_elapsed_s=10.0", "confirmed", "aircraft_only"),
+            ("flight0143", "ATOM 2", 200.0, 210.0, 10.0, None, None, "confirmed", "aircraft_only"),
+            ("B", "ATOM 2", None, None, None, "boot_elapsed_s=5.0", "boot_elapsed_s=9.0", "unconfirmed", "aircraft_only"),
+        ])
+        self.assertEqual([[b["kind"] for b in json.loads(row[10])] for row in sessions],
+                         [["key_start", "key_start", "key_end", "key_end"], ["key_start", "key_end"],
+                          ["key_start", "key_end"]])
+        self.assertEqual(json.loads(sessions[2][10]), [{"kind": "key_start", "utc_s": None, "record_id": ids["b1"]},
+                                                       {"kind": "key_end", "utc_s": None, "record_id": ids["b2"]}])
+        video, keyed, boot = (row[0] for row in sessions)
+        self.assertEqual(self.members(), {"v1": video, "v2": video, "v3": video, "k1": keyed, "k2": keyed, "k3": keyed,
+                                          "b1": boot, "b2": boot, "x1": None, "x2": None})
+
+    def test_sessions_of_two_inputs_are_not_merged(self):
+        c = self.common
+        one = c.run("run-one")
+        two = c.run("run-two", input_ref=INPUT_B, parse_run=2)
+        c.sample(one, c.record(one, "a1", "android"), 100.0, key="K")
+        c.sample(two, c.record(two, "b1", "android", input_ref=INPUT_B), 100.0, key="K")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT count(*), count(DISTINCT session_id) FROM norm_record"), [(2, 2)])
+
+    def test_a_flight_without_utc_is_kept_with_its_elapsed_times(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, boot_s, in_air in (("b0", 1.0, False), ("b1", 2.0, True), ("b2", 3.0, True), ("b3", 4.0, False),
+                                     ("b4", 5.0, False), ("b5", 6.0, True), ("b6", 7.0, False)):
+            c.sample(run, c.record(run, name, "aircraft"), elapsed=("boot_elapsed_s", boot_s))
+            c.behavior(run, name, on_ground=0 if in_air else 1)
+
+        self.analyse()
+
+        sessions = self.rows("SELECT session_id, start_utc_s, end_utc_s, duration_s, start_raw, end_raw, time_status "
+                             "FROM flight_session ORDER BY start_raw")
+        self.assertEqual([row[1:] for row in sessions],
+                         [(None, None, None, "boot_elapsed_s=2.0", "boot_elapsed_s=4.0", "unconfirmed"),
+                          (None, None, None, "boot_elapsed_s=6.0", "boot_elapsed_s=7.0", "unconfirmed")])
+        first, second = sessions[0][0], sessions[1][0]
+        self.assertEqual(self.members(), {"b0": None, "b1": first, "b2": first, "b3": first, "b4": None, "b5": second,
+                                          "b6": second})
+
+
+class IdentityTest(EngineCase):
+    def test_identifiers_are_hashed_masked_and_written_once_per_record(self):
+        c = self.common
+        run = c.run("run-android")
+        new = lambda name: c.record(run, name, "android")  # noqa: E731
+        c.aircraft(run, new("r1"), serial="SN1234567890", occurrence=0)
+        c.aircraft(run, "r1", serial="SN1234567890", occurrence=1)          # the same value twice in one record
+        c.aircraft(run, new("r1b"), serial="SN1234567890")
+        c.app(run, new("r2"), email="pilot@example.com")
+        c.device(run, new("r3"), "SM-N976B")
+        c.app(run, new("r4"), app_id="com.example.app")
+        c.aircraft(run, new("r6"), model="ATOM 2")                          # no serial number
+
+        summary = self.analyse()
+
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
+        rows = self.rows("SELECT n.source_record_id, i.id_kind, i.id_hash, i.id_masked FROM identity i "
+                         "JOIN norm_record n USING (record_id) ORDER BY n.record_id, i.id_kind")
+        self.assertEqual(rows, [
+            ("r1", "aircraft", sha("SN1234567890"), "SN12******90"),
+            ("r1b", "aircraft", sha("SN1234567890"), "SN12******90"),
+            ("r2", "account", sha("pilot@example.com"), "p****@example.com"),
+            ("r3", "device", sha("SM-N976B"), "SM-N976B"),
+            ("r4", "app", sha("com.example.app"), "com.example.app"),
+        ])
+        self.assertEqual(summary.identities, {"aircraft": 2, "account": 1, "device": 1, "app": 1})
+
+
+class MissingValueTest(EngineCase):
+    """What the engine does when a COMMON value is missing, partial or in a form it does not read (spec 11.11)."""
+
+    def motor(self, run, name, platform, utc_s, value, *, key=None, input_ref=INPUT_A):
+        c = self.common
+        c.sample(run, c.record(run, name, platform, input_ref=input_ref), utc_s, key=key)
+        c.behavior(run, name, motor_state=value)
+
+    def test_a_common_db_without_a_readable_run_gives_an_empty_finished_run(self):
+        summary = self.analyse()                                                # no run at all
+        self.assertEqual((summary.status, summary.common_runs, summary.records, summary.sessions), ("done", 0, 0, {}))
+        c = self.common
+        failed = c.run("run-failed", status="FAILED")
+        c.sample(failed, c.record(failed, "f1", "ios"), 10.0, key="K")
+        summary = self.analyse()
+        self.assertEqual((summary.status, summary.records, summary.acquisition), ("done", 0, {}))
+        self.assertEqual(self.rows("SELECT scope FROM analysis_run WHERE analysis_run_id = ?", summary.analysis_run_id),
+                         [('{"common_runs":[],"inputs":[]}',)])
+
+    def test_a_record_with_two_session_keys_is_placed_by_its_time(self):
+        c = self.common
+        run = c.run("run-ios")
+        c.sample(run, c.record(run, "k1", "ios"), 10.0, key="A")
+        c.sample(run, c.record(run, "k2", "ios"), 20.0, key="A")
+        two = c.record(run, "two", "ios")
+        c.sample(run, two, 15.0, key="A")
+        c.behavior(run, two, key="B")                                          # a second key on the same record
+        c.sample(run, c.record(run, "out", "ios"), 30.0)
+        c.behavior(run, "out", key="B")                                        # B on its own
+        self.analyse()
+        sessions = dict(self.rows("SELECT group_key, session_id FROM flight_session"))
+        self.assertEqual(self.members(), {"k1": sessions["A"], "k2": sessions["A"], "two": sessions["A"],
+                                          "out": sessions["B"]})
+
+    def test_motor_state_in_the_true_false_form_gives_motor_boundaries(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, utc_s, value in (("m0", 80.0, "0"), ("m1", 90.0, "1"), ("m2", 135.0, "1"), ("m3", 140.0, "0")):
+            self.motor(run, name, "aircraft", utc_s, value)
+        both = c.record(run, "both", "aircraft")
+        c.sample(run, both, 100.0)
+        c.behavior(run, both, occurrence=0, motor_state="1")
+        c.behavior(run, both, occurrence=1, motor_state="0")                   # two values: not read
+        self.analyse()
+        ids = self.record_ids()
+        start, end, duration, boundary, takeoff = self.rows(
+            "SELECT start_utc_s, end_utc_s, duration_s, boundary, takeoff_record_id FROM flight_session")[0]
+        self.assertEqual((start, end, duration, takeoff), (90.0, 140.0, 50.0, None))
+        self.assertEqual(json.loads(boundary), [
+            {"kind": "motor_start", "utc_s": 90.0, "record_id": ids["m1"], "prev_record_id": ids["m0"], "prev_utc_s": 80.0},
+            {"kind": "motor_stop", "utc_s": 140.0, "record_id": ids["m3"], "prev_record_id": ids["m2"], "prev_utc_s": 135.0},
+        ])
+        self.assertEqual(self.members()["both"], self.members()["m1"])          # placed by its time
+
+    def test_motor_and_flight_runs_of_one_flight_are_one_session(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, utc_s, value in (("m0", 80.0, "0"), ("m1", 90.0, "1"), ("m3", 140.0, "0")):
+            self.motor(run, name, "aircraft", utc_s, value)
+        for name, utc_s, in_air in (("g0", 95.0, False), ("g1", 100.0, True), ("g2", 129.0, True), ("g3", 130.0, False)):
+            self.state(run, name, "aircraft", utc_s, in_air)
+        self.analyse()
+        sessions = self.rows("SELECT start_utc_s, end_utc_s, boundary FROM flight_session")
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0][:2], (90.0, 140.0))
+        self.assertEqual([(b["kind"], b["utc_s"]) for b in json.loads(sessions[0][2])],
+                         [("motor_start", 90.0), ("takeoff", 100.0), ("landing", 130.0), ("motor_stop", 140.0)])
+
+    def test_motor_state_with_a_code_is_not_read_for_its_run(self):
+        c = self.common
+        coded = c.run("run-coded")
+        for name, utc_s, value in (("c0", 80.0, "0"), ("c1", 90.0, "2"), ("c2", 100.0, "1"), ("c3", 110.0, "0")):
+            self.motor(coded, name, "aircraft", utc_s, value)
+        summary = self.analyse()
+        self.assertEqual(summary.sessions, {})                                  # no key, no state read: no session
+
+    def test_records_without_a_source_sequence_follow_the_numbered_ones(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, numbered, in_air in (("n0", True, False), ("n1", True, True), ("u0", False, True), ("u1", False, False)):
+            c.sample(run, c.record(run, name, "aircraft", numbered=numbered), elapsed=("boot_elapsed_s", 1.0))
+            c.behavior(run, name, on_ground=0 if in_air else 1)
+        self.analyse()
+        self.assertEqual(self.rows("SELECT source_record_id, source_order FROM norm_record ORDER BY record_id"),
+                         [("n0", 0), ("n1", 1), ("u0", None), ("u1", None)])
+        ids = self.record_ids()
+        self.assertEqual([(b["kind"], b["record_id"]) for b in json.loads(self.rows("SELECT boundary FROM flight_session")[0][0])],
+                         [("takeoff", ids["n1"]), ("landing", ids["u1"])])
+
+    def test_a_record_naming_two_models_names_none(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        c.sample(run, c.record(run, "r1", "aircraft"), 10.0, key="K")
+        c.aircraft(run, "r1", model="Model X", occurrence=0)
+        c.aircraft(run, "r1", model="Model Y", occurrence=1)
+        summary = self.analyse()
+        self.assertEqual(self.rows("SELECT model FROM flight_session"), [(None,)])
+        self.assertEqual(summary.acquisition[PLUGIN]["models"], ["Model X", "Model Y"])
+
+    def test_a_source_naming_two_models_gives_each_session_its_own(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, utc_s, key, model in (("x1", 10.0, "X", "Model X"), ("x2", 11.0, "X", None),
+                                        ("y1", 30.0, "Y", "Model Y"), ("z1", 50.0, "Z", None)):
+            c.sample(run, c.record(run, name, "aircraft"), utc_s, key=key)
+            if model:
+                c.aircraft(run, name, model=model)
+        self.analyse()
+        self.assertEqual(self.rows("SELECT group_key, model FROM flight_session ORDER BY group_key"),
+                         [("X", "Model X"), ("Y", "Model Y"), ("Z", None)])
+
+
 class StepRuleTest(unittest.TestCase):
     def test_acquisition_condition(self):
         self.assertEqual(condition({"aircraft": True, "android": False, "ios": True}), "both")
@@ -398,6 +718,14 @@ class StepRuleTest(unittest.TestCase):
         self.assertEqual((only_end.utc_s, only_end.end_utc_s, only_end.time_status), (None, 12.0, "confirmed"))
         two = record_time(RecordTimes(samples=(5.0, 6.0)))
         self.assertEqual((two.utc_s, two.time_status, two.ambiguous), (None, "unconfirmed", True))
+
+    def test_mask(self):
+        self.assertEqual(mask("aircraft", "ABCDEFGHIJ"), "ABCD****IJ")
+        self.assertEqual(mask("aircraft", "ABC"), "A**")
+        self.assertEqual(mask("account", "a@b.c"), "a*@b.c")
+        self.assertEqual(mask("account", "no-at-sign"), "no-a****gn")
+        self.assertEqual(mask("device", "SM-N976B"), "SM-N976B")
+        self.assertEqual(mask("app", "com.example.app"), "com.example.app")
 
 
 if __name__ == "__main__":

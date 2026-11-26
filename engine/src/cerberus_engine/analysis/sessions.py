@@ -1,0 +1,286 @@
+"""Step 3: the flights of each source.
+
+A source is one Evidence input: an aircraft, an Android phone or an iOS phone. The same COMMON columns are read
+for every aircraft, and nothing a single manufacturer writes is interpreted here. Any of them is enough for a
+session; a source that has none has no session.
+
+    session_key           records that share a key belong together. A key group is a session of its own, bounded
+                          by its first and last record, and key groups that overlap each other are one session.
+    behavior.on_ground    optional. 1 on the ground, 0 in the air.
+    behavior.motor_state  optional, read only in the true/false form '1' running, '0' stopped (common_db).
+
+Each state column is followed in source order inside one file. A stretch of active records (in the air, motor
+running) is a run: it starts at the first such record and ends at the first inactive record after it. The start
+is a takeoff or a motor start when an inactive record precedes it, the end a landing or a motor stop; a run that
+opens or closes a file is bounded by first_observed or last_observed, with the column in "state". Runs of one
+source that overlap, a motor run around a flight among them, are one session.
+
+Where a source has runs and keys, a key group that overlaps exactly one session of runs is part of it. A key
+group that overlaps several is split by them.
+
+A session starts at its earliest boundary and ends at its latest, whichever column the boundaries came from, so
+start, end and duration mean the same for a source with on_ground records and for one without: the stretch its
+records cover. Takeoff and landing are kept in the boundary list, where a reader finds the time in the air.
+
+Nothing is joined because of a shared file or serial number, and the sessions of two sources are never merged.
+The acquisition of a session is aircraft_only or device_only by its source.
+
+Records are put in a session by their key when the key group is part of it, by their time when it falls inside
+the session, and, without a time, by their place between the first and last record of a flight in the same file.
+"""
+
+import bisect
+from dataclasses import dataclass, field
+
+from .records import Rec, order_key
+
+RULE_VERSION = "0.4.0"
+CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
+ON_GROUND, MOTOR_STATE = "on_ground", "motor_state"
+TRANSITIONS = {ON_GROUND: ("takeoff", "landing"), MOTOR_STATE: ("motor_start", "motor_stop")}
+ACQUISITION = {"aircraft": "aircraft_only", "android": "device_only", "ios": "device_only"}
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """One state column of one record: active is in the air for on_ground, running for motor_state."""
+
+    rec: Rec
+    column: str
+    active: bool
+
+
+@dataclass(slots=True, eq=False)
+class Run:
+    column: str
+    first: Rec                  # first active record
+    before: Rec | None          # last inactive record before it; None when the file starts active
+    last: Rec                   # last active record
+    after: Rec | None           # first inactive record after it; None when the file ends active
+
+    @property
+    def file_ref(self) -> str | None:
+        return self.first.file_ref
+
+    @property
+    def lo(self) -> float | None:
+        return self.first.when
+
+    @property
+    def hi(self) -> float | None:
+        return (self.after or self.last).when
+
+    @property
+    def orders(self) -> tuple[tuple, tuple]:
+        return order_key(self.first), order_key(self.after or self.last)
+
+
+@dataclass(slots=True, eq=False)
+class KeyGroup:
+    key: str
+    records: list[Rec]
+    first: Rec = field(init=False)
+    last: Rec = field(init=False)
+    lo: float | None = field(init=False)
+    hi: float | None = field(init=False)
+    file_ref: None = None       # a key may span files, so a group without a time overlaps nothing
+
+    def __post_init__(self) -> None:
+        timed = [rec for rec in self.records if rec.when is not None]
+        if timed:
+            self.first = min(timed, key=lambda rec: (rec.when, order_key(rec)))
+            self.last = max(timed, key=lambda rec: (rec.when, order_key(rec)))
+            self.lo, self.hi = self.first.when, self.last.when
+        else:
+            ordered = sorted(self.records, key=order_key)
+            self.first, self.last, self.lo, self.hi = ordered[0], ordered[-1], None, None
+
+
+@dataclass(slots=True)
+class Boundary:
+    kind: str                   # takeoff, landing, motor_start, motor_stop, first_observed, last_observed,
+    rec: Rec                    # key_start, key_end
+    prev: Rec | None = None     # last record of the state before a transition
+    state: str | None = None    # first_observed and last_observed: the column, on_ground or motor_state
+
+    def as_json(self) -> dict:
+        entry = {"kind": self.kind, "utc_s": self.rec.when, "record_id": self.rec.record_id}
+        if self.prev is not None:
+            entry["prev_record_id"], entry["prev_utc_s"] = self.prev.record_id, self.prev.when
+        if self.state is not None:
+            entry["state"] = self.state
+        return entry
+
+
+@dataclass(slots=True, eq=False)
+class Session:
+    input_ref: str
+    plugin_id: str
+    platform: str | None
+    runs: list[Run]
+    groups: list[KeyGroup]
+    boundaries: list[Boundary] = field(default_factory=list)
+    members: list[Rec] = field(default_factory=list)
+    lo: float | None = None             # the span records are placed in
+    hi: float | None = None
+    start: Boundary | None = None
+    end: Boundary | None = None
+    group_key: str | None = None
+    model: str | None = None
+    acquisition: str | None = None      # by the source
+    session_id: int | None = None
+
+    @property
+    def start_utc_s(self) -> float | None:
+        return None if self.start is None else self.start.rec.when
+
+    @property
+    def end_utc_s(self) -> float | None:
+        return None if self.end is None else self.end.rec.when
+
+    @property
+    def duration_s(self) -> float | None:
+        start, end = self.start_utc_s, self.end_utc_s
+        return end - start if start is not None and end is not None and end >= start else None
+
+    @property
+    def time_status(self) -> str:
+        return CONFIRMED if self.start_utc_s is not None and self.end_utc_s is not None else UNCONFIRMED
+
+    def boundary(self, kind: str, *, last: bool = False) -> Boundary | None:
+        """The first (or last) boundary of a kind that has a time."""
+        found = [b for b in self.boundaries if b.kind == kind and b.rec.when is not None]
+        if not found:
+            return None
+        return max(found, key=lambda b: b.rec.when) if last else min(found, key=lambda b: b.rec.when)
+
+
+def find_runs(readings: list[Reading]) -> list[Run]:
+    """Runs of one source. Readings are followed in source order inside each file, one column at a time."""
+    by_file: dict[tuple[str, str], list[Reading]] = {}
+    for reading in readings:
+        by_file.setdefault((reading.rec.file_ref, reading.column), []).append(reading)
+    runs = []
+    for (_, column), group in by_file.items():
+        group.sort(key=lambda reading: order_key(reading.rec))
+        previous: Reading | None = None
+        first = before = None
+        for reading in group:
+            if reading.active and first is None:
+                first, before = reading.rec, None if previous is None else previous.rec
+            elif not reading.active and first is not None:
+                runs.append(Run(column, first, before, previous.rec, reading.rec))
+                first = None
+            previous = reading
+        if first is not None:
+            runs.append(Run(column, first, before, previous.rec, None))
+    return runs
+
+
+def _overlap(a, b) -> bool:
+    """Two pieces of evidence cover the same time, or the same stretch of one file when a time is missing."""
+    if None not in (a.lo, a.hi, b.lo, b.hi):
+        return a.lo <= b.hi and b.lo <= a.hi
+    if a.file_ref is None or a.file_ref != b.file_ref:
+        return False
+    return a.orders[0] <= b.orders[1] and b.orders[0] <= a.orders[1]
+
+
+def _joined(items: list) -> list[list]:
+    """Items put together wherever two of them overlap."""
+    joined: list[list] = []
+    for item in items:
+        touching = [group for group in joined if any(_overlap(item, other) for other in group)]
+        merged = [item]
+        for group in touching:
+            merged.extend(group)
+            joined.remove(group)
+        joined.append(merged)
+    return joined
+
+
+def _finish(session: Session) -> None:
+    for run in sorted(session.runs, key=lambda run: (run.lo is None, run.lo or 0.0)):
+        begin, finish = TRANSITIONS[run.column]
+        session.boundaries.append(Boundary(begin, run.first, run.before) if run.before is not None
+                                  else Boundary("first_observed", run.first, state=run.column))
+        session.boundaries.append(Boundary(finish, run.after, run.last) if run.after is not None
+                                  else Boundary("last_observed", run.last, state=run.column))
+    for group in session.groups:
+        session.boundaries.append(Boundary("key_start", group.first))
+        session.boundaries.append(Boundary("key_end", group.last))
+    session.boundaries.sort(key=lambda b: (b.rec.when is None, b.rec.when or 0.0, order_key(b.rec)))
+    known = [(item.lo, item.hi) for item in (*session.runs, *session.groups)
+             if item.lo is not None and item.hi is not None]
+    if known:
+        session.lo, session.hi = min(lo for lo, _ in known), max(hi for _, hi in known)
+    # The earliest and the latest boundary, of whatever kind. A boundary with a time goes before one without.
+    session.start = min(session.boundaries, key=lambda b: (b.rec.when is None, b.rec.when or 0.0, order_key(b.rec)))
+    session.end = max(session.boundaries, key=lambda b: (b.rec.when is not None, b.rec.when or 0.0, order_key(b.rec)))
+
+
+def build_sessions(recs: list[Rec], readings: list[Reading]) -> list[Session]:
+    """Sessions of every source, each with its member records."""
+    sources: dict[tuple[str, str | None], list[Rec]] = {}
+    for rec in recs:
+        sources.setdefault((rec.input_ref, rec.platform), []).append(rec)
+    source_readings: dict[tuple[str, str | None], list[Reading]] = {}
+    for reading in readings:
+        source_readings.setdefault((reading.rec.input_ref, reading.rec.platform), []).append(reading)
+
+    sessions: list[Session] = []
+    for source, source_recs in sources.items():
+        input_ref, platform = source
+        plugin_id = source_recs[0].plugin_id
+        flights = [Session(input_ref, plugin_id, platform, runs, [])
+                   for runs in _joined(find_runs(source_readings.get(source, [])))]
+        by_key: dict[str, list[Rec]] = {}
+        for rec in source_recs:
+            if rec.session_key is not None:
+                by_key.setdefault(rec.session_key, []).append(rec)
+        alone: list[KeyGroup] = []
+        for group in (KeyGroup(key, members) for key, members in by_key.items()):
+            hits = [flight for flight in flights if any(_overlap(group, run) for run in flight.runs)]
+            if len(hits) == 1:
+                hits[0].groups.append(group)
+            elif not hits:
+                alone.append(group)
+        source_sessions = flights + [Session(input_ref, plugin_id, platform, [], groups) for groups in _joined(alone)]
+        for session in source_sessions:
+            _finish(session)
+            session.acquisition = ACQUISITION.get(platform)
+        _place(source_recs, source_sessions)
+        for session in source_sessions:
+            keys = {rec.session_key for rec in session.members if rec.session_key is not None}
+            models = {rec.model for rec in session.members if rec.model is not None}
+            session.group_key = next(iter(keys)) if len(keys) == 1 else None
+            session.model = next(iter(models)) if len(models) == 1 else None
+        source_models = {rec.model for rec in source_recs if rec.model is not None}
+        if len(source_models) == 1:         # the one aircraft model this evidence names
+            for session in source_sessions:
+                session.model = session.model or next(iter(source_models))
+        sessions.extend(source_sessions)
+    sessions.sort(key=lambda s: (s.input_ref, s.lo is None, s.lo or 0.0, order_key(s.start.rec)))
+    return sessions
+
+
+def _place(recs: list[Rec], sessions: list[Session]) -> None:
+    """Put each record of a source in the session it belongs to, or in none."""
+    by_key = {group.key: session for session in sessions for group in session.groups}
+    spans = sorted((s for s in sessions if s.lo is not None), key=lambda s: s.lo)
+    starts = [s.lo for s in spans]
+    for rec in recs:
+        session = by_key.get(rec.session_key) if rec.session_key is not None else None
+        if session is None and rec.when is not None:
+            index = bisect.bisect_right(starts, rec.when) - 1
+            if index >= 0 and rec.when <= spans[index].hi:
+                session = spans[index]
+        if session is None and rec.when is None:
+            key = order_key(rec)
+            for candidate in sessions:
+                if any(run.file_ref == rec.file_ref and run.orders[0] <= key <= run.orders[1]
+                       for run in candidate.runs):
+                    session = candidate
+                    break
+        if session is not None:
+            session.members.append(rec)
