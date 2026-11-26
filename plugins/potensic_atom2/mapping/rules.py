@@ -4,7 +4,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.3.0'
+MAPPING_VERSION = '0.4.0'
 
 
 @dataclass(frozen=True)
@@ -98,6 +98,8 @@ RULES = (
         'FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState', 'CamRevVisionTarget',
         'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl', 'FlightRevFlyCtrl')),
     _r('android.app_log', 'WarningFragment', 'raw_sample_time', 'log_clock', when=('action', '添加告警')),
+    # the lines above the first entry carry no time: the calendar time in the name of the log file
+    *(_r('android.app_log', kind, 'raw_sample_time', 'file_name_clock') for kind in ('手机型号', 'App版本号')),
     _r('android.map_db', 'localfileitem_row', 'media_id', 'localfileitem.id'),
     _r('android.map_db', 'localfileitem_row', 'file_name', 'localfileitem.oldname'),
     _r('android.map_db', 'localfileitem_row', 'file_path', 'localfileitem.localabspath'),
