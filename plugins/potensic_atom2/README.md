@@ -41,7 +41,8 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   the file (`provenance.fat_directory_entry`: `directory`, `partition_byte_offset`, `entry_hex`, `lfn_entries`)
   and stops the target with `UNSUPPORTED_FORMAT` when it is missing or is the entry of another file. A symbolic
   link has no content: its target comes as `provenance.link_target`, and the record and its field are located as
-  metadata of the entry (`kind` `metadata`, `key` `link_target`).
+  metadata of the entry (`kind` `metadata`, `key` `link_target`). The time in the name of an Android log file
+  is a field located the same way (`key` `file_name`, with its character range in the name).
   Every record carries the parser's own record as text in its context (`atom2_record`), which
   `pipeline.EngineRecords` (stage 2) maps without parsing the file again.
 - `aircraft.py`: XML leaves and YAML keys (52 + 78), the `pwr_offset` member, hostapd lines, single values,
@@ -51,7 +52,10 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
 - `android.py`: APP_LOG entries (10 basic message groups / 104 paths, 7 extended classes / 21 paths and the 2
   clock classes `RemoterSyncBean` and `CameraDateTime` / 16 paths of Kotlin object output, FlightRevState lines,
   warnings, CameraKey requests, header labels), map.db rows, the MMKV account key and the dumpsys Package block.
-  Every entry record carries `log_clock`, the calendar time its entry starts with.
+  Every entry record carries `log_clock`, the calendar time its entry starts with. The labels in the lines
+  above the first entry have no time of their own: each of their records carries `file_name_clock`, the 14
+  digits in the name of the log file (`APP_LOG_yyyyMMddHHmmss.log`, located as a part of the file name, not as
+  bytes of the content), and `first_entry_clock`, the calendar time the first entry of the file starts with.
 - `ios.py`: iOS_APP_LOG header labels, camera / flight wire frames (length and XOR checked, 0xCC JSON),
   file_list and GalleryData entries, warning and state lines, the `timestamp` of `jsonExtra` requests,
   Preferences / container plists, identiferModel.data and Cache.db read together with its WAL. Every entry
@@ -92,7 +96,7 @@ left to the executor, which finds per-target status, record count, record_seq ra
 `consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
 again; a READY target it has no successful run for is listed as failed with the error code of that run.
 
-- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 52 Android, 37 iOS
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 54 Android, 37 iOS
   rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
 - `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
@@ -126,8 +130,9 @@ section 1; the columns, states and bases follow Notion "정규화 규칙 정리(
   in this state now).
 - `normalization/facts.py`: what the records of one input say about each other, collected in a first pass over
   the mapped JSONL: the start of each video (row of the media DB), the FAT time of its MP4, the last cue of each
-  subtitle file, and for each flight file the phone time of its header, its first tick and whether the ticks only
-  increase.
+  subtitle file, for each flight file the phone time of its header, its first tick and whether the ticks only
+  increase, for each app log file the UTC offsets its entries give, and for an Android log file the time in its
+  name next to the time of its first entry.
 - `normalization/rows.py`: result rows of one record. Columns loaded as mapped and columns written here share the
   table, the occurrence and the row; an array element forms its own row. Latitude and longitude are kept or
   dropped together because COMMON stores them together. A row has one time basis: next to the UTC time of a cue
@@ -147,6 +152,7 @@ Values written:
 | SRT `cue_start` | `sample_time_utc_s` | `media_info.time` of the same MP4 / 1000 - 32,400 + elapsed seconds |
 | Android, iOS type1 tick | `sample_time_utc_s` | header `t` of the same file / 1000 + (tick - first tick of the file) / 10^6 |
 | Android, iOS app log `log_clock` | `sample_time_utc_s` | calendar time the entry starts with - UTC offset an entry of the same log file gives for the phone clock |
+| Android app log header labels `file_name_clock` | `sample_time_utc_s` | calendar time in the name of the log file - the UTC offset of the same log file, when the first entry of the file starts within 5 s of it |
 | Android, iOS flight file header `t` | `sample_time_utc_s` | raw / 1000, the phone time in UTC |
 | SD `media_info.time` | `media.media_start_utc_s` | raw / 1000 - 32,400 |
 | MP4 FAT time, Android `capturetime`, iOS `timeinfo` | `media.media_end_utc_s` | calendar time of UTC+09:00 to UTC |
@@ -168,7 +174,8 @@ A value that needs another record stays empty with `NORMALIZATION_TIME_ANCHOR_UN
 not usable: the media DB has no row for the video of a subtitle file, or two rows with different times; the FAT
 time of the MP4 lies more than 5 s (`ANCHOR_TOLERANCE_S`) from video start + last cue; a flight file has no
 header, more than one, or ticks that step back; an app log file has no entry that gives the UTC offset of the
-phone clock, none that agrees with its own entry time within 5 s, or entries that give different offsets. The issue is `info` when the record is simply not part of the
+phone clock, none that agrees with its own entry time within 5 s, or entries that give different offsets; the
+first entry of an Android log file starts more than 5 s from the time in the name of the file. The issue is `info` when the record is simply not part of the
 input and `warning` when it is there and was turned down. The anchor (field, value, check) and the record it came
 from (`evidence_refs`) are written into the definition of the time basis; `anchor_record_ref` stays null because
 the start of a video lies in another parsing target than its subtitle file.
@@ -179,10 +186,16 @@ on Android the `RemoterSyncBean` and `CameraDateTime` entries, in which the app 
 (the difference to the entry time, to the nearest quarter of an hour). `CameraDateTime.timeZone1` is only taken
 as 0. The entry time is mapped on the entries that give a state, an input, a command, an event, the iOS
 `phoneType` label or a file listing (`file_list`, `GalleryData`); the time of a listing is the time of its
-entry, the end times of the listed files stay in `media`. The header line of an Android log has no time. The
+entry, the end times of the listed files stay in `media`. The
 entry time joins the `time_position` row of the record, except for `FlightRevRecord`, whose row already holds
 `flight_elapsed_s` on another time basis: there it forms a row of its own. The header of a flight file gets
 its phone time `t` (epoch ms, UTC) as `sample_time_utc_s`.
+
+The lines above the first entry of an Android log (phone model, system version, app version) carry no time.
+The app names a log file after the calendar time at which it opens it, so the two mapped labels (`手机型号`,
+`App版本号`) get the time in the file name minus the UTC offset of the same log file. The time is used only
+when the first entry of the file starts within 5 s of it; it has a resolution of one second and its own time
+basis (`file_name_clock`), whose definition holds the first entry time and the difference.
 
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
@@ -203,6 +216,7 @@ What the rules rest on, measured on the test set (SD image, Android and iOS extr
 | `FlightRevRecord.yaw` is 0.01 degree | yaw / 100 against `directToNorth` of the entry before it: median +0.34 degrees, within 3 degrees on 1,817 of 2,331 |
 | `singleFlightDuration` is seconds since the flight start | equals the whole seconds of `singleFlightEndTime - singleFlightStartTime` (ms) on 2,333 of 2,333 entries and grows by 1 between in-flight entries |
 | an app log entry starts with the local time of the phone, and the log tells its UTC offset | Android: 2,080 `RemoterSyncBean` and `CameraDateTime` records in 5 of 5 files report their own calendar time (0.00 to 1.00 s before the entry time, whole seconds) with `timeZone` 9 and `timeZone1` 0; iOS: 104 `jsonExtra` records in 5 of 5 files carry a Unix `timestamp` 32,400 s + 0.03 to 1.04 s before the entry time; 13-digit Unix values in Android entries (`fileName`, `flightNo`) lie 9.00 h before the entry time as well |
+| the time in the name of an Android log file is the phone time at which the file was opened | the first entry of the file starts 0.07 to 0.58 s after the time in the name on 5 of 5 files |
 | `verticalDistance` is the height above the takeoff point | SRT `H` minus the phone value at the same instant: median 0.00 m, 95 % within 0.42 m on the 10 pairs |
 
 The offset of 32,400 s is the time zone the camera clock was set to on the test set (UTC+09:00). An aircraft
@@ -301,6 +315,7 @@ and checks:
 - `[Notion 보조설정 190개]`: 190 setting records per acquisition (aircraft)
 - Android / iOS rows (`tests/terminal_checks.py`, expected values in `tests/notion_terminal.py`): frame walk and
   every frame field re-read with `struct`, APP_LOG class counts, the 104 + 21 + 16 Notion paths with their types and `log_clock` at the start of each entry,
+  `file_name_clock` and `first_entry_clock` of the header labels read again from the file name and the first entry,
   wire frame bytes and JSON, SQLite rows re-read with the WAL, plist values, the MMKV record walk (22,035 B,
   249 records) and the Notion facts (1,185 type3 frames, 215 adjacent tick duplicates, PTSC_0005 / PTSC_0014 times)
 
@@ -317,7 +332,8 @@ and checks:
 `tests/test_parsing.py` runs all fixtures. `tests/test_plugin_entry.py` loads `plugin.py` through the runtime when the
 engine's common parser is importable and is skipped otherwise; it also builds the DCIM record of an MP4 from a FAT
 directory entry handed over in the decoder context, checks that a missing, unreadable or foreign entry stops the
-target, and reads the target of a symbolic link from the decoder context.
+target, reads the target of a symbolic link from the decoder context, and reads the time in the name of an
+Android log file as a field located in the file name.
 
 `tests/mapping_harness.py` (same options) runs `parse_and_map` on every fixture and checks:
 
@@ -344,7 +360,7 @@ target, and reads the target of a symbolic link from the decoder context.
 - `[contract] normalization`: object, basis, result row, quality, source_refs, links and issue fields of Notion
   "JSONL 필드" 7-1; every `unavailable` column has its issue; status rules
 - `[Notion 정규화 규칙 N항목]`: for every observation, the columns the rows re-typed in
-  `tests/notion_normalization.py` give (one entry per mapped field, 74 in all), with the value recomputed in
+  `tests/notion_normalization.py` give (one entry per mapped field, 96 in all), with the value recomputed in
   exact fractions; observations of 그대로 저장 rows must not appear in `normalization.records`
 - `[COMMON] 결과 행 저장`: bases and result rows are inserted into an empty COMMON DB built from
   `database/common/migrations` and must pass its types, CHECKs, triggers and foreign keys
