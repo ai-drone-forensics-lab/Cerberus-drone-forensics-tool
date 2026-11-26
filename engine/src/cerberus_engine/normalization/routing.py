@@ -121,7 +121,8 @@ class CommonRecordRouter:
                 issue("NORMALIZATION_INPUT_MISMATCH", "The source is not an approved mapping-table observation for this profile.", observation)
                 continue
             for rule in rules:
-                if not isinstance(rule, NormalizationRule) or COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column):
+                if not isinstance(rule, NormalizationRule) or (COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column)
+                        and not rule.derives_ground_state(observation)):
                     issue("NORMALIZATION_RULE_MISSING", "The source rule does not target a registered final column.", observation)
                     continue
                 try:

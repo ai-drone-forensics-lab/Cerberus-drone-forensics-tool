@@ -86,6 +86,15 @@ def project_value(processor, row, observation, rule, source, entries):
             raise _problem("NORMALIZATION_VALUE_INVALID", "The original compound response cannot be represented completely.") from None
         quality["status"] = "preserved"
         context.update(representation)
+    elif op == "state_boolean":
+        states = params.get("states", {})
+        if (rule.table != "behavior" or rule.column != "on_ground"
+                or observation["common_field"] != "flight_state"
+                or not isinstance(value, str) or value not in states
+                or type(states[value]) is not int or states[value] not in (0, 1)):
+            raise _problem("NORMALIZATION_VALUE_INVALID", "A confirmed flight-state ground indicator is required.")
+        result = states[value]
+        context["source_state"] = value
     elif op == "boolean":
         if type(value) is bool:
             result = int(value)

@@ -241,7 +241,8 @@ class Normalizer:
                 norm["issues"].append(self._issue(row, "NORMALIZATION_INPUT_MISMATCH", "The source is not an approved mapping-table observation for this profile.", observation=observation, serial=len(norm["issues"])))
                 continue
             for rule in rules:
-                if not isinstance(rule, NormalizationRule) or COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column):
+                if not isinstance(rule, NormalizationRule) or (COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column)
+                        and not rule.derives_ground_state(observation)):
                     norm["issues"].append(self._issue(row, "NORMALIZATION_RULE_MISSING", "The source rule does not target a registered final column.", observation=observation, serial=len(norm["issues"])))
                     continue
                 entries.append({"observation": observation, "rule": rule})

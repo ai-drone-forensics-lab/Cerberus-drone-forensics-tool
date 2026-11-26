@@ -71,7 +71,7 @@ def selected(row, common_field, index=0):
 
 class HoverNormalizationRuleTests(unittest.TestCase):
     def test_all_54_actual_hover_keys_have_canonical_targets_without_on_ground(self):
-        self.assertEqual(NORMALIZATION_VERSION, "hover-normalization-v9")
+        self.assertEqual(NORMALIZATION_VERSION, "hover-normalization-v11")
         self.assertEqual(set(FIELD_COVERAGE), set(COMMON_FIELDS))
         self.assertEqual(len(FIELD_COVERAGE), 54)
         self.assertNotIn("on_ground", FIELD_COVERAGE)

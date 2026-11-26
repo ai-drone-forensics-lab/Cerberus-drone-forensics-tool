@@ -16,7 +16,7 @@ from .mapping_mobile import (_DIRECT_ANDROID, _DIRECT_IOS, _PROFILE_NAMES, _RECO
                              _STATE_PARENTS)
 
 
-NORMALIZATION_VERSION = "hover-normalization-v9"
+NORMALIZATION_VERSION = "hover-normalization-v11"
 
 _DESTINATIONS = {
     "aircraft_sn": ("aircraft", "serial_number", "text"), "device_model": ("device", "model", "text"),
@@ -572,4 +572,13 @@ def rules_for(row: dict, observation: dict) -> tuple[NormalizationRule, ...]:
         operation = "identifier"
     context = {**semantics, **context, "source_path": source["field_path"]}
     group = context.pop("group")
-    return (NormalizationRule(table, column, operation, parameters=parameters, group=group, context=context),)
+    rules = (NormalizationRule(table, column, operation, parameters=parameters, group=group, context=context),)
+    if key == "flight_state" and observation.get("presence") == "present":
+        states = {"idle": 1, "pre_takeoff": 1, "flying_manual": 0,
+                  "flying_traj": 0, "flying": 0, "fly_back": 0}
+        if (observation.get("raw_value_encoding") == "native"
+                and isinstance(observation.get("raw_value"), str) and observation["raw_value"] in states):
+            rules += (NormalizationRule("behavior", "on_ground", "state_boolean",
+                parameters={"states": states}, group=group,
+                context={**context, "project_rule": "hover.flight_state.on_ground.v1"}),)
+    return rules
