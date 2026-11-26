@@ -262,6 +262,11 @@ def check_record(d):
     return bad
 
 
+# One file of these profiles is one session of the source ("Atom2 > 1. 원본 파싱 규칙": a flight log file has one
+# type0 header, a PTSC subtitle file belongs to one video).
+SESSION_FILE_PROFILES = {'aircraft.srt', 'android.flight_replay', 'ios.flight_log'}
+
+
 # ---- independent re-reads ----
 
 def slice_ok(raw, loc, value):
@@ -466,6 +471,24 @@ def run_fixture(rep, fixture, platform, fdir, reader):
                 break
     rep.row(fixture, '[source]', 'FAIL' if src_bad else 'PASS', '-', '-', f'{src_bad[:2]}' if src_bad else
             'source file, hash and container/member match file_entry')
+
+    # record_ref.session_id: the file itself where one file is one session of the source, nothing elsewhere
+    session_bad, sessions = [], {}
+    for t in ready:
+        recs = by_target.get(t.target_id, [])
+        given = {d['record_ref']['session_id'] for d in recs}
+        if t.profile is None or t.profile.key not in SESSION_FILE_PROFILES:
+            if given - {None}:
+                session_bad.append(f'{t.primary.logical_path}: session_id on a file that is no session')
+            continue
+        member = t.primary.logical_path.rsplit('!', 1)[-1]
+        if recs and (len(given) != 1 or None in given or not next(iter(given)).endswith(member)):
+            session_bad.append(f'{t.primary.logical_path}: session_id {sorted(map(str, given))[:2]}')
+        elif recs and sessions.setdefault(next(iter(given)), t.target_id) != t.target_id:
+            session_bad.append(f'{t.primary.logical_path}: session_id of another file')
+    rep.row(fixture, '[session]', 'FAIL' if session_bad else 'PASS', '-', len(sessions),
+            f'{session_bad[:2]}' if session_bad else
+            f'{len(sessions)} flight log and subtitle files name themselves in session_id, no other record has one')
 
     status = collections.Counter(d['parsed_snapshot']['parse_status'] for d in all_recs)
     clean = set(status) <= {'ok', 'unsupported'}

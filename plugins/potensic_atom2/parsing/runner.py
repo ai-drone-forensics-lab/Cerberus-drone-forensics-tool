@@ -186,6 +186,13 @@ def source_ref(con, target):
     return src
 
 
+def session_id(source):
+    """Identifier of a source file that is one session: its path inside the input, with the container it lies in."""
+    if source['container_path'] is not None:
+        return f"{source['container_path']}!{source['member_path']}"
+    return source['source_file']
+
+
 def finisher(con, target):
     """complete(sequence, raw) -> ParsedRecord for the records of one READY target: identity, order and source.
 
@@ -208,12 +215,14 @@ def finisher(con, target):
     is_db = target.profile.db
     source = source_ref(con, target)
     prof = target.profile
+    session = session_id(source) if prof.session else None
 
     def complete(sequence, raw):
         return finish(raw, profile_id=prof.profile_id, profile_revision=prof.revision, sequence=sequence, source=source,
                       file_entry_id=target.primary.file_entry_id.hex(),
                       content_id=target.fingerprint if (multi or is_db) else target.primary.sha256,
-                      snapshot_id=target.fingerprint if is_db else None, snapshot=snapshot if is_db else None)
+                      snapshot_id=target.fingerprint if is_db else None, snapshot=snapshot if is_db else None,
+                      session_id=session)
     return complete
 
 
