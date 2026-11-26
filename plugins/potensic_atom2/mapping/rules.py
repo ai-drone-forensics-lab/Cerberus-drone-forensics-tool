@@ -4,7 +4,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.4.0'
+MAPPING_VERSION = '0.5.0'
 
 
 @dataclass(frozen=True)
@@ -77,6 +77,8 @@ RULES = (
     _r('android.app_log', 'FlightRevState', 'raw_position_status', 'position_text'),
     _r('android.app_log', 'FlightRevState', 'flight_mode', 'mode_text'),
     _r('android.app_log', 'FlightRevState', 'flight_state', 'flight_text'),
+    # the lines the entry shows tell whether the aircraft is off the ground; normalization reads them
+    _r('android.app_log', 'FlightRevState', 'on_ground', 'display_lines'),
     _r('android.app_log', 'FlightRevState', 'motor_state', 'unlock_text', hold='잠금 해제와 모터 작동의 관계 확인 전'),
     _r('android.app_log', 'FlightRevState', 'tracking_state', 'ai_text',
        hold='AI 실행 표시와 추적 상태의 관계 확인 전'),
@@ -124,6 +126,7 @@ RULES = (
     _r('ios.flight_log', 'state_sample', 'vertical_speed', 'vertical_speed_raw'),
     _r('ios.app_log', 'phoneType', 'device_model', 'phoneType'),
     _r('ios.app_log', '飞机飞行状态变化', 'flight_state', 'raw_state_bool'),
+    _r('ios.app_log', '飞机飞行状态变化', 'on_ground', 'raw_state_bool'),
     _r('ios.app_log', '告警刷新', 'warning_event', 'text'),
     _r('ios.app_log', 'cam_msg_0x68_tx', 'request_command', 'msgID'),
     _r('ios.app_log', 'cam_msg_0x68_tx', 'request_parameters', 'mode_code', 'parameter0', 'parameter1',

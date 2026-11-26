@@ -157,7 +157,7 @@ def record_id(file_entry_id, content_id, locator_space, locator):
 
 
 def finish(raw, *, profile_id, profile_revision, sequence, source, file_entry_id, content_id,
-           snapshot_id=None, snapshot=None):
+           snapshot_id=None, snapshot=None, session_id=None):
     rid = record_id(file_entry_id, content_id, 'source', raw.locator)
     ids = {f'#{i}': f'{rid}.e{i}' for i in range(len(raw.problems))}
     for area in (raw.fields, raw.captures, raw.auxiliary):
@@ -175,7 +175,7 @@ def finish(raw, *, profile_id, profile_revision, sequence, source, file_entry_id
         'record_ref': {
             'record_id': rid, 'source_sequence': sequence, 'parent_record_id': None, 'record_kind': raw.kind,
             'structure': raw.structure, 'source': source, 'decoded': None, 'decoder': None,
-            'locator_space': 'source', 'locator': raw.locator, 'session_id': None, 'boot_id': None,
+            'locator_space': 'source', 'locator': raw.locator, 'session_id': session_id, 'boot_id': None,
             'schema_hash': None, 'snapshot_id': snapshot_id, 'snapshot': snapshot,
         },
         'parsed_snapshot': {'fields': raw.fields, 'captures': raw.captures, 'auxiliary': raw.auxiliary,
