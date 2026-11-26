@@ -99,8 +99,16 @@ def _entry_utc(cell, here):
         cell.anchor = anchor
 
 
+def _file_name_utc(cell, here):
+    anchor = _anchor(cell, here.opened() if here is not None else None)
+    if anchor is not None:
+        seconds = READERS[cell.target.read](cell.observation['raw_value'])
+        cell.valid(within(cell.target, seconds - anchor.value))
+        cell.anchor = anchor
+
+
 DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc,
-           'entry_utc': _entry_utc}
+           'entry_utc': _entry_utc, 'file_name_utc': _file_name_utc}
 
 
 def _settle(cell, here):

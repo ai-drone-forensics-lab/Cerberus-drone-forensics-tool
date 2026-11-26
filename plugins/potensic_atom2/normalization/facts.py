@@ -1,7 +1,8 @@
 # What the records of one input say about each other. A line alone cannot give the UTC time of a subtitle cue
 # (the start of its video is a row of the media DB) or of a flight frame (the phone time is in the header of the
 # file) or of an app log entry (the UTC offset of the phone clock is told by other entries of the log), so one
-# pass over the mapped JSONL collects these before the lines are normalized.
+# pass over the mapped JSONL collects these before the lines are normalized. The same pass keeps what the header
+# records of an Android log give for the time of their lines: the time in the file name and the first entry.
 import calendar
 import datetime
 
@@ -17,6 +18,8 @@ _FLIGHT_FILES = ('potensic.atom2.android.flight_replay', 'potensic.atom2.ios.fli
 _HEADER, _HEADER_TIME = 'flight_log_header', 't'
 _APP_LOGS = ('potensic.atom2.android.app_log', 'potensic.atom2.ios.app_log')
 _CLOCK = 'log_clock'
+# Android: the labels above the first entry carry the time in the name of the log file and the first entry time.
+_LABEL, _NAME_CLOCK, _FIRST_CLOCK = 'log_header_label', 'file_name_clock', 'first_entry_clock'
 # Android: the app sends the calendar time of the phone and its zone in hours. kind -> names of the date parts.
 _SENT_TIME = {'RemoterSyncBean': ('year', 'month', 'day', 'hour', 'minute', 'second'),
               'CameraDateTime': ('year', 'month', 'day', 'hour', 'min', 'second')}
@@ -109,6 +112,9 @@ class Here:
     def zone(self):
         return self.facts.zone(self.file_ref)
 
+    def opened(self):
+        return self.facts.opened(self.file_ref)
+
 
 class Facts:
     def __init__(self, source_input_ref=None):
@@ -118,7 +124,8 @@ class Facts:
         self.cues = {}          # file of a subtitle -> (video, last cue in ms)
         self.clocks = {}        # flight file -> header time, first tick and how the ticks run
         self.zones = {}         # app log file -> UTC offsets its entries give and how many gave none
-        self._videos, self._clocks, self._zones = {}, {}, {}
+        self.names = {}         # app log file -> {(time in the file name, time of the first entry)}
+        self._videos, self._clocks, self._zones, self._opened = {}, {}, {}, {}
 
     def at(self, line, file_ref):
         return Here(self, line, file_ref)
@@ -178,6 +185,10 @@ class Facts:
                 clock['last'] = tick
 
         if line['profile_id'] in _APP_LOGS:
+            if line['record_ref'].get('record_kind') == _LABEL:
+                name = _field(line, _NAME_CLOCK)[0]
+                if name is not None:
+                    self.names.setdefault(file_ref, set()).add((name, _field(line, _FIRST_CLOCK)[0]))
             kind = record_kind(line['record_ref'])
             if kind in _SENT_TIME or kind == _REQUEST:
                 zone = self.zones.setdefault(file_ref, {'offsets': {}, 'turned_down': 0})
@@ -208,6 +219,35 @@ class Facts:
         detail = {'field': seen['field'], 'utc_offset_s': offset, 'entries': seen['entries'],
                   'entries_turned_down': zone['turned_down'], 'tolerance_s': ANCHOR_TOLERANCE_S}
         return Anchor(value=offset, detail=detail, evidence=[seen['evidence']])
+
+    def opened(self, file_ref):
+        """UTC offset in seconds for the calendar time in the name of an app log file: the offset of the file,
+        when the first entry of the file starts within the tolerance of the time in the name."""
+        if file_ref not in self._opened:
+            self._opened[file_ref] = self._file_opened(file_ref)
+        return self._opened[file_ref]
+
+    def _file_opened(self, file_ref):
+        zone = self.zone(file_ref)
+        if not zone.ok:
+            return zone
+        pairs = self.names.get(file_ref, ())
+        if not pairs:
+            return Anchor('the name of the log file holds no calendar time', missing=True)
+        if len(pairs) != 1:
+            return Anchor('the header records of the log file give different times')
+        (name, first), = pairs
+        if first is None:
+            return Anchor('the log file has no entry to compare the time in its name with', missing=True)
+        try:
+            difference = READERS['calendar_ms'](first) / 1000 - READERS['compact_calendar'](name)
+        except Unusable:
+            return Anchor('the time in the name of the log file cannot be compared with its first entry')
+        if abs(difference) > ANCHOR_TOLERANCE_S:
+            return Anchor(f'the first entry of the log file starts {difference:+.1f} s from the time in its name, '
+                          f'more than {ANCHOR_TOLERANCE_S} s')
+        check = {'first_entry_clock': first, 'difference_s': round(difference, 3), 'tolerance_s': ANCHOR_TOLERANCE_S}
+        return Anchor(value=zone.value, detail={**zone.detail, 'check': check}, evidence=zone.evidence)
 
     def video(self, file_ref):
         """Start of the video a subtitle file belongs to, as epoch ms of the camera clock."""

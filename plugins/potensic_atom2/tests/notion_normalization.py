@@ -99,9 +99,12 @@ UNIT = 'NORMALIZATION_UNIT_UNCONFIRMED'
 #   video:   경과 시간(SRT): UTC start of the same video + elapsed time
 #   frame:   다중 시계: phone time in the header of the same file + tick difference to its first frame
 #   entry:   앱 로그 항목 시각: calendar time the entry starts with - UTC offset an entry of the same log gives
+#   named:   앱 로그 머리말 시각: calendar time in the name of the log file - the same UTC offset, when the first
+#            entry of the file starts within the tolerance of the time in the name
 #   direct:  그대로 저장
 # 3-5: an entry time stands on a row of its own where the record already has a time on another basis.
 OWN_ROW = {'FlightRevRecord': 'entry'}
+NAMED_KINDS = ('手机型号', 'App版本号')      # labels in the lines above the first entry of an Android log
 ROWS = {
     # 2-2 시각과 경과시간
     ('aircraft.srt', 'state_sample', 'raw_log_elapsed'): [('log_elapsed_s', 'convert', 'timecode'),
@@ -119,6 +122,7 @@ ROWS = {
         ('ios.app_log', ('phoneType', '飞机飞行状态变化', '告警刷新', 'cam_msg_0x68_tx', 'cam_msg_0x68_rx',
                          'cam_msg_0xCC_rx', 'file_list', 'GalleryData_file_name')),
     ) for kind in kinds},
+    **{('android.app_log', kind, 'raw_sample_time'): [('sample_time_utc_s', 'named', None)] for kind in NAMED_KINDS},
     # 2-3 위도와 경도
     ('aircraft.srt', 'state_sample', 'raw_latitude'): [('latitude_deg', 'convert', 'decimal')],
     ('aircraft.srt', 'state_sample', 'raw_longitude'): [('longitude_deg', 'convert', 'decimal')],
@@ -205,7 +209,8 @@ BASIS = {'latitude_deg': ('position', 'deg', None, 'WGS84', False),
 BASIS_LINK = {'time': 'time_basis_ref', 'position': 'pos_basis_ref', 'height': 'height_basis_ref'}
 HEIGHT_REF = 'takeoff_relative'
 KST_S = 9 * 3600            # the camera clock of the aircraft: UTC+09:00
-TOLERANCE_S = 5             # FAT time of the MP4 against video start + last cue
+TOLERANCE_S = 5             # FAT time of the MP4 against video start + last cue; first entry of a log file
+                            # against the time in the name of the file
 _KST = datetime.timezone(datetime.timedelta(hours=9))
 # 앱 로그 항목 시각: entries of the same log file that tell the UTC offset of the phone clock.
 #   Android: the app sends its calendar time and timeZone (hours) to the remote and the camera
@@ -252,6 +257,12 @@ def convert(how, raw):
         return _calendar([raw[0:4], raw[5:7], raw[8:10], raw[11:13], raw[14:16], raw[17:19]])
     elif how == 'kst_compact' and isinstance(raw, str) and len(raw) == 14:
         return _calendar([raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:12], raw[12:14]])
+    elif how == 'wall_compact' and isinstance(raw, str) and len(raw) == 14 and raw.isdigit() and raw.isascii():
+        try:
+            return Fraction(int(datetime.datetime(int(raw[0:4]), *(int(raw[i:i + 2]) for i in range(4, 14, 2)),
+                                                  tzinfo=datetime.timezone.utc).timestamp()))
+        except ValueError:
+            return None
     elif how == 'wall_ms' and isinstance(raw, str) and len(raw) == 23 and (
             raw[4], raw[7], raw[10], raw[13], raw[16], raw[19]) == ('-', '-', ' ', ':', ':', '.'):
         parts = [raw[0:4], raw[5:7], raw[8:10], raw[11:13], raw[14:16], raw[17:19], raw[20:23]]
@@ -332,6 +343,7 @@ class Anchors:
         self.header, self.first, self.last = {}, {}, {}      # flight file -> header ms, first tick, last tick
         self.headers, self.back = collections.Counter(), collections.Counter()
         self.zone = collections.defaultdict(set)             # app log file -> UTC offsets its entries tell
+        self.name = collections.defaultdict(set)             # app log file -> (time in its name, first entry time)
 
     def read(self, d, file_ref, profile, kind):
         raw = {o['common_field']: o['raw_value'] for o in d['observations']}
@@ -351,6 +363,8 @@ class Anchors:
             if video is not None and ms is not None:
                 self.cue[file_ref] = (video, max(int(ms * 1000), self.cue.get(file_ref, (None, 0))[1]))
         elif profile in ('android.app_log', 'ios.app_log'):
+            if d['record_ref']['record_kind'] == 'log_header_label' and _present(d, 'file_name_clock') is not None:
+                self.name[file_ref].add((_present(d, 'file_name_clock'), _present(d, 'first_entry_clock')))
             if kind in ZONE_ENTRIES or kind == ZONE_REQUEST[0]:
                 offset = zone_of(d, kind)
                 if offset is not None:
@@ -385,6 +399,18 @@ class Anchors:
         """UTC offset in seconds of the clock of an app log file; None when its entries tell none or several."""
         offsets = self.zone.get(file_ref, ())
         return next(iter(offsets)) if len(offsets) == 1 else None
+
+    def named(self, file_ref):
+        """UTC offset in seconds for the time in the name of an app log file; None when the log tells no single
+        offset or its first entry does not start within the tolerance of the time in the name."""
+        offset, pairs = self.entry(file_ref), self.name.get(file_ref, ())
+        if offset is None or len(pairs) != 1:
+            return None
+        (name, first), = pairs
+        opened, started = convert('wall_compact', name), convert('wall_ms', first)
+        if opened is None or started is None or abs(started - opened) > TOLERANCE_S:
+            return None
+        return offset
 
     def frame(self, file_ref):
         """(header time in ms, first tick) of a flight file; None when the file gives no usable pair."""

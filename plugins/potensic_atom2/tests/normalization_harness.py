@@ -245,7 +245,7 @@ def expected_columns(d, anchors, file_ref):
                 entries.append([table, column, 'unavailable', None, arg])
             elif how == 'direct':
                 entries.append([table, column, 'direct', o['raw_value'], None])
-            elif how in ('video', 'frame', 'entry'):
+            elif how in ('video', 'frame', 'entry', 'named'):
                 raw, x, reason = o['raw_value'], None, None
                 if how == 'video':
                     start, cue = anchors.video(file_ref), N.convert('timecode', raw)
@@ -257,6 +257,14 @@ def expected_columns(d, anchors, file_ref):
                         x = Fraction(start, 1000) + cue - N.KST_S
                 elif how == 'entry':
                     offset, wall = anchors.entry(file_ref), N.convert('wall_ms', raw)
+                    if offset is None:
+                        reason = N.ANCHOR
+                    elif wall is None:
+                        reason = INVALID
+                    else:
+                        x = wall - offset
+                elif how == 'named':
+                    offset, wall = anchors.named(file_ref), N.convert('wall_compact', raw)
                     if offset is None:
                         reason = N.ANCHOR
                     elif wall is None:
@@ -379,7 +387,7 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
     c.at = 0
     kept = {'media': collections.defaultdict(list), 'mp4': {}, 'cues': collections.defaultdict(list), 'header': {},
             'frames': collections.defaultdict(list), 'zone': collections.defaultdict(list),
-            'entries': collections.defaultdict(list)}
+            'entries': collections.defaultdict(list), 'labels': collections.defaultdict(list)}
     problems, line_bad, kept_bad, rule_bad = [], [], 0, []
     digest, size, seq = hashlib.sha256(), 0, 0
     statuses, column_counts, issue_counts = collections.Counter(), {}, collections.Counter()
@@ -440,6 +448,8 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, columns):
                 if kind in N.ZONE_ENTRIES or kind == N.ZONE_REQUEST[0]:
                     if len(kept['zone'][file_ref]) < SAMPLE:
                         kept['zone'][file_ref].append(before)
+                elif profile == 'android.app_log' and kind in N.NAMED_KINDS:
+                    kept['labels'][file_ref].append(before)
                 elif len(kept['entries'][file_ref]) < SAMPLE \
                         and any(o['common_field'] == 'raw_sample_time' for o in d['observations']):
                     kept['entries'][file_ref].append(before)
@@ -804,12 +814,28 @@ def other_zone(d):
             f['value'] += 3600
 
 
-def other_minute(d):
+def other_minute(d, path='log_clock'):
     """Moves the calendar time an entry starts with by two minutes."""
     for f in d['parsed_snapshot']['captures']:
-        if f['field_path'] == 'log_clock':
+        if f['field_path'] == path:
             v = f['value']
             f['value'] = f'{v[:14]}{(int(v[14:16]) + 2) % 60:02d}{v[16:]}'
+
+
+def other_first_entry(d):
+    """Moves the time of the first entry a header record carries by two minutes."""
+    other_minute(d, 'first_entry_clock')
+
+
+def other_name(d):
+    """Gives a header record another time in the name of its log file: the next day."""
+    def next_day(v):
+        return f'{v[:6]}{int(v[6:8]) % 28 + 1:02d}{v[8:]}'
+    o = _observation(d, 'raw_sample_time')
+    o['raw_value'] = next_day(o['raw_value'])
+    for f in d['parsed_snapshot']['captures'] + o['source_fields']:
+        if f['field_path'] == 'file_name_clock':
+            f['value'] = o['raw_value']
 
 
 def run_anchored(rep, fixture, mapped, kept, samples, columns, work):
@@ -870,6 +896,21 @@ def run_anchored(rep, fixture, mapped, kept, samples, columns, work):
              log, U_, N.ANCHOR, 'warning', None),
             ('zone entry two minutes from its own entry time', [(log, [changed(zone[0], other_minute)] + entries)],
              log, U_, N.ANCHOR, 'warning', None),
+        ]
+    named = next((ref for ref, labels in kept['labels'].items() if labels and kept['zone'].get(ref)), None)
+    if named is not None:
+        sent, labels = kept['zone'][named][:1], kept['labels'][named]
+        offset = N.zone_of(load_line(sent[0]), kind_of(load_line(sent[0])['record_ref']))
+        cases += [
+            ('header time from the name of its log file', [(named, sent + labels)], named, V_, None, None,
+             lambda b: offset is not None and b['definition']['anchor']['utc_offset_s'] == offset
+             and abs(b['definition']['anchor']['check']['difference_s']) <= N.TOLERANCE_S),
+            ('header of a log file without a zone entry', [(named, labels)], named, U_, N.ANCHOR, 'info', None),
+            ('first entry two minutes from the time in the file name',
+             [(named, sent + [changed(x, other_first_entry) for x in labels])], named, U_, N.ANCHOR, 'warning', None),
+            ('header records that give two times for one file name',
+             [(named, sent + labels[:1] + [changed(x, other_name) for x in labels[1:]])], named, U_, N.ANCHOR,
+             'warning', None),
         ]
     for name, parts, of, status, reason, severity, basis_ok in cases:
         folder = work / 'anchored'

@@ -11,6 +11,8 @@
 # An app log entry starts with the calendar time of the phone. The UTC offset of that clock is taken from the
 # same log file: on Android the entries in which the app sends its calendar time and timeZone to the remote and
 # the camera, on iOS the requests that carry a Unix time next to the calendar time of their entry.
+# The lines above the first entry of an Android log carry no time. They get the calendar time in the name of the
+# log file, when the first entry of the file starts within the tolerance of it, minus the same UTC offset.
 # The values these rest on were measured on the test set; README "Normalization" lists them.
 import calendar
 import datetime
@@ -18,10 +20,11 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.3.0'
+NORMALIZATION_VERSION = '0.4.0'
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
-ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)|
+ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
+                                # |first entry of a log file - time in the name of the file|
 
 # Routes of a target.
 DIRECT = 'direct'            # loaded from the mapped observation, no conversion
@@ -128,8 +131,12 @@ ENTRY_UTC = Basis('entry_clock', 'time', 's', 'UTC seconds of an app log entry: 
                   'starts with, minus the UTC offset an entry of the same log file gives for the phone clock',
                   time_basis='UTC', origin='zone_entry',
                   extra=(('clock', 'wall clock of the phone that wrote the log'),))
+FILE_NAME_UTC = Basis('file_name_clock', 'time', 's', 'UTC seconds of the lines above the first entry of an app '
+                      'log: the calendar time in the name of the log file, minus the UTC offset an entry of the '
+                      'same log file gives for the phone clock', time_basis='UTC', origin='zone_entry',
+                      extra=(('clock', 'wall clock of the phone that wrote the log'),))
 BASES = (WGS84, TAKEOFF, MEDIA_ELAPSED, CAMERA_UTC, VIDEO_UTC, FRAME_UTC, FLIGHT_ELAPSED, TAKEOFF_ENTRY,
-         ENTRY_UTC, PHONE_UTC)
+         ENTRY_UTC, PHONE_UTC, FILE_NAME_UTC)
 
 
 @dataclass(frozen=True)
@@ -305,6 +312,14 @@ def _entry_time(apart=None):
                   context=(('source_form', 'YYYY-MM-DD hh:mm:ss.mmm, calendar time of the phone'),))
 
 
+def _file_name_time():
+    return Target(TP, 'sample_time_utc_s', CONVERT, 'compact_calendar', unit='s', basis=FILE_NAME_UTC,
+                  derive='file_name_utc', reason=ANCHOR,
+                  needs='an entry of the same log file that gives the UTC offset of the phone clock, and a first '
+                        'entry that starts within the tolerance of the time in the file name',
+                  context=(('source_form', 'yyyyMMddHHmmss in the name of the log file, calendar time of the phone'),))
+
+
 _UP = ('positive', 'up')
 _DM_S = (('source_form', 'integer, 0.1 m/s'), ('divisor', 10))
 
@@ -392,6 +407,10 @@ _ENTRY_KINDS = {
 RULES.update((f'atom2.{profile}.{kind}.raw_sample_time',
               (_entry_time('entry' if kind == 'FlightRevRecord' else None),))
              for profile, kinds in _ENTRY_KINDS.items() for kind in kinds)
+
+# 2-2: the labels in the lines above the first entry of an Android log (phone model, app version).
+RULES.update((f'atom2.android.app_log.{kind}.raw_sample_time', (_file_name_time(),))
+             for kind in ('手机型号', 'App版本号'))
 
 _DEFAULTS = {}
 
