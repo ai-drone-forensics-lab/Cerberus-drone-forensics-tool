@@ -15,6 +15,8 @@ from .cpio_reader import cpio_identification
 
 
 SIGNATURE_READ_BYTES = 8192
+ARTIFACT_PREFIX_BYTES = 4096
+EXTENDED_ARTIFACT_PREFIX_BYTES = 16 * 1024
 ZIP_END_SIGNATURE = b"PK\x05\x06"
 ZIP_RECORD_SIGNATURES = (b"PK\x03\x04", ZIP_END_SIGNATURE, b"PK\x07\x08")
 XZ_MAGIC = b"\xfd7zXZ\x00"
@@ -37,6 +39,19 @@ def plausible_zip_header(prefix: bytes) -> bool:
     if prefix.startswith(end) and len(prefix) >= 22:
         return prefix[4:8] == bytes(4) and prefix[8:12] == bytes(4)
     return False
+
+
+def secondary_archive_header(prefix: bytes) -> str | None:
+    """Match an XZ, Bzip2, 7-Zip, or RAR header."""
+    if prefix.startswith(XZ_MAGIC):
+        return "xz"
+    if prefix.startswith(b"BZh") and len(prefix) >= 4 and prefix[3] in b"123456789":
+        return "bz2"
+    if prefix.startswith(b"7z\xbc\xaf\x27\x1c"):
+        return "7z"
+    if prefix.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")):
+        return "rar"
+    return None
 
 
 def detect_image(prefix: bytes, *, total_size: int | None = None) -> str | None:

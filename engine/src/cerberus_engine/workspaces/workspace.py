@@ -5,7 +5,7 @@ import os
 import shutil
 import stat
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import UUID
 
@@ -23,6 +23,31 @@ def local_path(path: Path, *, must_exist: bool = False) -> Path:
         if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError(f"Symbolic links and reparse points cannot be opened: {component}")
     return absolute
+
+
+def workspace_member_path(workspace: Path, relative_path: str) -> Path:
+    relative = PurePosixPath(relative_path)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts or "\\" in relative_path or ":" in relative_path:
+        raise ValueError("The working path leaves the input workspace.")
+    return local_path(workspace.joinpath(*relative.parts))
+
+
+def publish_missing_workspace_file(staged: Path, destination: Path) -> bool:
+    staged = local_path(staged, must_exist=True)
+    if not staged.is_file():
+        raise OSError("The recovered copy is not a regular file.")
+    destination = local_path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination = local_path(destination)
+    try:
+        # POSIX rename can replace the destination. A hard link cannot.
+        if os.name == "nt":
+            staged.rename(destination)
+        else:
+            os.link(staged, destination, follow_symlinks=False)
+    except FileExistsError:
+        return False
+    return True
 
 
 def write_json(path: Path, value: object) -> None:
