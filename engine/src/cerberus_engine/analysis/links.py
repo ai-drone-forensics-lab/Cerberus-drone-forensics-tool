@@ -15,8 +15,10 @@ checked in this order and written to matched or mismatched:
                      POSITION_AGREE_M (median). It agrees when at least POSITION_MIN_PAIRS such pairs do.
 
     linked    the times overlap, and the keys are equal or the positions agree; no ground disagrees; and
-              neither session has another candidate. Keys that differ are no disagreement: an aircraft and a
-              phone name the same flight in their own ways.
+              each other candidate of either session lies apart in time from this one: one flight recorded as
+              several pieces (a video each), or one piece across two flights. Candidates that overlap each
+              other leave both pending. Keys that differ are no disagreement: an aircraft and a phone name the
+              same flight in their own ways.
     unlinked  the serial numbers differ, or the keys are equal but the times do not overlap
     pending   everything else: only the times overlap, several candidates, or the boundaries or the positions
               disagree
@@ -27,7 +29,8 @@ The clock offset of a linked pair is aircraft time minus device time, so adding 
 aircraft time. It is stored with the link and applies to these two sessions only, and it comes from one of two
 grounds, in this order:
 
-    boundaries  the median of the boundary differences, when both sessions have a boundary of the same kind
+    boundaries  the median of the boundary differences, when both sessions have a boundary of the same kind and
+                neither has another candidate: a piece of a flight may hold a boundary of another flight
     tracks      the shift that lays the device GNSS track best on the aircraft GNSS track. Shifts from
                 -SHIFT_RANGE_S to +SHIFT_RANGE_S are tried in steps of SHIFT_STEP_S, then SHIFT_FINE_S around
                 the best; each is scored by the median distance between every device fix and the aircraft track
@@ -48,7 +51,7 @@ from .position import GNSS
 from .sessions import Session
 from .track import MAX_GAP_S, track_stream
 
-RULE_VERSION = "0.6.0"
+RULE_VERSION = "0.7.0"
 LINKED, PENDING, UNLINKED = "linked", "pending", "unlinked"
 DEVICE_PLATFORMS = ("android", "ios")
 PAIRED_BOUNDARIES = ("motor_start", "takeoff", "landing", "motor_stop")
@@ -171,6 +174,13 @@ def track_offset(aircraft: list[Fix], device: list[Fix]) -> TrackShift | None:
                                      "rise_m": round(rise, 2)})
 
 
+def _apart(a: Session, b: Session) -> bool:
+    """Two sessions of one side whose spans do not overlap: pieces of one flight, or two flights."""
+    if None in (a.lo, a.hi, b.lo, b.hi):
+        return False
+    return a.hi <= b.lo or b.hi <= a.lo
+
+
 def _boundaries(aircraft: Session, device: Session) -> tuple[dict, list[list[int]]]:
     """Differences aircraft minus device of the boundaries both sessions observed, and the record pairs."""
     diffs, pairs = {}, []
@@ -248,9 +258,12 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
     for link in links:
         link.candidate_count = sum(1 for other in open_links if other.device is link.device)
     for link, diffs, pairs in linkable:
-        if link.candidate_count == 1 and sum(1 for other in open_links if other.aircraft is link.aircraft) == 1:
+        other_aircraft = [o.aircraft for o in open_links if o.device is link.device and o is not link]
+        other_devices = [o.device for o in open_links if o.aircraft is link.aircraft and o is not link]
+        if (all(_apart(other, link.aircraft) for other in other_aircraft)
+                and all(_apart(other, link.device) for other in other_devices)):
             link.state = LINKED
-            if diffs:
+            if diffs and not other_aircraft and not other_devices:
                 link.offset_s = statistics.median(diffs.values())
                 link.offset_records = pairs
             else:       # a linked pair overlaps in time, so the fixes of both sessions have been read

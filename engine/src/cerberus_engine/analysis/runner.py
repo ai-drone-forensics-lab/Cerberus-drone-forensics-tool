@@ -89,12 +89,18 @@ def run_analysis(
                 events: list[step_events.Event] = []
                 state_readings: list[tuple] = []
                 input_readings: list[tuple] = []
+                clock_bounds: dict[str, tuple[str, float, float]] = {}
                 confirmed = ambiguous = position_ambiguous = 0
                 for run in runs:
                     times, samples = common.record_times(run), common.record_samples(run)
                     frames, keys = common.position_frames(run), common.session_keys(run)
                     models, ground, motor = common.aircraft_models(run), common.ground_states(run), common.motor_states(run)
                     clocks = common.record_clocks(run)
+                    for name, bound in common.time_clocks(run).values():
+                        if bound is not None:   # names of one Evidence input
+                            follows, low, high = bound
+                            clock_bounds[f"{run.source_input_ref}:{name}"] = (
+                                f"{run.source_input_ref}:{follows}", low, high)
                     by_source: dict[str, Rec] = {}
                     for record in common.records(run):
                         source_id = record.source_record_id
@@ -154,7 +160,7 @@ def run_analysis(
 
                 events += step_events.state_events(state_readings, events) + step_events.input_events(input_readings)
                 events.sort(key=lambda e: (e.utc_s is None, e.utc_s or 0.0, e.rec.record_id))
-                actions = step_actions.build_actions(events, sessions, tracks, links)
+                actions = step_actions.build_actions(events, sessions, tracks, links, clock_bounds)
                 add_events_and_actions(db, events, actions)
 
                 finish_run(db, run_id, "done")

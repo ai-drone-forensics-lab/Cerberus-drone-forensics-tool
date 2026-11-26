@@ -8,9 +8,11 @@ the nearest session of the same source whose span, widened by EVENT_ATTACH_S on 
 that has records of the same file (the same log of the app or the aircraft): a command written on the ground
 before or after a flight is not lost. An event far from every session of its file and its source has none.
 
-Clocks. Two times compare only on one clock: records of one Evidence input whose times come from the same COMMON
-time basis (value_basis.basis_key). An app log and a camera log of one phone keep two clocks; an aircraft and a
-phone too, which the clock offset of their link (step 1) brings together.
+Clocks. Two times compare only on one clock: records of one Evidence input whose times come from COMMON time bases
+of one clock (value_basis.uncertainty_json clock.id, else the basis_key itself). An app log and a camera log of one
+phone keep two clocks; an aircraft and a phone too, which the clock offset of their link (step 1) brings together.
+A clock that follows another within bounds (clock.follows, offset_min_s, offset_max_s: it reads the other plus an
+offset between the two) places its times on the other clock as a range.
 
 Chains. An action is one chain of events:
 
@@ -33,7 +35,9 @@ the ground:
                 STEP_WINDOW_S after the request and before the next request
 
 A step found by time is accepted, as a step of the request, when it is on the clock of the request and no other
-request lies within STEP_WINDOW_S before it; otherwise it stays a candidate. time_ground records both. A request
+request lies within STEP_WINDOW_S before it; otherwise it stays a candidate. time_ground records both. A step on a
+clock that follows the request's clock is accepted when every time of its range lies in the window, before the
+next request, with no other request within STEP_WINDOW_S before any of them (time_ground.clock_bound). A request
 whose execution is found by request_id or function takes no step by time that is not accepted: the execution is
 shown, and a change of another stream at that time is no part of it.
 
@@ -52,6 +56,12 @@ session: a request the aircraft recorded (the aircraft received it), a reply, a 
 
 A joined chain is an action of the aircraft session with link_id the link; its times are on the aircraft clock, and
 device events have no place on it without an offset.
+
+A capture of the aircraft session of a linked pair with an offset is the execution of a device request when the
+request's execution (step 7, on the aircraft clock) starts within the capture and the two spans share more than half
+of each: two records of one recording, whose starts may come in either order on the two clocks. It is matched by
+time and accepted, time_ground.span gives the spans, link_keys.span names the ground. A request or a capture in two
+such pairs stays as it is.
 
 The reply of a request is the one reply its strongest ground finds; two or more on that ground are candidates, and
 so are the replies in its window that no request took once every request has had its turn.
@@ -82,13 +92,15 @@ Course (step 7). The execution starts at the first state change or action of the
 start for a capture). A request chain without one has no execution: accepting a request does not show that it was
 carried out, and a step found by time alone that was not accepted does not either. The execution ends at the earliest of
 
-    capture_end   the end of the media
+    capture_end   the end of the media, of a capture chain or of a capture a request chain took
     function_end  the next value of the state stream that started the execution, or its last record when the
-                  stream stops; the next action of the same action stream; the next request with the same
-                  function name
+                  stream stops, or when a value written over and over falls silent for more than STATE_GAP_S
+                  before the next value; the next action of the same action stream; the next request with the
+                  same function name
     flight_end    the first landing or motor stop of the session after the start. Not when the execution starts
-                  with a state the request names (request_id or function) and that state is seen to end: the state
-                  itself shows how long the function ran (a camera records on after a landing).
+                  with a state the request names (request_id or function) and that state is seen to end, nor for a
+                  capture with an end, alone or held by a request chain: the state or the media shows how long the
+                  function ran (a camera records on after a landing).
 
 and, when none of those is seen, at position_end (the last track record of the session after the start) or
 last_record (the last record of the session). movement measures the session's track between the two times: the
@@ -100,14 +112,14 @@ without a record, also when it has no record there at all.
 import json
 from dataclasses import dataclass, field
 
-from .events import CAPTURE, EXECUTE, INPUT, REPLY, REQUEST, STATE, Event, shared
+from .events import CAPTURE, EXECUTE, INPUT, REPLY, REQUEST, STATE, STATE_GAP_S, Event, shared
 from .links import LINKED as LINK_LINKED
 from .links import Link, distance_m
 from .records import Rec, order_key
 from .sessions import Session
 from .track import MAX_GAP_S, Track
 
-RULE_VERSION = "0.4.0"
+RULE_VERSION = "0.5.0"
 EVENT_ATTACH_S = 5.0
 REPLY_WINDOW_S = 5.0
 STEP_WINDOW_S = 5.0
@@ -199,6 +211,23 @@ def _same_clock(a: Rec, b: Rec) -> bool:
     return a.clock is not None and a.clock == b.clock
 
 
+def _on_clock(rec: Rec, of: Rec, bounds: dict) -> tuple[float, float] | None:
+    """Where the time of rec lies on the clock of `of`: (earliest, latest). The same clock gives the time itself;
+    a clock that follows the other within known bounds (value_basis.uncertainty_json.clock) gives the range the
+    bounds leave; any other pair of clocks gives None."""
+    if rec.when is None:
+        return None
+    if _same_clock(rec, of):
+        return rec.when, rec.when
+    bound = bounds.get(rec.clock)
+    if bound is not None and of.clock is not None and bound[0] == of.clock:     # rec's clock = of's + offset
+        return rec.when - bound[2], rec.when - bound[1]
+    bound = bounds.get(of.clock)
+    if bound is not None and rec.clock is not None and bound[0] == rec.clock:   # of's clock = rec's + offset
+        return rec.when + bound[1], rec.when + bound[2]
+    return None
+
+
 def _session_of(events: list[Event], sessions: list[Session]) -> None:
     member = {id(rec): session for session in sessions for rec in session.members}
     by_source: dict[tuple, list[Session]] = {}
@@ -223,7 +252,7 @@ def _sorted(events: list[Event]) -> list[Event]:
     return sorted(events, key=lambda e: (e.utc_s is None, e.utc_s or 0.0, e.rec.file_ref, order_key(e.rec)))
 
 
-def _chain_requests(session: Session, events: list[Event]) -> list[Action]:
+def _chain_requests(session: Session, events: list[Event], bounds: dict) -> list[Action]:
     """Request chains inside one session."""
     taken: set[int] = set()
     actions = []
@@ -293,6 +322,10 @@ def _chain_requests(session: Session, events: list[Event]) -> list[Action]:
             action.candidates.append(("receive", window(request)))
 
     # state changes and actions after each timed request
+    def placed(request: Event, step: Event) -> tuple[float, float]:
+        """The step's time on the request's clock, as a range; a clock that does not compare keeps its own time."""
+        return _on_clock(step.rec, request.rec, bounds) or (step.utc_s, step.utc_s)
+
     for request in timed_requests:
         action = chains[id(request)]
         until = next_request(request)
@@ -300,7 +333,8 @@ def _chain_requests(session: Session, events: list[Event]) -> list[Action]:
         for step in steps:
             if id(step) in taken or step.utc_s is None or step.stream in first:
                 continue
-            if request.utc_s <= step.utc_s <= request.utc_s + STEP_WINDOW_S and (until is None or step.utc_s < until):
+            low, high = placed(request, step)
+            if high >= request.utc_s and low <= request.utc_s + STEP_WINDOW_S and (until is None or low < until):
                 first[step.stream] = step
         by_time = []
         for step in first.values():
@@ -314,12 +348,20 @@ def _chain_requests(session: Session, events: list[Event]) -> list[Action]:
         shown = _shown(action)
         for step in by_time:
             same = _same_clock(request.rec, step.rec)
-            sole = sum(1 for e in timed_requests if step.utc_s - STEP_WINDOW_S <= e.utc_s <= step.utc_s) == 1
-            if shown and not (same and sole):
+            on_clock = _on_clock(step.rec, request.rec, bounds)
+            low, high = on_clock or (step.utc_s, step.utc_s)
+            # every time the clock bound leaves is in the window, before the next request
+            inside = on_clock is not None and request.utc_s <= low and high <= request.utc_s + STEP_WINDOW_S and (
+                until is None or high < until)
+            sole = sum(1 for e in timed_requests if low - STEP_WINDOW_S <= e.utc_s <= high) == 1
+            if shown and not (inside and sole):
                 continue                    # the execution is shown; the step stays free for a later request
             action.add(step, BY_TIME)
             step.time_ground = {"same_clock": same, "sole_request": sole}
-            step.accepted = same and sole
+            if on_clock is not None and not same:
+                step.time_ground["clock_bound"] = {"earliest_s": round(low, 3), "latest_s": round(high, 3),
+                                                   "inside": inside}
+            step.accepted = inside and sole
             taken.add(id(step))
     return actions
 
@@ -497,7 +539,7 @@ def _judge(action: Action) -> None:
         action.missing.append({"step": "internal_reason", "reason": "no_common_column"})
         return
     received = [e for e in action.events if e is not action.anchor and e.kind in (REPLY, REQUEST) and _counts(e)]
-    executed = [e for e in action.events if e is not action.anchor and e.kind in (STATE, EXECUTE)]
+    executed = [e for e in action.events if e is not action.anchor and e.kind in (STATE, EXECUTE, CAPTURE)]
     carried = [e for e in executed if _counts(e)]
     if not received:
         action.missing.append({"step": "receive", "reason": "candidates" if action.candidates else "no_reply"})
@@ -527,22 +569,38 @@ def _ends(action: Action, events_of: dict[int, list[Event]], track: Track | None
         end = start.capture_end if start.capture_end is not None else next(
             (e.capture_end for e in action.events if e is not start), None)
         found = [(end, CAPTURE_END)] if end is not None and end >= action.exec_from else []
+        own_end = bool(found)           # the media shows its own end; a landing does not cut it
     else:
         # only a step that holds as the execution opens it (step 5); one found by time and not accepted does not
-        opened = [e for e in action.events if e.kind in (STATE, EXECUTE) and action.at(e) is not None
-                  and (e is action.anchor or _counts(e))]
+        opened = [e for e in action.events if e.kind in (STATE, EXECUTE, CAPTURE) and action.at(e) is not None
+                  and (e.kind != CAPTURE or e.capture_start is not None) and (e is action.anchor or _counts(e))]
         if not opened:
             return
         first = min(opened, key=action.at)
         shift = action.shift(first.session)
         action.exec_from = action.at(first)
         found = []
+        # a capture of the execution (a video of a recording) ends with its media; the flight end does not cut it
+        for capture in (e for e in opened if e.kind == CAPTURE):
+            end = capture.capture_end if capture.capture_end is not None else next(
+                (e.capture_end for e in action.events if e.kind == CAPTURE and e.capture_start is None
+                 and e.capture_end is not None), None)
+            if end is not None:
+                found.append((end + action.shift(capture.session), CAPTURE_END))
+                own_end = True
         if first.kind == STATE:
-            stop = first.changed_at or first.until
+            # the next value ends the state. A source that writes the state over and over (more than one record of
+            # the value) and then falls silent for longer than STATE_GAP_S shows it only up to its last record; a
+            # source that writes changes alone has one record of the value, and the next value is its end
+            changed, last = first.changed_at, first.until
+            repeated = last is not None and last is not first.rec
+            silent = repeated and changed is not None and changed.when is not None and last.when is not None \
+                and changed.when - last.when > STATE_GAP_S
+            stop = last if silent or changed is None else changed
             if stop is not None and stop.when is not None and stop is not first.rec:
                 found.append((stop.when + shift, FUNCTION_END))
-                own_end = first.matched_by in (BY_REQUEST_ID, BY_FUNCTION)
-        else:
+                own_end = own_end or first.matched_by in (BY_REQUEST_ID, BY_FUNCTION)
+        elif first.kind == EXECUTE:
             later = [e.utc_s + shift for e in events_of.get(id(first.session), []) if e.kind == EXECUTE
                      and e.stream == first.stream and e.utc_s is not None and e.utc_s > first.utc_s]
             if later:
@@ -607,9 +665,55 @@ def _movement(action: Action, track: Track | None) -> None:
     action.position_gap = 1 if broken or edge else 0
 
 
+def _join_captures(actions: list[Action], links: list[Link]) -> list[Action]:
+    """A capture of the aircraft session of a linked pair with a clock offset is the execution of a device request
+    whose execution (step 7) starts within the capture and shares more than half of each of the two spans with it:
+    two records of one recording. A request or a capture that more than one such pair takes stays as it is."""
+    joined: set[int] = set()
+    for link in links:
+        if link.state != LINK_LINKED or link.offset_s is None:
+            continue
+        captures = [a for a in actions if a.chain == "capture" and a.session is link.aircraft and id(a) not in joined
+                    and a.exec_from is not None and a.exec_to is not None and a.exec_to > a.exec_from]
+        pairs = []
+        for action in actions:
+            if action.chain != "request" or action.exec_from is None or action.exec_to is None:
+                continue
+            if action.session is link.device and action.link is None:
+                shift = link.offset_s
+            elif action.link is link:
+                shift = 0.0
+            else:
+                continue
+            low, high = action.exec_from + shift, action.exec_to + shift
+            for capture in captures:
+                share = min(high, capture.exec_to) - max(low, capture.exec_from)
+                if (capture.exec_from <= low <= capture.exec_to and high > low and share > (high - low) / 2
+                        and share > (capture.exec_to - capture.exec_from) / 2):
+                    pairs.append((action, capture, share, high - low))
+        for action, capture, share, length in pairs:
+            if sum(1 for p in pairs if p[0] is action) != 1 or sum(1 for p in pairs if p[1] is capture) != 1:
+                continue
+            if action.link is None:
+                action.link, action.other, action.session = link, link.device, link.aircraft
+            for event in capture.events:
+                event.action = action
+                action.events.append(event)
+            start = capture.anchor
+            start.matched_by, start.accepted = BY_TIME, True
+            start.time_ground = {"other_session": True, "span": {
+                "shared_s": round(share, 3), "execution_s": round(length, 3),
+                "capture_s": round(capture.exec_to - capture.exec_from, 3)}}
+            action.link_keys["span"] = "capture_holds_execution"
+            joined.add(id(capture))
+    return [a for a in actions if id(a) not in joined]
+
+
 def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int, Track],
-                  links: list[Link]) -> list[Action]:
-    """Chains, verdicts and courses of every session. tracks maps id(session) to its track."""
+                  links: list[Link], bounds: dict | None = None) -> list[Action]:
+    """Chains, verdicts and courses of every session. tracks maps id(session) to its track; bounds maps a clock to
+    the clock it follows and the bounds of its offset (common_db.time_clocks)."""
+    bounds = bounds or {}
     _session_of(events, sessions)
     events_of: dict[int, list[Event]] = {}
     for event in events:
@@ -624,7 +728,7 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
 
     actions: list[Action] = []
     for session in sessions:
-        actions.extend(_chain_requests(session, events_of.get(id(session), [])))
+        actions.extend(_chain_requests(session, events_of.get(id(session), []), bounds))
     for link in links:
         if link.state == LINK_LINKED:
             _join_pair(link, actions, events_of)
@@ -632,7 +736,7 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
         own = events_of.get(id(session), [])
         actions.extend(_chain_executes(session, own) + _chain_captures(session, own))
 
-    for action in actions:
+    def finish(action: Action) -> None:
         anchor = action.anchor
         rest = sorted((e for e in action.events if e is not anchor),
                       key=lambda e: (action.at(e) is None, action.at(e) or 0.0, e.rec.file_ref, order_key(e.rec)))
@@ -640,6 +744,8 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
         for number, event in enumerate(action.events):
             event.step = "receive" if event.kind == REQUEST and event is not anchor else STEP_OF[event.kind]
             event.step_no = number
+        action.missing, action.inputs = [], []
+        action.exec_from = action.exec_to = action.end_kind = action.movement = action.position_gap = None
         action.link_state = _link_state(action)
         _judge(action)
         _ends(action, events_of, tracks.get(id(action.session)))
@@ -651,6 +757,14 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
                 for event in inputs_of.get((side.input_ref, side.platform), []):
                     if event.utc_s + shift <= action.exec_to and event.until.when + shift >= action.exec_from:
                         action.inputs.append((event, shift))
+
+    for action in actions:
+        finish(action)
+    before = {id(a): len(a.events) for a in actions}
+    actions = _join_captures(actions, links)
+    for action in actions:
+        if len(action.events) != before[id(action)]:
+            finish(action)
     order = {id(session): number for number, session in enumerate(sessions)}
     actions.sort(key=lambda a: (order.get(id(a.session), 0), a.anchor.utc_s is None, a.anchor.utc_s or 0.0))
     return actions

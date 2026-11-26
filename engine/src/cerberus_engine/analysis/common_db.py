@@ -148,6 +148,15 @@ class EventRows:
     boolean_results: bool                           # request_result is read as 1 approve and 0 reject
 
 
+def _json_object(text: str | None) -> dict:
+    """A JSON object column, or an empty object when it holds none."""
+    try:
+        value = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _form_is_boolean(values: list[str]) -> bool:
     """Every scalar of a column is written in the true/false form of spec 9.5. A grouped value (a JSON object)
     is not a scalar. A run that writes any other scalar keeps a manufacturer's code there."""
@@ -383,9 +392,32 @@ class CommonDb:
             for record_id in samples.keys() | starts.keys() | ends.keys()
         }
 
+    def time_clocks(self, run: CommonRun) -> dict[str, tuple[str, tuple[str, float, float] | None]]:
+        """The clock each time basis of a run reads (spec 4.3, value_basis.uncertainty_json.clock): basis_key ->
+        (clock name, (followed clock name, offset_min_s, offset_max_s) or None). The name is clock.id, else the
+        basis_key itself. A clock that follows another reads it plus an offset between the two bounds. An entry
+        that is not of that form is not read."""
+        clocks: dict[str, tuple[str, tuple[str, float, float] | None]] = {}
+        for key, text in self._db.execute(
+            "SELECT basis_key, uncertainty_json FROM value_basis WHERE common_run_id = ? AND basis_kind = 'time'",
+            (run.common_run_id,),
+        ):
+            clock = _json_object(text).get("clock")
+            clock = clock if isinstance(clock, dict) else {}
+            name = clock.get("id") if isinstance(clock.get("id"), str) and clock.get("id") else key
+            follows, low, high = clock.get("follows"), clock.get("offset_min_s"), clock.get("offset_max_s")
+            bound = None
+            if (isinstance(follows, str) and follows and follows != name
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (low, high))
+                    and low <= high):
+                bound = (follows, float(low), float(high))
+            clocks[key] = (name, bound)
+        return clocks
+
     def record_clocks(self, run: CommonRun) -> dict[str, str]:
-        """The COMMON time basis (value_basis.basis_key) of the time of each record of a run: the basis of its own
-        time rows, or of its media rows when it has none. A record whose times come from two bases gets none."""
+        """The clock of the time of each record of a run: that of the COMMON time basis of its own time rows, or of
+        its media rows when it has none (time_clocks). A record whose times come from two clocks gets none."""
+        names = {key: name for key, (name, _) in self.time_clocks(run).items()}
         keys: dict[str, set[str]] = {}
         for table, column in RECORD_TIME_COLUMNS:
             for record_id, key in self._db.execute(
@@ -405,7 +437,8 @@ class CommonDb:
             media.setdefault(record_id, set()).add(key)
         for record_id, found in media.items():
             keys.setdefault(record_id, found)
-        return {record_id: next(iter(found)) for record_id, found in keys.items() if len(found) == 1}
+        clocks = {record_id: {names.get(key, key) for key in found} for record_id, found in keys.items()}
+        return {record_id: next(iter(found)) for record_id, found in clocks.items() if len(found) == 1}
 
     def event_rows(self, run: CommonRun) -> EventRows:
         """The control, behavior and media rows of a run that step 4 turns into events."""

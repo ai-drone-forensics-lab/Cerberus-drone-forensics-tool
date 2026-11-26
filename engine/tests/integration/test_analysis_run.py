@@ -31,9 +31,18 @@ PLUGIN = "potensic_atom2"
 BASES = {   # (basis_kind, variant) -> unit, time_basis, coordinate_frame
     ("time", "UTC"): ("s", "UTC", None), ("time", "relative"): ("s", "relative", None),
     ("time", "CAM"): ("s", "UTC", None),            # a second UTC clock, as a camera log keeps beside an app log
+    ("time", "CAMSET"): ("s", "UTC", None),         # a camera clock the app set to its own clock in whole seconds
+    ("time", "APPA"): ("s", "UTC", None), ("time", "APPB"): ("s", "UTC", None),   # two log files of one phone
+    ("time", "CAMBAD"): ("s", "UTC", None),         # a clock whose bounds are given the wrong way round
     ("position", "WGS84"): ("deg", None, "WGS84"), ("position", "NEU"): ("m", None, "NEU"),
     ("position", "NEU2"): ("m", None, "NEU"), ("height", "takeoff"): ("m", None, None),
     ("position", "GNSS_NATIVE"): ("deg", None, "GNSS_NATIVE"), ("position", "SOURCE_LOCAL"): ("m", None, "SOURCE_LOCAL"),
+}
+
+UNCERTAINTY = {   # value_basis.uncertainty_json of a variant (spec 4.3)
+    ("time", "CAMSET"): '{"clock":{"follows":"UTC","offset_min_s":-1.0,"offset_max_s":0.0}}',
+    ("time", "APPA"): '{"clock":{"id":"phone"}}', ("time", "APPB"): '{"clock":{"id":"phone"}}',
+    ("time", "CAMBAD"): '{"clock":{"follows":"UTC","offset_min_s":0.0,"offset_max_s":-1.0}}',
 }
 
 
@@ -80,10 +89,12 @@ class CommonFixture:
     def _basis(self, run_id, kind="time", variant="UTC"):
         basis_id = f"{run_id}.{kind}.{variant}"
         unit, time_basis, frame = BASES[(kind, variant)]
+        uncertainty = UNCERTAINTY.get((kind, variant), "{}")
         self.db.execute(
             """INSERT OR IGNORE INTO value_basis (basis_id, common_run_id, basis_kind, basis_key, unit, time_basis,
-                   coordinate_frame, definition_json) VALUES (?, ?, ?, ?, ?, ?, ?, '{"description":"test"}')""",
-            (basis_id, run_id, kind, variant, unit, time_basis, frame),
+                   coordinate_frame, definition_json, uncertainty_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, '{"description":"test"}', ?)""",
+            (basis_id, run_id, kind, variant, unit, time_basis, frame, uncertainty),
         )
         return basis_id
 
@@ -781,7 +792,7 @@ class LinkTest(EngineCase):
         self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session"), [("both",)])
         self.assertEqual((summary.links, summary.offsets), ({"linked": 1}, 1))
 
-    def test_too_few_position_pairs_or_a_second_candidate_leave_differing_keys_pending(self):
+    def test_too_few_position_pairs_leave_differing_keys_pending_and_one_video_links_both_flights(self):
         c = self.common
         video = c.run("run-aircraft")
         phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
@@ -798,10 +809,63 @@ class LinkTest(EngineCase):
         links = self.rows("SELECT d.source_type, l.state, l.candidate_count, json_extract(l.matched, '$.position.pairs'), "
                           "l.mismatched FROM session_link l JOIN flight_session d ON d.session_id = l.device_session_id "
                           "ORDER BY 1, d.start_utc_s")
-        self.assertEqual(links, [("android", "pending", 1, 9, "{}"), ("ios", "pending", 1, 12, "{}"),
-                                 ("ios", "pending", 1, 12, "{}")])
+        # the two flights the one video spans lie apart in time: the video is linked to each
+        self.assertEqual(links, [("android", "pending", 1, 9, "{}"), ("ios", "linked", 1, 12, "{}"),
+                                 ("ios", "linked", 1, 12, "{}")])
         self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session ORDER BY 1"),
-                         [("aircraft_only",), ("device_only",)])
+                         [("aircraft_only",), ("both",), ("device_only",)])
+
+    def test_two_aircraft_sessions_that_overlap_leave_the_device_session_pending(self):
+        c = self.common
+        video = c.run("run-aircraft")
+        tablet = c.run("run-ios", input_ref=INPUT_B, parse_run=2)
+        other = c.run("run-aircraft-2", input_ref=INPUT_C, parse_run=3)
+        self.track(video, "aircraft", "w", [2000.0 + n for n in range(40)], input_ref=INPUT_A, key="W")
+        self.track(other, "aircraft", "x", [2005.0 + n for n in range(16)], input_ref=INPUT_C, key="X",
+                   lat=37.00005)
+        self.track(tablet, "ios", "i", [2000.4 + n for n in range(20)], input_ref=INPUT_B, key="I1")
+        self.analyse()
+        links = self.rows("SELECT a.start_utc_s, l.state FROM session_link l "
+                          "JOIN flight_session a ON a.session_id = l.aircraft_session_id ORDER BY 1")
+        # both agree with the tablet flight, and each holds part of the time of the other
+        self.assertEqual(links, [(2000.0, "pending"), (2005.0, "pending")])
+
+    def test_a_piece_of_a_flight_takes_its_offset_from_the_tracks(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (999.0, 1001.0, 1015.0, 1017.0), input_ref=INPUT_A, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (997.0, 999.0, 1013.0, 1015.0), input_ref=INPUT_B, key="K1")
+        self.moving(aircraft, "aircraft", "v", 1000.0, 30, input_ref=INPUT_A, key="K1")
+        self.moving(phone, "android", "g", 998.8, 30, input_ref=INPUT_B, key="K1")    # the tracks say 1.2 s
+        for name, utc_s in (("k0", 1020.0), ("k1", 1030.0)):          # another piece of the aircraft, after it
+            c.sample(aircraft, c.record(aircraft, name, "aircraft", input_ref=INPUT_A), utc_s, key="K9")
+        for name, utc_s in (("q0", 1025.0), ("q1", 1035.0)):          # the phone flight goes on over that piece
+            c.sample(phone, c.record(phone, name, "android", input_ref=INPUT_B), utc_s, key="K1")
+        self.analyse()
+        state_, offset, matched = self.rows("SELECT l.state, l.offset_s, l.matched FROM session_link l "
+                                            "JOIN flight_session a ON a.session_id = l.aircraft_session_id "
+                                            "WHERE a.start_utc_s = 999.0")[0]
+        # the boundaries say 2.0 s; a piece may hold a boundary of another flight, so the tracks give it
+        self.assertEqual((state_, offset), ("linked", 1.2))
+        self.assertIn("track_shift", json.loads(matched))
+
+    def test_candidates_that_overlap_each_other_leave_their_links_pending(self):
+        c = self.common
+        video = c.run("run-aircraft")
+        tablet = c.run("run-ios", input_ref=INPUT_B, parse_run=2)
+        phone = c.run("run-android", input_ref=INPUT_C, parse_run=3)
+        self.track(video, "aircraft", "w", [2000.0 + n for n in range(40)], input_ref=INPUT_A, key="W")
+        self.track(tablet, "ios", "i", [2000.4 + n for n in range(12)], input_ref=INPUT_B, key="I1")
+        self.track(tablet, "ios", "j", [2020.4 + n for n in range(12)], input_ref=INPUT_B, key="I2", lat=37.0002)
+        self.track(phone, "android", "p", [2022.4 + n for n in range(12)], input_ref=INPUT_C, key="P",
+                   lat=37.00022)
+        self.analyse()
+        links = self.rows("SELECT d.source_type, d.start_utc_s, l.state, l.candidate_count FROM session_link l "
+                          "JOIN flight_session d ON d.session_id = l.device_session_id ORDER BY 2")
+        # the phone and the second tablet flight overlap: which of them the video holds is not known
+        self.assertEqual(links, [("ios", 2000.4, "linked", 1), ("ios", 2020.4, "pending", 1),
+                                 ("android", 2022.4, "pending", 1)])
 
     def moving(self, run, platform, prefix, start, count, *, input_ref, key, step=0.00002):
         """GNSS records every 0.5 s along a line north. Record n of every call is at the same place."""
@@ -1581,6 +1645,97 @@ class EventActionTest(EngineCase):
                                                          ("beamed", "state_change", "function")])
         self.assertEqual((beam["link_state"], beam["execute_verdict"]), ("linked", "user_request"))
 
+    def test_a_step_on_a_clock_that_follows_the_request_clock_counts_when_every_offset_keeps_it_in_the_window(self):
+        run = self.common.run("run-a")
+        self.keyed(run, "s0", 100.0, "F")
+        self.keyed(run, "s1", 200.0, "F")
+        self.ctl(run, "q", 110.0, event_role="request", command="cam", params='{"mode_code":6}')
+        self.ctl(run, "q2", 150.0, event_role="request", command="cam", params='{"mode_code":0}')
+        # the camera clock reads the app clock up to 1 s behind (CAMSET): 110.3 is 110.3 to 111.3 on the app clock,
+        # 149.95 is 149.95 to 150.95 and may come before q2
+        for name, utc_s, value in (("six", 110.3, "6"), ("nine", 149.95, "9")):
+            self.common.record(run, name, "android")
+            self.common.behavior(run, name, utc_s=utc_s, tracking_state=value, role="Cam", clock="CAMSET")
+        self.analyse()
+        by_anchor = {a["steps"][0][0]: a for a in self.actions()}
+        q, q2 = by_anchor["q"], by_anchor["q2"]
+        fact = q["confirmed_facts"]["state_change"][0]
+        self.assertEqual((fact["matched_by"], fact["accepted"], fact["time_ground"]["clock_bound"]),
+                         ("time", True, {"earliest_s": 110.3, "latest_s": 111.3, "inside": True}))
+        self.assertEqual((q["link_state"], q["execute_verdict"]), ("linked", "user_request"))
+        self.assertEqual(q2["confirmed_facts"]["state_change"][0]["accepted"], False)
+        self.assertEqual((q2["link_state"], q2["execute_verdict"]), ("pending", "undetermined"))
+
+    def test_bases_that_name_one_clock_compare_and_bounds_given_the_wrong_way_are_not_read(self):
+        run = self.common.run("run-a")
+        self.keyed(run, "s0", 100.0, "F")
+        self.keyed(run, "s1", 200.0, "F")
+        self.ctl(run, "q", 110.0, event_role="request", command="cam", params='{"mode_code":6}', clock="APPA")
+        self.common.record(run, "same", "android")      # another log file of the phone (APPB: id phone too)
+        self.common.behavior(run, "same", utc_s=110.3, tracking_state="6", role="Cam", clock="APPB")
+        self.ctl(run, "q2", 150.0, event_role="request", command="cam", params='{"mode_code":0}')
+        self.common.record(run, "bad", "android")
+        self.common.behavior(run, "bad", utc_s=150.3, flight_mode="M", role="Cam2", clock="CAMBAD")
+        self.analyse()
+        by_anchor = {a["steps"][0][0]: a for a in self.actions()}
+        fact = by_anchor["q"]["confirmed_facts"]["state_change"][0]
+        self.assertEqual((fact["accepted"], fact["time_ground"]), (True, {"same_clock": True, "sole_request": True}))
+        fact = by_anchor["q2"]["confirmed_facts"]["state_change"][0]
+        self.assertEqual((fact["accepted"], fact["time_ground"]), (False, {"same_clock": False, "sole_request": True}))
+
+    def test_an_execution_that_starts_before_the_capture_or_two_that_want_it_are_not_joined(self):
+        aircraft, device = self.pair(boundaries=True)       # aircraft clock = device clock + 2 s
+        self.ctl(device, "early", 108.0, event_role="request", command="rec", params='"1"', input_ref=INPUT_B)
+        for n in range(31):                                 # 110.5 to 140.5 on the aircraft clock
+            self.ctl(device, f"b{n}", 108.5 + n, event_role="command_state", state='{"mode":"rec"}', role="Beat",
+                     input_ref=INPUT_B)
+        self.common.media(aircraft, self.common.record(aircraft, "video", "aircraft"), 112.2, 142.0,
+                          media_type="video")
+        # a second video and two requests that both hold most of it
+        for name, command, start in (("one", "a", 120.0), ("two", "b", 120.4)):
+            self.ctl(device, name, start, event_role="request", command=command, params=f'"{command}"',
+                     input_ref=INPUT_B)
+            for n in range(9):
+                self.ctl(device, f"{name}{n}", start + 0.2 + n, event_role="command_state",
+                         state=f'{{"fn":"{command}"}}', role=f"S{command}", input_ref=INPUT_B)
+        self.common.media(aircraft, self.common.record(aircraft, "video2", "aircraft"), 122.0, 131.0,
+                          media_type="video")
+        self.analyse()
+        anchors = {a["steps"][0][0] for a in self.actions()}
+        # the execution starts 1.7 s before the video: it does not start within it
+        self.assertIn("video", anchors)
+        self.assertIn("video2", anchors)
+
+    def test_a_capture_that_holds_the_execution_of_a_device_request_is_its_execution(self):
+        aircraft, device = self.pair(boundaries=True)       # aircraft clock = device clock + 2 s
+        self.ctl(device, "rec", 110.0, event_role="request", command="rec", params='"1"', input_ref=INPUT_B)
+        for n in range(31):                                 # the device sees the recording from 110.5 to 140.5
+            self.ctl(device, f"b{n}", 110.5 + n, event_role="command_state", state='{"mode":"rec"}', role="Beat",
+                     input_ref=INPUT_B)
+        self.ctl(device, "look", 120.0, event_role="request", command="look", params='"x"', input_ref=INPUT_B)
+        self.ctl(device, "looked", 120.2, event_role="command_state", state='{"look":"x"}', role="Ui",
+                 input_ref=INPUT_B)
+        self.ctl(device, "unlook", 125.0, event_role="command_state", state='{"look":"-"}', role="Ui",
+                 input_ref=INPUT_B)
+        # the video goes on after the landing of the aircraft at 150
+        self.common.media(aircraft, self.common.record(aircraft, "video", "aircraft"), 112.2, 155.0,
+                          media_type="video")
+        self.analyse()
+        by_name = {a["function_name"]: a for a in self.actions()}
+        self.assertNotIn("video", by_name)                  # the capture is no action of its own now
+        rec, look = by_name["rec"], by_name["look"]
+        video = next(s for s in rec["steps"] if s[0] == "video")
+        self.assertEqual(video, ("video", "execute", "time", "capture"))
+        fact = next(f for f in rec["confirmed_facts"]["execute"] if f["event_type"] == "capture")
+        self.assertEqual(fact["time_ground"]["span"], {"shared_s": 30.0, "execution_s": 30.0, "capture_s": 42.8})
+        # on the aircraft clock: the video starts it and ends it, the landing does not
+        self.assertEqual((rec["exec_from_utc_s"], rec["exec_to_utc_s"], rec["end_kind"]),
+                         (112.2, 155.0, "capture_end"))
+        self.assertEqual((rec["link_state"], rec["execute_verdict"], rec["link_keys"]["span"]),
+                         ("linked", "user_request", "capture_holds_execution"))
+        # a short execution inside the video shares less than half of the video
+        self.assertFalse(any(s[0] == "video" for s in look["steps"]))
+
     def test_a_device_step_accepted_by_time_does_not_keep_the_aircraft_steps_out(self):
         aircraft, device = self.pair(boundaries=True)
         self.ctl(device, "send", 110.0, event_role="request", command="go", input_ref=INPUT_B)
@@ -1700,6 +1855,20 @@ class EventActionTest(EngineCase):
                          (153.0, 170.0, "user_request"))
         self.assertEqual((stop["execute_verdict"], stop["missing_links"][-1]),
                          ("undetermined", {"reason": "no_execution_record", "step": "execute"}))
+
+    def test_a_state_ends_at_its_last_record_when_the_next_value_comes_after_a_silence(self):
+        run = self.common.run("run-a")
+        self.keyed(run, "s0", 100.0, "F")
+        self.keyed(run, "s1", 300.0, "F")
+        self.ctl(run, "rec", 110.0, event_role="request", command="rec", params='"1"')
+        for number in range(11):                 # 110.5 to 120.5, then nothing for 80 s
+            self.ctl(run, f"b{number}", 110.5 + number, event_role="command_state", state='{"mode":"rec","on":1}',
+                     role="Beat")
+        self.ctl(run, "idle", 200.5, event_role="command_state", state='{"mode":"rec"}', role="Beat")
+        self.analyse()
+        rec = next(a for a in self.actions() if a["function_name"] == "rec")
+        self.assertEqual((rec["exec_from_utc_s"], rec["exec_to_utc_s"], rec["end_kind"]),
+                         (110.5, 120.5, "function_end"))
 
     def test_a_state_the_request_names_runs_past_the_landing(self):
         run = self.common.run("run-a")
