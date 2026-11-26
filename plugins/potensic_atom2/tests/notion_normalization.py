@@ -30,6 +30,7 @@ AUXILIARY = {'height_ref', 'local_origin_key', 'event_role', 'link_key'}
 # 4-3 공통 항목 55개의 최종 저장 위치: common field -> table.column
 FINAL = dict(line.split() for line in '''
 aircraft_sn aircraft.serial_number
+aircraft_model aircraft.model
 device_model device.model
 raw_sample_time time_position.sample_time_utc_s
 raw_boot_elapsed time_position.boot_elapsed_s
@@ -108,6 +109,10 @@ AIRBORNE = ('飞行中', '起飞中', '飞行中着陆中-降落中')
 INTEGER_COLUMNS = {'on_ground'}      # 값이 실수가 아니라 정수 0, 1인 컬럼
 # 3-5: an entry time stands on a row of its own where the record already has a time on another basis.
 OWN_ROW = {'FlightRevRecord': 'entry'}
+# A FlightRevRecord entry gives the aircraft counter from power-on next to the flight seconds, on another origin:
+# that time forms a row of its own too. 0 there means no flight since power-on (저장 대상 아님).
+SEPARATE = {('android.app_log', 'FlightRevRecord', 'raw_boot_elapsed'): 'boot'}
+ZERO_NOT_RECORDED = {'boot_elapsed_s'}
 NAMED_KINDS = ('手机型号', 'App版本号')      # labels in the lines above the first entry of an Android log
 ROWS = {
     # 2-2 시각과 경과시간
@@ -118,6 +123,7 @@ ROWS = {
     ('android.flight_replay', 'flight_log_header', 'raw_sample_time'): [('sample_time_utc_s', 'convert', 'ms')],
     ('ios.flight_log', 'flight_log_header', 'raw_sample_time'): [('sample_time_utc_s', 'convert', 'ms')],
     ('android.app_log', 'FlightRevRecord', 'raw_flight_elapsed'): [('flight_elapsed_s', 'direct', None)],
+    ('android.app_log', 'FlightRevRecord', 'raw_boot_elapsed'): [('boot_elapsed_s', 'convert', 'ms')],
     **{(profile, kind, 'raw_sample_time'): [('sample_time_utc_s', 'entry', OWN_ROW.get(kind))]
        for profile, kinds in (
         ('android.app_log', ('FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState',
@@ -173,7 +179,10 @@ ios.container_metadata container_metadata: app_id
 android.app_log App版本号: app_version
 android.mmkv mmkv_entry: account_email
 ios.preferences preference_property: account_email
-android.app_log FlightRevState: raw_position_status flight_mode flight_state
+android.app_log FlightRevState: raw_position_status flight_mode flight_state motor_state tracking_state
+aircraft.probe_result remoteid_process: aircraft_sn
+ios.app_log 点击飞机校准: flight_mode
+ios.app_log flight_msg_0x020A_rx: flight_action
 android.app_log FlightRevGps: raw_satellite_count
 ios.flight_log state_sample: raw_satellite_count
 ios.app_log 飞机飞行状态变化: flight_state
@@ -183,15 +192,15 @@ android.app_log WarningFragment: warning_event
 ios.app_log 告警刷新: warning_event
 android.app_log CameraKey: request_command request_parameters
 ios.app_log cam_msg_0x68_tx: request_command request_parameters
-android.app_log CamRevExecuteAIParam: request_result
+android.app_log CamRevExecuteAIParam: request_result flight_task
 ios.app_log cam_msg_0x68_rx: request_result
 android.app_log CameraAiControl: command_state
 android.app_log FlightRevFlyCtrl: flight_action
 android.app_log FlightRevRcValue: control_aileron control_elevator control_throttle control_rudder
 aircraft.media_db media_info_row: media_id file_path media_type
 aircraft.dcim_mp4 dcim_entry: file_name
-android.map_db localfileitem_row: media_id file_name file_path media_type
-ios.identifer_model media_record: media_id
+android.map_db localfileitem_row: media_id file_name file_path media_type aircraft_model
+ios.identifer_model media_record: media_id aircraft_model
 ios.app_log GalleryData_file_name: file_name
 ios.app_log file_list: file_path media_type
 '''
@@ -211,6 +220,7 @@ ZERO_PAIR = {('aircraft.srt', 'state_sample'), ('android.app_log', 'FlightRevGps
 BASIS = {'latitude_deg': ('position', 'deg', None, 'WGS84', False),
          'longitude_deg': ('position', 'deg', None, 'WGS84', False),
          'height_m': ('height', 'm', None, None, True), 'log_elapsed_s': ('time', 's', 'relative', None, True),
+         'boot_elapsed_s': ('time', 's', 'relative', None, True),
          'sample_time_utc_s': ('time', 's', 'UTC', None, True),
          'media_start_utc_s': ('time', 's', 'UTC', None, False), 'media_end_utc_s': ('time', 's', 'UTC', None, False)}
 BASIS_LINK = {'time': 'time_basis_ref', 'position': 'pos_basis_ref', 'height': 'height_basis_ref'}

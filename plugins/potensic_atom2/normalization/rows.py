@@ -130,6 +130,8 @@ def _settle(cell, here):
                 cell.valid(final_value(t, o['raw_value']))
         except Unusable as ex:
             cell.unavailable(ex.code, ex.message)
+        if cell.state == 'valid' and t.blank is not None and t.column not in _PAIR and o['raw_value'] == t.blank:
+            cell.state, cell.value = 'not_recorded', None      # the value the source writes when it has none
     else:
         cell.unavailable(t.reason, f'{t.column} needs {t.needs}', expected=True)
     return cell
