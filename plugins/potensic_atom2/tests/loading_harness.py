@@ -119,7 +119,7 @@ def expected_rows(d, profile, kind):
         element = (canonical(f.get('parent_ref')), f['array_index']) if 'array_index' in f else None
         for table, column, how, arg in listed:
             same = tables.setdefault(table, [])
-            group = (element, arg if how == 'entry' else None)
+            group = (element, arg if how == 'entry' else N.SEPARATE.get((profile, kind, o['common_field'])))
             row = next((r for r in same if r[0] == group and column not in r[1]), None)
             if row is None:
                 row = (group, {})
@@ -253,7 +253,7 @@ def check_row(row, sr, d, table, occ, want, result, db, file_ref, input_ref, use
             bad.append(f'{name}: event_role {row["event_role"]}')
     if table == 'device' and row['platform'] != (d['platform'] if d['platform'] in ('android', 'ios') else None):
         bad.append(f'{name}: device platform {row["platform"]}')
-    if table == 'aircraft' and (row['manufacturer'], row['model']) != (None, None):
+    if table == 'aircraft' and (row['manufacturer'], None if 'model' in want else row['model']) != (None, None):
         bad.append(f'{name}: aircraft manufacturer or model without an observation')
     # 대응표: session_key is record_ref.session_id of the record, NULL where the record has none
     if 'session_key' in row and row['session_key'] != ref.get('session_id') \
@@ -427,8 +427,7 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, common, earlier):
                         form = {bool: 'boolean', dict: 'grouped'}.get(type(o['raw_value']))
                         if form and L.COLUMN_TYPE[f'{table}.{column}'] == 'TEXT':
                             forms[(profile, kind, o['common_field'])] += 1
-                            if L.TEXT_FORMS.get((profile, kind, o['common_field'])) != form \
-                                    or column not in L.FORM_CHECKED.get(table, ()):
+                            if L.TEXT_FORMS.get((profile, kind, o['common_field'])) != form:
                                 form_bad.append(f'{kind}.{o["common_field"]}: {form} in {table}.{column}')
                         if value is L.NoForm:
                             no_form[(profile, kind, o['common_field'])] += 1

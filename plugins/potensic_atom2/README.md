@@ -301,10 +301,12 @@ stores it in the COMMON DB (`database/common/migrations`, `user_version` 5). The
   compositions) and `control.event_role` by the columns of the row.
 - In a scalar text column a boolean is stored as `1` or `0` and a grouped value (several source fields mapped to
   one column) as one JSON object keyed by its source field names, serialised like a `_json` column (integrated
-  spec 9.5). Four mapping rows take these forms: `request_result` of Android `CamRevExecuteAIParam` (boolean) and
+  spec 9.5). Six mapping rows take these forms: `request_result` of Android `CamRevExecuteAIParam` (boolean) and
   iOS `cam_msg_0x68_rx` (grouped), `command_state` of Android `CameraAiControl` (grouped), `flight_state` of iOS
-  `飞机飞行状态变化` (boolean). COMMON migration 0004 checks the form in `behavior.flight_state`,
-  `control.request_result` and `control.command_state`. A list or a fraction has no form in a text column; such a
+  `飞机飞行状态变化` (boolean), `flight_task` of Android `CamRevExecuteAIParam` (grouped) and `flight_action` of the
+  iOS `flight_msg_0x020A` frame (grouped). COMMON migration 0004 checks the form in `behavior.flight_state`,
+  `control.request_result` and `control.command_state`; `behavior.flight_task` and `control.flight_action` are not
+  checked by the DB. A list or a fraction has no form in a text column; such a
   value is not stored and is listed in the load log (`LOAD_VALUE_NOT_STORABLE`).
 - Ids: `common_run_id`, `source_record_id`, `basis_id`, `aircraft_id` and `device_id` are UUIDv5 names. The run id
   is derived from the normalization run, the hash of the final JSONL, the target and the parse run, so loading

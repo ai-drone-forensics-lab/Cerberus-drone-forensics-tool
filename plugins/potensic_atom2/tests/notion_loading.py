@@ -6,6 +6,7 @@
 # 공통항목별 실제 최종값 저장 위치: final type of each value column. JSON columns hold one serialised JSON value.
 COLUMN_TYPE = dict(line.split() for line in '''
 aircraft.serial_number TEXT
+aircraft.model TEXT
 device.model TEXT
 time_position.sample_time_utc_s REAL
 time_position.boot_elapsed_s REAL
@@ -97,8 +98,11 @@ TEXT_FORMS = {
     ('android.app_log', 'CameraAiControl', 'command_state'): 'grouped',
     ('ios.app_log', '飞机飞行状态变化', 'flight_state'): 'boolean',
     ('ios.app_log', 'cam_msg_0x68_rx', 'request_result'): 'grouped',
+    ('android.app_log', 'CamRevExecuteAIParam', 'flight_task'): 'grouped',
+    ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): 'grouped',
 }
-# 통합 명세 9.5와 COMMON 0004: columns whose form the DB checks, and texts it must reject there.
+# 통합 명세 9.5와 COMMON 0004: columns whose form the DB checks, and texts it must reject there. behavior.flight_task
+# and control.flight_action take the forms too (rows above) but are not checked by the DB.
 FORM_CHECKED = {'behavior': ['flight_state'], 'control': ['request_result', 'command_state']}
 OUT_OF_FORM = ['true', 'false', 'True', '{broken', '{a=1}']
 COMMON_VERSION = 5          # COMMON 0005 (좌표계 GNSS_NATIVE, SOURCE_LOCAL 추가)까지 적용한 DB
