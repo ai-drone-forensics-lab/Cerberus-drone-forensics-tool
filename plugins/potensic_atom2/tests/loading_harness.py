@@ -255,9 +255,12 @@ def check_row(row, sr, d, table, occ, want, result, db, file_ref, input_ref, use
         bad.append(f'{name}: device platform {row["platform"]}')
     if table == 'aircraft' and (row['manufacturer'], row['model']) != (None, None):
         bad.append(f'{name}: aircraft manufacturer or model without an observation')
-    if row.get('session_key') is not None or row.get('aircraft_id') is not None and table != 'aircraft' \
+    # 대응표: session_key is record_ref.session_id of the record, NULL where the record has none
+    if 'session_key' in row and row['session_key'] != ref.get('session_id') \
+            or row.get('aircraft_id') is not None and table != 'aircraft' \
             or row.get('device_id') is not None and table != 'device':
-        bad.append(f'{name}: session, aircraft or device link without a confirmed reference')
+        bad.append(f'{name}: session key differs from record_ref.session_id, or an aircraft or device link '
+                   'without a confirmed reference')
     return bad
 
 
@@ -456,7 +459,8 @@ def run_fixture(rep, fixture, platform, fdir, reader, work, common, earlier):
                 samples[profile].append((seq, dump({**d, 'normalization': None})))
             if profile == FORM_PROFILE.get(fixture) and len(samples['form']) < SAMPLE and seq - ranges[at][0] >= 40 \
                     and {FORM_FIELD, FORM_KEPT} <= {o['common_field'] for o in d['observations']} \
-                    and all(type(o['raw_value']) is str for o in d['observations']):
+                    and all(type(o['raw_value']) is str for o in d['observations']
+                            if o['common_field'] in (FORM_FIELD, FORM_KEPT)):
                 samples['form'].append((seq, dump({**d, 'normalization': None})))
             if results:
                 bad.append(f'normalization results {sorted(results)} belong to no row of the record')

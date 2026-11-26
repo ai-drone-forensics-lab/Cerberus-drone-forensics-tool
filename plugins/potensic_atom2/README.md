@@ -294,7 +294,9 @@ stores it in the COMMON DB (`database/common/migrations`, `user_version` 5). The
   run of every target, its row counts and the first entries of each code.
 
 `analysis_input` is not written: no analysis key is registered for Atom2, and a line that carries analysis
-results is refused. Links to aircraft and device rows stay NULL, as normalization leaves them.
+results is refused. Links to aircraft and device rows stay NULL, as normalization leaves them. `session_key` of a
+`time_position`, `behavior`, `control` or `media` row is `record_ref.session_id` of its record ("JSONL과 COMMON DB
+대응표") and NULL where the record has none; the same value is kept in `source_record.record_locator`.
 
 ```
 python -m potensic_atom2.loading <dir>/<run>.normalized.manifest.json --common <common.db> (--evidence <evidence.db> | --parse-runs <json>)
