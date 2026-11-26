@@ -24,8 +24,11 @@ as it is and meaning is unknown, except where COMMON itself fixes the reading:
 States. The values of one column are followed in UTC order inside one stream: the records of one source (Evidence
 input and platform) with the same observation role. A new value is an event, with prev_record_id the last record
 of the value before it. A value seen again after more than STATE_GAP_S without a record of the stream is an event
-too, without prev_record_id: the source did not write the state in between. Repeats of one value are no events.
-Records without a UTC time do not take part, nor does a record that gives one stream two different values.
+too, without prev_record_id: the source did not write the state in between. So is a value seen again after a
+request that names it (shares a function with it as in step 4 chains, on the clock of the stream) and lies
+between the two records: the state was asked for again in between, and a gap of the stream's own length does not
+tell a restart from a late record. Repeats of one value are no events otherwise. Records without a UTC time do not
+take part, nor does a record that gives one stream two different values.
 
 Control input. Records of one input stream (source and observation role) less than INPUT_GAP_S apart are one
 stretch; its first record is the event and value says how far the stretch goes. The engine has no common neutral
@@ -33,12 +36,15 @@ position or scale of the stick axes, so it reads no deflection from the values.
 """
 
 import json
+import re
+from bisect import bisect_right
 from dataclasses import dataclass
 
 from .common_db import EventRows
 from .records import Rec, order_key
 
-RULE_VERSION = "0.1.0"
+RULE_VERSION = "0.2.0"
+NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 STATE_GAP_S = 5.0
 INPUT_GAP_S = 5.0
 CONFIRMED, UNKNOWN = "confirmed", "unknown"
@@ -91,6 +97,37 @@ def _object(text: str | None) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def text_value(text: str | None) -> str | None:
+    """The parameters of a request when they are one word: a JSON string that is no number. A number (1, 0, ...)
+    is too common a value to name a function."""
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, str) or not value or NUMBER.fullmatch(value):
+        return None
+    return value
+
+
+def shared(request: Event, function_name: str | None, value: str | None, params: dict | None) -> dict | None:
+    """The function name, the parameter fields or the one-word parameter a request shares with an event of that
+    function name, value and JSON object (step 4 chains, the function ground)."""
+    if request.function_name is not None and request.function_name == function_name:
+        return {"function_name": request.function_name}
+    if request.function_name is not None and params and request.function_name in params.values():
+        return {"function_name": request.function_name}
+    if request.params and params:
+        fields = {name: v for name, v in request.params.items() if name in params and params[name] == v}
+        if fields:
+            return {"parameters": fields}
+    word = text_value(request.value) if request.kind == REQUEST else None
+    if word is not None and word in (function_name, value):
+        return {"parameter_value": word}
+    return None
+
+
 def _time_order(rec: Rec) -> tuple:
     return rec.when, rec.file_ref, order_key(rec)
 
@@ -132,13 +169,30 @@ def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tupl
     return events, states, inputs
 
 
-def state_events(readings: list[tuple]) -> list[Event]:
-    """Events of the state readings of all runs."""
+def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Event]:
+    """Events of the state readings of all runs. requests are the request events of all runs."""
     streams: dict[tuple, list[tuple]] = {}
     for reading in readings:
         rec, column, role = reading[:3]
         if rec.when is not None:
             streams.setdefault((rec.input_ref, rec.platform, column, role), []).append(reading)
+    asked: dict[str, list[Event]] = {}              # timed requests by clock, in time order
+    for request in requests:
+        if request.kind == REQUEST and request.utc_s is not None and request.rec.clock is not None:
+            asked.setdefault(request.rec.clock, []).append(request)
+    for group in asked.values():
+        group.sort(key=lambda e: e.utc_s)
+    times = {clock: [e.utc_s for e in group] for clock, group in asked.items()}
+
+    def asked_again(before: Rec, rec: Rec, value: str) -> bool:
+        """A request between two records of a stream, on their clock, that names the value."""
+        if rec.clock is None or before.clock != rec.clock or rec.clock not in asked:
+            return False
+        group, at = asked[rec.clock], times[rec.clock]
+        params = _object(value)
+        return any(before.when < e.utc_s < rec.when and shared(e, None, value, params) is not None
+                   for e in group[bisect_right(at, before.when):bisect_right(at, rec.when)])
+
     events = []
     for stream, group in streams.items():
         values: dict[int, set[str]] = {}
@@ -152,7 +206,8 @@ def state_events(readings: list[tuple]) -> list[Event]:
         current: Event | None = None
         last: Rec | None = None
         for rec, column, _, value, defined, link_key, rule_id in group:
-            if current is not None and value == current.value and rec.when - last.when <= STATE_GAP_S:
+            if (current is not None and value == current.value and rec.when - last.when <= STATE_GAP_S
+                    and not asked_again(last, rec, value)):
                 current.until = last = rec
                 continue
             prev = last if current is not None and value != current.value else None

@@ -1343,8 +1343,8 @@ class EventActionTest(EngineCase):
         if on_ground is not None:
             c.behavior(run, name, on_ground=on_ground)
 
-    def ctl(self, run, name, utc_s, platform="android", input_ref=INPUT_A, **columns):
-        self.common.record(run, name, platform, input_ref=input_ref)
+    def ctl(self, run, name, utc_s, platform="android", input_ref=INPUT_A, file_ref=FILE_1, **columns):
+        self.common.record(run, name, platform, input_ref=input_ref, file_ref=file_ref)
         self.common.control(run, name, utc_s, **columns)
 
     def events(self):
@@ -1565,12 +1565,35 @@ class EventActionTest(EngineCase):
         self.ctl(device, "ok", 110.1, event_role="response", result="1", input_ref=INPUT_B)
         self.common.record(aircraft, "mode", "aircraft")
         self.common.behavior(aircraft, "mode", utc_s=113.0, flight_mode="AUTO", role="Fc")
+        # a request whose execution the aircraft names takes no change of another stream by time
+        self.ctl(device, "send2", 130.0, event_role="request", command="beam", input_ref=INPUT_B)
+        self.ctl(aircraft, "beamed", 132.5, "aircraft", event_role="command_state", state='{"fn":"beam"}', role="Cam")
+        self.common.record(aircraft, "track", "aircraft")
+        self.common.behavior(aircraft, "track", utc_s=133.0, tracking_state="T", role="Fc")
         self.analyse()
-        go = next(a for a in self.actions() if a["function_name"] == "go")
+        by_name = {a["function_name"]: a for a in self.actions()}
+        go, beam = by_name["go"], by_name["beam"]
         self.assertEqual(go["steps"][2], ("mode", "state_change", "time", "state_change"))
         self.assertEqual(go["confirmed_facts"]["state_change"][0]["time_ground"], {"other_session": True})
         self.assertEqual((go["link_state"], go["request_verdict"], go["execute_verdict"]),
                          ("pending", "user_request", "undetermined"))
+        self.assertEqual([s[:3] for s in beam["steps"]], [("send2", "request", None),
+                                                         ("beamed", "state_change", "function")])
+        self.assertEqual((beam["link_state"], beam["execute_verdict"]), ("linked", "user_request"))
+
+    def test_a_device_step_accepted_by_time_does_not_keep_the_aircraft_steps_out(self):
+        aircraft, device = self.pair(boundaries=True)
+        self.ctl(device, "send", 110.0, event_role="request", command="go", input_ref=INPUT_B)
+        self.common.record(device, "dev", "android", input_ref=INPUT_B)
+        self.common.behavior(device, "dev", utc_s=110.5, tracking_state="T", role="Cam")
+        self.common.record(aircraft, "mode", "aircraft")
+        self.common.behavior(aircraft, "mode", utc_s=113.0, flight_mode="AUTO", role="Fc")
+        self.analyse()
+        go = next(a for a in self.actions() if a["function_name"] == "go")
+        # only an execution found by request_id or function keeps an aircraft step found by time out
+        self.assertEqual([s[:3] for s in go["steps"]], [("send", "request", None), ("dev", "state_change", "time"),
+                                                       ("mode", "state_change", "time")])
+        self.assertEqual((go["link_state"], go["execute_verdict"]), ("pending", "user_request"))
 
     def test_without_an_offset_the_kth_request_of_a_function_on_both_sides_is_joined(self):
         aircraft, device = self.pair(boundaries=False)
@@ -1648,10 +1671,59 @@ class EventActionTest(EngineCase):
         rec = next(a for a in self.actions() if a["function_name"] == "rec")
         steps = {s[0]: s for s in rec["steps"]}
         # the state that names "rec" is found by function although "fly" lies within 5 s before it; the flight state
-        # is found by time only and is not accepted
+        # would be found by time only and not accepted, so the shown execution does not take it
         self.assertEqual(steps["beat"], ("beat", "state_change", "function", "state_change"))
-        self.assertEqual(steps["air"], ("air", "state_change", "time", "state_change"))
-        self.assertEqual((rec["link_state"], rec["execute_verdict"]), ("pending", "user_request"))
+        self.assertNotIn("air", steps)
+        self.assertEqual((rec["link_state"], rec["execute_verdict"]), ("linked", "user_request"))
+
+    def test_a_request_naming_the_state_between_two_records_starts_it_again(self):
+        run = self.common.run("run-a")
+        self.keyed(run, "s0", 100.0, "F")
+        self.keyed(run, "s1", 300.0, "F")
+        on = '{"mode":"rec","state":"ON"}'
+        self.ctl(run, "start", 110.0, event_role="request", command="rec", params='"1"')
+        beats = [110.5 + k for k in range(20)] + [132.5 + k for k in range(19)] + [153.0 + k for k in range(18)]
+        for number, utc_s in enumerate(beats):   # 3 s without a record at 129.5, no request there
+            self.ctl(run, f"b{number}", utc_s, event_role="command_state", state=on, role="Beat")
+        self.ctl(run, "stop", 151.0, event_role="request", command="rec", params='"0"')
+        self.ctl(run, "again", 152.0, event_role="request", command="rec", params='"1"')
+        self.analyse()
+        states = [(name, row[5]) for name, rows in self.events().items() for row in rows if row[0] == "state_change"]
+        # 2.5 s without a record, shorter than the gap of the stream at 129.5, but "rec" was asked for in between
+        self.assertEqual(states, [("b0", None), ("b39", None)])
+        by_anchor = {a["steps"][0][0]: a for a in self.actions()}
+        start, stop, again = by_anchor["start"], by_anchor["stop"], by_anchor["again"]
+        self.assertEqual((start["exec_from_utc_s"], start["exec_to_utc_s"], start["end_kind"]),
+                         (110.5, 150.5, "function_end"))
+        self.assertEqual(again["steps"][1], ("b39", "state_change", "function", "state_change"))
+        self.assertEqual((again["exec_from_utc_s"], again["exec_to_utc_s"], again["execute_verdict"]),
+                         (153.0, 170.0, "user_request"))
+        self.assertEqual((stop["execute_verdict"], stop["missing_links"][-1]),
+                         ("undetermined", {"reason": "no_execution_record", "step": "execute"}))
+
+    def test_a_state_the_request_names_runs_past_the_landing(self):
+        run = self.common.run("run-a")
+        for k in range(41):
+            utc_s = 100.0 + k
+            self.keyed(run, f"p{k}", utc_s, "F", on_ground=1 if utc_s in (100.0, 136.0, 137.0, 138.0, 139.0, 140.0)
+                       else 0)
+        self.ctl(run, "rec", 120.0, event_role="request", command="rec", params='"1"')
+        for number in range(26):                 # the camera records on after the landing at 136
+            self.ctl(run, f"b{number}", 120.5 + number, event_role="command_state", state='{"mode":"rec"}',
+                     role="Beat")
+        self.ctl(run, "look", 125.0, event_role="request", command="look")
+        for number in range(20):
+            self.common.record(run, f"t{number}", "android")
+            self.common.behavior(run, f"t{number}", utc_s=125.5 + number, tracking_state="T", role="Cam")
+        self.analyse()
+        by_name = {a["function_name"]: a for a in self.actions()}
+        rec, look = by_name["rec"], by_name["look"]
+        self.assertEqual((rec["exec_from_utc_s"], rec["exec_to_utc_s"], rec["end_kind"]),
+                         (120.5, 145.5, "function_end"))
+        # a state found by time is no state the request names: the landing ends it
+        self.assertEqual(look["steps"][1][2], "time")
+        self.assertEqual((look["exec_from_utc_s"], look["exec_to_utc_s"], look["end_kind"]),
+                         (125.5, 136.0, "flight_end"))
 
     def test_a_reply_on_another_clock_is_not_found_by_order(self):
         run = self.common.run("run-a")
@@ -1795,14 +1867,17 @@ class EventActionTest(EngineCase):
         self.assertEqual(len(captures["two"]["candidates"][0]["event_ids"]), 2)
         self.assertEqual(self.events()["own"], [("capture", "video", "M1", "confirmed", None, None)])
 
-    def test_events_outside_every_session_have_no_action_and_the_trace_names_the_action_records(self):
+    def test_events_outside_every_session_join_the_nearest_session_of_their_file_and_the_trace_names_the_records(self):
         run = self.common.run("run-a")
         self.keyed(run, "s0", 100.0, "F")
         self.keyed(run, "s1", 200.0, "F")
-        self.ctl(run, "far", 300.0, event_role="action", action="GO", role="Fly")
+        self.ctl(run, "far", 300.0, event_role="action", action="GO", role="Fly", file_ref=FILE_2)
+        self.ctl(run, "ground", 290.0, event_role="action", action="GO", role="Fly")   # the file of the session
+        self.ctl(run, "edge", 203.0, event_role="action", action="GO", role="Fly", file_ref=FILE_2)   # within 5 s
         self.ctl(run, "near", 110.0, event_role="action", action="GO", role="Fly")
         self.analyse()
-        self.assertEqual(self.rows("SELECT count(*), count(action_id) FROM event")[0], (2, 1))
+        self.assertEqual(self.rows("SELECT count(*), count(action_id) FROM event")[0], (4, 3))
+        self.assertEqual({a["steps"][0][0] for a in self.actions()}, {"near", "edge", "ground"})
         action_id = self.actions()[0]["action_id"]
         from cerberus_engine.analysis.trace import Tracer
         with Tracer(self.analysis, self.common.path, []) as tracer:

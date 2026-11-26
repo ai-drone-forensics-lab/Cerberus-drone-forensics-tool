@@ -152,7 +152,7 @@ def run_analysis(
                     add_link(db, link)
                 add_identities(db, identities)
 
-                events += step_events.state_events(state_readings) + step_events.input_events(input_readings)
+                events += step_events.state_events(state_readings, events) + step_events.input_events(input_readings)
                 events.sort(key=lambda e: (e.utc_s is None, e.utc_s or 0.0, e.rec.record_id))
                 actions = step_actions.build_actions(events, sessions, tracks, links)
                 add_events_and_actions(db, events, actions)
