@@ -79,6 +79,12 @@ STATE_TEXT = (('position_text', 'GPS位置有效'), ('mode_text', 'gps模式'), 
 WARNING = re.compile(r'(?P<action>添加告警|移除告警)\s+(?P<code>[A-Z][A-Z0-9_]*)')
 CLOCK_CHARS = len('YYYY-MM-DD hh:mm:ss.mmm')    # the calendar time an entry starts with
 AI_STATE = re.compile(r'当前AI状态:\((?P<ai_state_0>[^,)]*),\s*(?P<ai_state_1>[^)]*)\)')
+# Commands the app sends to the aircraft: '<Key>:<function>,<value> 发送链路:<link>'. Only the flight control and
+# the video recording commands are read; the message kind names the key, and the function for the camera.
+KEY_COMMANDS = {('FlightKey', '飞行控制'): 'FlightKey', ('CameraKey', '录像'): 'CameraKey_录像'}
+KEY_COMMAND = re.compile(r'(?P<key>FlightKey|CameraKey):(?P<function>[^,]+),(?P<key_value>[^ ]*)')
+# the camera answers a recording command with its state and a result word: 'CamRevRecord(isStart=true) SUCCESS'
+RECORD_RESULT = re.compile(r'CamRevRecord\([^)]*\)[ ]+(?P<record_result>[A-Z_]+)')
 
 
 class Entry:
@@ -203,6 +209,9 @@ def _entry_records(e):
         found.append((body.index('退出目标点击事件'), 'visual', None))
     if body.startswith('CameraKey:') and 'ExecuteAIParam(' in body:
         found.append((0, 'camera_key', None))
+    m = KEY_COMMAND.match(body)
+    if m and (m['key'], m['function']) in KEY_COMMANDS:
+        found.append((0, 'key_command', m))
     if e.tag == 'AIFollowParamFragment' and body.startswith('ExecuteType:') and 'CamExecuteType(' in body:
         found.append((0, 'ui_execute', None))
     for index, (pos, what, m) in enumerate(sorted(found, key=lambda x: x[0])):
@@ -210,6 +219,21 @@ def _entry_records(e):
             cls = m.group(1)
             rec = _message(e, cls, index)
             _parse_at(rec, e, m.end() - 1, cls, {f'{cls}.{p}': t for p, t in CLASSES[cls].items()}, cls)
+            if cls == 'CamRevRecord':
+                r = RECORD_RESULT.match(e.text, m.start())
+                if r is None:
+                    rec.captures.append(missing('record_result', 'str', None))
+                else:
+                    _text(rec, e, 'record_result', r.start('record_result'), r.end('record_result'))
+        elif what == 'key_command':
+            rec = _message(e, KEY_COMMANDS[(m['key'], m['function'])], index)
+            _text(rec, e, m['key'], m.start('function'), m.end('function'))
+            _text(rec, e, 'key_value', m.start('key_value'), m.end('key_value'))
+            p = body.find('发送链路:')
+            if p < 0:
+                rec.captures.append(missing('发送链路', 'str', None))
+            else:
+                _text(rec, e, '发送链路', p + len('发送链路:'), len(body))
         elif what == 'state':
             rec = _message(e, 'FlightRevState', index)
             shown = [(n, b, t) for n, b, t in e.rest if t.strip()]

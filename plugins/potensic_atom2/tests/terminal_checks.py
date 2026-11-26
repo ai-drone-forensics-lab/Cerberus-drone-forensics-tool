@@ -184,6 +184,19 @@ def check_android_log(recs, raw, union, name):
                    and re.fullmatch(r'(添加告警|移除告警)\s+[A-Z][A-Z0-9_]*', m['body']))
     if warnings != by_kind['WarningFragment']:
         bad.append(f'WarningFragment: {warnings} entries, {by_kind["WarningFragment"]} records')
+    commands = collections.Counter()
+    for m in entries:
+        km = re.match(r'(FlightKey|CameraKey):([^,]+),', m['body'])
+        if km and (km[1], km[2]) in N.KEY_COMMANDS:
+            commands[N.KEY_COMMANDS[(km[1], km[2])]] += 1
+    for command in N.KEY_COMMANDS.values():
+        if commands[command] != by_kind[command]:
+            bad.append(f'{command}: {commands[command]} entries, {by_kind[command]} records')
+    answered = len(re.findall(r'CamRevRecord\([^)]*\)[ ]+[A-Z_]+', text))
+    read = sum(1 for d in recs if kind(d) == 'CamRevRecord'
+               and any(f['field_path'] == 'record_result' and f['presence'] == 'present' for f in values(d)))
+    if answered != read:
+        bad.append(f'CamRevRecord result word: {answered} in the file, {read} records')
     if by_kind['手机型号'] != 1 or by_kind['系统版本'] != 1 or by_kind['App版本号'] != 1:
         bad.append('header labels 手机型号 / 系统版本 / App版本号 not read once each')
     for d in recs:
