@@ -8,10 +8,15 @@ import tempfile
 import unittest
 from uuid import uuid4
 
+from cerberus_engine.mapping.models import MappingSource
+from cerberus_engine.mapping.records import RecordMapper
+from cerberus_engine.normalization.routing import CommonRecordRouter
 from cerberus_engine.parsing.models import ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
 from plugins.hover_x1_pro.ubx import checksum, get_profiles
+from plugins.hover_x1_pro.mapping import map_record
+from plugins.hover_x1_pro.normalization import rules_for
 
 
 def frame(payload, message_class=1, message_id=7):
@@ -56,6 +61,17 @@ class HoverUbxTests(unittest.TestCase):
     def values(record):
         return {item.field_path: item.value for item in record.fields if item.value_state == "present"}
 
+    def route(self, record):
+        row = RecordMapper(map_record, run_id=uuid4(), parser_version="test", mapping_version="test").map(
+            record, MappingSource("remote_fly/160/gps_log.ubx", "a" * 64))
+        source = {"source_input_ref": record.input_source_id.hex, "source_file_ref": record.file_ref.hex,
+            "run_id": row["run_id"], "record_id": row["record_ref"]["record_id"],
+            "profile_id": row["profile_id"], "profile_revision": row["profile_revision"],
+            "snapshot_id": row["record_ref"]["snapshot_id"], "observation_id": None, "path": None}
+        router = CommonRecordRouter(rules_for, run_id=uuid4(), version="test")
+        router.register_evidence(row, source)
+        router.seal_evidence()
+        return router.route(row, source_ref=source)
 
     def test_signed_coordinates_height_and_negative_nanoseconds_remain_raw(self):
         source = frame(navigation())
@@ -125,11 +141,75 @@ class HoverUbxTests(unittest.TestCase):
         utc = self.values(result.records[0])["utc"]
         self.assertEqual((utc["month"], utc["day"], utc["valid"]), (0, 0, 0))
 
+    def test_parser_mapper_and_normalizer_convert_only_protocol_defined_units(self):
+        record, = self.parse(frame(navigation())).records
+        result = self.route(record)
+        self.assertEqual(result.row["normalization"]["status"], "completed", result.row["normalization"]["issues"])
+        values = {name: value for row in result.common_records for name, value in row["values"].items()}
+        stamp = datetime(2026, 10, 19, 14, 20, 1, tzinfo=timezone.utc).timestamp() - 0.25
+        self.assertEqual(values["sample_time_utc_s"], stamp)
+        self.assertAlmostEqual(values["latitude_deg"], 37.1234567)
+        self.assertAlmostEqual(values["longitude_deg"], -127.1234567)
+        self.assertAlmostEqual(values["height_m"], -1.25)
+        self.assertEqual(values["satellite_count"], 26)
+        self.assertTrue(any(basis["coordinate_frame"] == "GNSS_NATIVE" for basis in result.common_bases))
+        height = next(basis for basis in result.common_bases if basis["kind"] == "height")
+        self.assertEqual(height["definition"]["source_height_kind"], "gnss_hmsl")
 
+    def test_invalid_utc_flag_does_not_remove_independently_valid_position(self):
+        record, = self.parse(frame(navigation(valid=3))).records
+        result = self.route(record)
+        values = {name: value for row in result.common_records for name, value in row["values"].items()}
+        self.assertIsNone(values["sample_time_utc_s"])
+        self.assertAlmostEqual(values["latitude_deg"], 37.1234567)
+        self.assertTrue(any(item["code"] == "NORMALIZATION_TIME_BASIS_UNCONFIRMED"
+                            for item in result.row["normalization"]["issues"]))
 
+    def test_zero_coordinate_sentinel_is_not_a_normalized_flight_point(self):
+        payload = bytearray(navigation())
+        struct.pack_into("<ii", payload, 24, 0, 0)
+        record, = self.parse(frame(bytes(payload))).records
+        result = self.route(record)
+        values = {name: value for row in result.common_records for name, value in row["values"].items()}
+        self.assertIsNone(values["latitude_deg"])
+        self.assertIsNone(values["longitude_deg"])
 
+    def test_stale_no_fix_coordinates_are_excluded_without_losing_valid_utc(self):
+        for fix, flags in ((0, 0), (3, 0), (5, 1), (255, 1)):
+            with self.subTest(fix=fix, flags=flags):
+                payload = bytearray(navigation())
+                payload[20], payload[21] = fix, flags
+                record, = self.parse(frame(bytes(payload))).records
+                result = self.route(record)
+                values = {name: value for row in result.common_records for name, value in row["values"].items()}
+                self.assertIsNone(values.get("latitude_deg"))
+                self.assertIsNone(values.get("longitude_deg"))
+                self.assertIsNone(values.get("height_m"))
+                self.assertEqual(values["sample_time_utc_s"],
+                    datetime(2026, 10, 19, 14, 20, 1, tzinfo=timezone.utc).timestamp() - 0.25)
 
+    def test_invalid_llh_flag_excludes_plausible_position_and_height(self):
+        payload = bytearray(navigation())
+        payload[78] = 1
+        record, = self.parse(frame(bytes(payload))).records
+        result = self.route(record)
+        values = {name: value for row in result.common_records for name, value in row["values"].items()}
+        self.assertIsNone(values.get("latitude_deg"))
+        self.assertIsNone(values.get("longitude_deg"))
+        self.assertIsNone(values.get("height_m"))
+        self.assertIsNotNone(values["sample_time_utc_s"])
+        self.assertTrue(result.row["normalization"]["issues"])
 
+    def test_2d_fix_keeps_horizontal_position_but_does_not_claim_a_valid_height(self):
+        payload = bytearray(navigation())
+        payload[20] = 2
+        record, = self.parse(frame(bytes(payload))).records
+        result = self.route(record)
+        values = {name: value for row in result.common_records for name, value in row["values"].items()}
+        self.assertAlmostEqual(values["latitude_deg"], 37.1234567)
+        self.assertAlmostEqual(values["longitude_deg"], -127.1234567)
+        self.assertIsNone(values.get("height_m"))
+        self.assertIsNotNone(values["sample_time_utc_s"])
 
 
 if __name__ == "__main__":
