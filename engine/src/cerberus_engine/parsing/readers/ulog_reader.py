@@ -28,6 +28,10 @@ class ULogReader:
         if datasets is not None and (isinstance(datasets, str) or
                                      any(not isinstance(item, str) for item in datasets)):
             raise fail("READER_INVALID_OPTIONS", "ULog datasets must be a sequence of names.", "parser.readers.ulog")
+        required = options.get("required_datasets", ())
+        if (not isinstance(required, (list, tuple))
+                or any(not isinstance(item, str) or not item for item in required)):
+            raise fail("READER_INVALID_OPTIONS", "Required ULog datasets must be a sequence of names.", "parser.readers.ulog")
         maximum = options.get("max_parse_bytes", 64 * 1024 * 1024)
         if type(maximum) is not int or maximum <= 0:
             raise fail("READER_INVALID_OPTIONS", "The ULog memory limit is invalid.", "parser.readers.ulog")
@@ -46,6 +50,10 @@ class ULogReader:
                            disable_str_exceptions=False)
             if log.file_corruption:
                 raise fail("PARSE_CORRUPT_RECORD", "The ULog decoder reported corrupted records.", "parser.readers.ulog")
+            found = {item.name for item in log.data_list}
+            if set(required) - found:
+                raise fail("PARSE_MISSING_DATASET", "The ULog is missing a required dataset.", "parser.readers.ulog",
+                           details={"missing_datasets": sorted(set(required) - found)})
         except ParserError:
             raise
         except Exception as error:

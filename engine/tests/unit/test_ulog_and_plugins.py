@@ -45,6 +45,12 @@ class ULogTests(unittest.TestCase):
     def test_dataset_selection_can_be_empty(self):
         self.assertEqual(list(ULogReader().read_source(ReaderSource(self.path), {"dataset": "missing"})), [])
 
+    def test_required_dataset_is_not_reported_as_a_successful_empty_selection(self):
+        with self.assertRaises(ParserError) as caught:
+            list(ULogReader().read_source(ReaderSource(self.path), {
+                "dataset": "missing", "required_datasets": ("missing",)}))
+        self.assertEqual(caught.exception.diagnostic.code, "PARSE_MISSING_DATASET")
+
     def test_cancel_and_invalid_header_are_explicit(self):
         def cancelled():
             raise fail("PARSE_CANCELLED", "Cancelled.")

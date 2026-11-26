@@ -19,6 +19,13 @@ from cerberus_engine.plugin_runtime.decoder import DecoderContext, DecoderInput,
 from cerberus_engine.plugin_runtime.naming import valid_record_kind
 
 
+def _companion_role_matches(actual, declared):
+    if actual == declared:
+        return True
+    return (isinstance(actual, str) and isinstance(declared, str)
+            and declared.casefold() in {"wal", "shm"} and actual.casefold() == declared.casefold())
+
+
 def _records_from_output(output):
     if output is None:
         return
@@ -145,6 +152,16 @@ class ParserRunner:
         for definition in plugin.extractions:
             if definition.reader_id not in self.readers:
                 raise fail("READER_NOT_FOUND", "The requested reader is not registered.")
+            if type(definition.options.get("fail_on_field_errors", False)) is not bool:
+                raise fail("READER_INVALID_OPTIONS", "The field-error policy must be a boolean.")
+            required = definition.options.get("required_companions", ())
+            companions = definition.options.get("companions", {})
+            if (not isinstance(companions, Mapping) or any(not isinstance(name, str) or not name
+                    or not isinstance(role, str) or not role for name, role in companions.items())):
+                raise fail("READER_INVALID_OPTIONS", "Companions require named string roles.")
+            if (not isinstance(required, (list, tuple))
+                    or any(not isinstance(name, str) or name not in companions for name in required)):
+                raise fail("READER_INVALID_OPTIONS", "Required companion names must refer to declared companion roles.")
         available, diagnostics = {}, []
         for file in target.files:
             try:
@@ -169,7 +186,7 @@ class ParserRunner:
                                file_ref=file.file_entry_id)
                 handled.add((file.file_entry_id, file.file_role))
                 for name, role in definition.options.get("companions", {}).items():
-                    candidates = [item for item in target.files if item.file_role == role]
+                    candidates = [item for item in target.files if _companion_role_matches(item.file_role, role)]
                     if len(candidates) > 1:
                         raise fail("INPUT_TARGET_INVALID", "A companion role is ambiguous.",
                                    file_ref=file.file_entry_id, details={"companion_role": name})
@@ -180,6 +197,10 @@ class ParserRunner:
                                        file_ref=item.file_entry_id, details={"companion_role": name})
                         if item.file_entry_id in available:
                             handled.add((item.file_entry_id, item.file_role))
+                    if name in definition.options.get("required_companions", ()) and (
+                            not candidates or candidates[0].file_entry_id not in available):
+                        raise fail("INPUT_NOT_FOUND", "A required companion is not available.",
+                                   file_ref=file.file_entry_id, details={"companion_role": name})
         if any(file.is_required and (file.file_entry_id, file.file_role) not in handled
                for file in target.files):
             raise fail("PLUGIN_UNHANDLED_FILE", "A required file has no extraction or companion definition.")
@@ -358,6 +379,7 @@ class ParserRunner:
         run_id = store.start_run(target, plugin, config_hash, reader_versions=reader_versions) if store else uuid4()
         produced = 0
         status = "SUCCEEDED"
+        strict_field_error = None
         started_files = set()
         last_emitted = None
 
@@ -371,9 +393,9 @@ class ParserRunner:
                 for file in target.files:
                     if file.file_role != definition.file_role or file.file_entry_id not in available:
                         continue
-                    companions, refs, hashes, states = {}, {}, {}, {}
+                    companions, refs, hashes, states, decoder_companions = {}, {}, {}, {}, {}
                     for name, role in definition.options.get("companions", {}).items():
-                        candidates = [item for item in target.files if item.file_role == role]
+                        candidates = [item for item in target.files if _companion_role_matches(item.file_role, role)]
                         if len(candidates) > 1:
                             raise fail("INPUT_TARGET_INVALID", "A companion role is ambiguous.",
                                        file_ref=file.file_entry_id, details={"companion_role": name})
@@ -391,6 +413,14 @@ class ParserRunner:
                                 companions[name] = Path(item.path)
                                 hashes[name] = item.content_hash_snapshot or item.sha256
                                 handled.add((item.file_entry_id, item.file_role))
+                                child_source = self._source(item, check_cancel)
+                                child_context = DecoderContext(
+                                    target.target_id, target.case_id, item.input_source_id,
+                                    item.file_entry_id, item.file_role, item.logical_path,
+                                    target.profile_key, target.profile_version, item.locator_space,
+                                    item.provenance, definition.context, read_options=definition.options,
+                                    source_size=child_source.size)
+                                decoder_companions[name] = DecoderInput(child_source, child_context)
                     source = (LinkMetadataSource(check_cancel) if file.entry_type == "symlink" else
                               self._source(file, check_cancel, companions=companions,
                                            companion_refs=refs, companion_hashes=hashes,
@@ -399,12 +429,13 @@ class ParserRunner:
                     context = DecoderContext(target.target_id, target.case_id, file.input_source_id,
                                              file.file_entry_id, file.file_role, file.logical_path,
                                              target.profile_key, target.profile_version, file.locator_space,
-                                             file.provenance, definition.context, read_options=definition.options)
+                                             file.provenance, definition.context, read_options=definition.options,
+                                             source_size=source.size)
                     emitted_ids = {}
                     try:
                         started_files.add(file.file_entry_id)
                         started_files.update(UUID(refs[name]) for name in companions)
-                        base_output = (definition.file_decoder(DecoderInput(source, context))
+                        base_output = (definition.file_decoder(DecoderInput(source, context, decoder_companions))
                                        if definition.file_decoder else
                                        reader.read_source(source, definition.options)
                                   if hasattr(reader, "read_source") else
@@ -444,6 +475,10 @@ class ParserRunner:
                                         raise ParserError(diagnostic)
                                     diagnostics.append(diagnostic)
                                     item = replace(item, diagnostic=diagnostic)
+                                    if (definition.options.get("fail_on_field_errors", False)
+                                            and (diagnostic.severity == "error" or item.value_state == "unreadable")
+                                            and strict_field_error is None):
+                                        strict_field_error = diagnostic
                                     if len(diagnostics) > 1000:
                                         raise fail("PARSE_DIAGNOSTIC_LIMIT", "Too many diagnostics were produced.", scope="run")
                                 fields.append(item)
@@ -488,6 +523,8 @@ class ParserRunner:
                 if original.file_entry_id in available:
                     self._verify_file(original, check_cancel)
             check_cancel()
+            if strict_field_error is not None:
+                raise ParserError(replace(strict_field_error, scope="run"))
         except GeneratorExit:
             status = "CANCELLED"
             diagnostics.append(Diagnostic("PARSE_STREAM_CLOSED", "The consumer stopped before validation finished.",

@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from uuid import UUID
 
 from cerberus_engine.parsing.errors import fail, freeze
@@ -22,8 +23,11 @@ class DecoderContext:
     provenance: Mapping = field(default_factory=dict)
     configuration: Mapping = field(default_factory=dict)
     read_options: Mapping = field(default_factory=dict)
+    source_size: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.source_size is not None and (type(self.source_size) is not int or self.source_size < 0):
+            raise ValueError("A decoder source size must be a nonnegative integer")
         object.__setattr__(self, "provenance", freeze(self.provenance))
         object.__setattr__(self, "configuration", freeze(self.configuration))
         object.__setattr__(self, "read_options", freeze(self.read_options))
@@ -77,9 +81,20 @@ class LinkMetadataSource:
 
 
 class DecoderInput:
-    def __init__(self, source, context):
+    def __init__(self, source, context, companions=None):
         self._source = source
         self.context = context
+        self._companions = MappingProxyType(dict(companions or {}))
+
+    def companion(self, name):
+        """Expose only the explicitly registered, verified companion inputs."""
+        if not isinstance(name, str) or name not in self._companions:
+            raise fail("INPUT_COMPANION_NOT_FOUND", "The verified companion is not available.",
+                       "plugin_runtime.decoder", details={"companion": name if isinstance(name, str) else None})
+        return self._companions[name]
+
+    def read_document(self):
+        return self._source.read_document()
 
     @property
     def size(self):
