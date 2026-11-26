@@ -162,6 +162,16 @@ ROWS = {
     # 2-7 지상 여부
     ('android.app_log', 'FlightRevState', 'on_ground'): [('on_ground', 'convert', 'ground_lines')],
     ('ios.app_log', '飞机飞行状态变化', 'on_ground'): [('on_ground', 'convert', 'ground_flag')],
+    # CAMLinux 카메라 로그: 줄 앞 시각에 시계 맞춤 줄의 날짜를 붙이고 9시간을 뺀다. pos는 북·동·아래 m라서 z의
+    # 부호를 바꿔 북·동·위(NEU)로 저장한다.
+    **{(profile, kind, 'raw_sample_time'): [('sample_time_utc_s', 'camera', None)]
+       for profile in ('android.camlinux', 'ios.camlinux')
+       for kind in ('uav_mode', 'shot_state', 'sync_state', 'mode_change', 'app_request')},
+    **{(profile, 'shot_state', common): [(column, 'convert', how)]
+       for profile in ('android.camlinux', 'ios.camlinux')
+       for common, column, how in (('raw_position_x', 'position_x_m', 'number'),
+                                   ('raw_position_y', 'position_y_m', 'number'),
+                                   ('raw_position_z', 'position_z_m', 'negated'))},
     # 2-9 촬영물: the camera clock runs on UTC+09:00
     ('aircraft.media_db', 'media_info_row', 'media_starttime'): [('media_start_utc_s', 'convert', 'kst_ms')],
     ('aircraft.dcim_mp4', 'dcim_entry', 'media_endtime'): [('media_end_utc_s', 'convert', 'kst_calendar')],
@@ -203,6 +213,16 @@ android.map_db localfileitem_row: media_id file_name file_path media_type aircra
 ios.identifer_model media_record: media_id aircraft_model
 ios.app_log GalleryData_file_name: file_name
 ios.app_log file_list: file_path media_type
+android.camlinux uav_mode: flight_substate
+android.camlinux shot_state: target_detection_state
+android.camlinux sync_state: tracking_state
+android.camlinux mode_change: command_state
+android.camlinux app_request: control_source
+ios.camlinux uav_mode: flight_substate
+ios.camlinux shot_state: target_detection_state
+ios.camlinux sync_state: tracking_state
+ios.camlinux mode_change: command_state
+ios.camlinux app_request: control_source
 '''
 for _line in DIRECT.strip().splitlines():
     _head, _fields = _line.split(': ')
@@ -222,7 +242,8 @@ BASIS = {'latitude_deg': ('position', 'deg', None, 'WGS84', False),
          'height_m': ('height', 'm', None, None, True), 'log_elapsed_s': ('time', 's', 'relative', None, True),
          'boot_elapsed_s': ('time', 's', 'relative', None, True),
          'sample_time_utc_s': ('time', 's', 'UTC', None, True),
-         'media_start_utc_s': ('time', 's', 'UTC', None, False), 'media_end_utc_s': ('time', 's', 'UTC', None, False)}
+         'media_start_utc_s': ('time', 's', 'UTC', None, False), 'media_end_utc_s': ('time', 's', 'UTC', None, False),
+         **{c: ('position', 'm', None, 'NEU', True) for c in ('position_x_m', 'position_y_m', 'position_z_m')}}
 BASIS_LINK = {'time': 'time_basis_ref', 'position': 'pos_basis_ref', 'height': 'height_basis_ref'}
 HEIGHT_REF = 'takeoff_relative'
 KST_S = 9 * 3600            # the camera clock of the aircraft: UTC+09:00
@@ -236,6 +257,12 @@ ZONE_ENTRIES = {'RemoterSyncBean': ('year', 'month', 'day', 'hour', 'minute', 's
                 'CameraDateTime': ('year', 'month', 'day', 'hour', 'min', 'second')}
 ZONE_REQUEST = ('jsonExtra', 'timestamp')
 QUARTER_S = 900             # UTC offsets are whole quarters of an hour
+# CAMLinux 줄 시각: 맞춤 줄(clock_set)의 날짜를 붙인다. 맞춤 줄 전에는 파일 첫 줄이 파일 이름 시각과 5초 안일 때만
+# 파일 이름의 날짜를 쓴다. 시계가 거꾸로 가서 새로 시작하면(clock_run) 다음 맞춤 줄까지 비운다. 맞춤 줄 바로 다음의
+# 되돌아감이 맞춘 시각과 5초 안이면 그 맞춤 때문이다. 줄 시각은 날짜를 준 시각의 앞뒤 12시간 안에 있다고 보고, 자정을
+# 넘으면 전날이나 다음 날이 된다.
+CAMERA_CLOCK_RECORDS = ('clock_run', 'clock_set')
+HALF_DAY_S = 12 * 3600
 
 
 def _calendar(parts):
@@ -265,6 +292,8 @@ def convert(how, raw):
         return Fraction(raw, 100)
     elif how == 'number' and type(raw) in (int, float) and raw == raw and abs(raw) != float('inf'):
         return Fraction(str(raw))
+    elif how == 'negated' and type(raw) in (int, float) and raw == raw and abs(raw) != float('inf'):
+        return -Fraction(str(raw))
     elif how == 'ms' and type(raw) is int:
         return Fraction(raw, 1000)
     elif how == 'kst_ms' and type(raw) is int:
@@ -365,6 +394,7 @@ class Anchors:
         self.headers, self.back = collections.Counter(), collections.Counter()
         self.zone = collections.defaultdict(set)             # app log file -> UTC offsets its entries tell
         self.name = collections.defaultdict(set)             # app log file -> (time in its name, first entry time)
+        self.clock = collections.defaultdict(list)           # camera log file -> [(byte offset, kind, captures)]
 
     def read(self, d, file_ref, profile, kind):
         raw = {o['common_field']: o['raw_value'] for o in d['observations']}
@@ -390,6 +420,11 @@ class Anchors:
                 offset = zone_of(d, kind)
                 if offset is not None:
                     self.zone[file_ref].add(offset)
+        elif profile in ('android.camlinux', 'ios.camlinux'):
+            if kind in CAMERA_CLOCK_RECORDS:
+                caps = {p: _present(d, p) for p in ('time_prefix', 'file_name_clock', 'previous_time_prefix',
+                                                    'set_time')}
+                self.clock[file_ref].append((d['record_ref']['locator']['file_byte_start'], kind, caps))
         elif profile in ('android.flight_replay', 'ios.flight_log'):
             if kind == 'flight_log_header':
                 self.headers[file_ref] += 1
@@ -432,6 +467,47 @@ class Anchors:
         if opened is None or started is None or abs(started - opened) > TOLERANCE_S:
             return None
         return offset
+
+    def camera(self, file_ref, position, raw):
+        """UTC seconds of a camera log line at this byte offset whose prefix is raw; None when the clock of that
+        line has no date, False when raw is no time of day."""
+        def day_s(text):
+            if not isinstance(text, str) or len(text) != 12 or (text[2], text[5], text[8]) != (':', ':', ':'):
+                return None
+            h, m, s, ms = text[0:2], text[3:5], text[6:8], text[9:12]
+            if not all(p.isdigit() and p.isascii() for p in (h, m, s, ms)) or int(h) > 23 or int(m) > 59 \
+                    or int(s) > 59:
+                return None
+            return Fraction(int(h) * 3600 + int(m) * 60 + int(s)) + Fraction(int(ms), 1000)
+
+        def fold(x):
+            return (x + HALF_DAY_S) % (2 * HALF_DAY_S) - HALF_DAY_S
+
+        line = day_s(raw)
+        if line is None:
+            return False
+        date = set_at = None        # (start of the date as UTC-like seconds, time of day it was given at)
+        for at, kind, caps in sorted(self.clock.get(file_ref, ()), key=lambda e: e[0]):
+            if at > position:
+                break
+            now = day_s(caps['time_prefix'])
+            if kind == 'clock_set':
+                full = convert('wall_ms', (caps['set_time'] or '') + '.000')
+                date = None if full is None else (full - full % 86400, full % 86400)
+                set_at = date[1] if date is not None else None
+            elif caps['previous_time_prefix'] is None:
+                name = convert('wall_compact', caps['file_name_clock'])
+                date = None if name is None or now is None or abs(fold(now - name % 86400)) > TOLERANCE_S \
+                    else (name - name % 86400, name % 86400)
+                set_at = None
+            else:
+                if set_at is None or now is None or abs(fold(now - set_at)) > TOLERANCE_S:
+                    date = None
+                set_at = None
+        if date is None:
+            return None
+        start, given = date
+        return start + given + fold(line - given) - KST_S
 
     def frame(self, file_ref):
         """(header time in ms, first tick) of a flight file; None when the file gives no usable pair."""

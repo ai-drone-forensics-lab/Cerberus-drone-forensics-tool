@@ -85,6 +85,42 @@ class PluginEntryTest(unittest.TestCase):
         fields = {f.field_path: f for f in self._records('android.app_log', 'files/Logs/app.log', {}, data)[0].fields}
         self.assertEqual(fields['file_name_clock'].value_state, 'absent')
 
+    def test_camera_log_read_from_the_encoded_file(self):
+        text = (b'[13:43:07:223]:handler_get_all_parameters(2229):Camera software version: V8.10.3\n'
+                b'\x00[13:43:07:935]:handler_set_time(1934):set system time: 2026-10-14 13:43:08\n'
+                b'\x00[13:51:20:671]:updateQuickShot(182):[Quick Shot] Change mode 9 to: 6\n'
+                b'\x1b[m\x00[13:51:21:000]:t(1):[Quick Shot] gbl(0.00,-7.80,-16.94),pos(-3.07,5.90,-1.32),'
+                b'box(x:794,y:681,w:126,h:205),trk:1\n'
+                b'\x00[12:08:22:071]:main(1):boot\n')
+        name = 'Documents/FCFPVLogsFiles/20261014-Atom-Drone/20261014134307-141-4LRL-iOS-iPhone7Plus-CAMLinux.bin'
+        encoded = bytes(b ^ 0x55 for b in text)
+        records = self._records('ios.camlinux', name, {}, encoded)
+        kinds = [r.context['atom2_record'] for r in records]
+        self.assertEqual([r.record_kind for r in records], ['camera_log_message'] * 5)
+        self.assertEqual([k.split('"message_kind":"')[1].split('"')[0] for k in kinds],
+                         ['clock_run', 'clock_set', 'mode_change', 'shot_state', 'clock_run'])
+        self.assertIn('"decoder":{"key":"0x55","method":"xor","positions":"byte offsets of the source file"}', kinds[0])
+        first = {f.field_path: f for f in records[0].fields}
+        self.assertEqual(first['time_prefix'].value, '13:43:07:223')
+        self.assertEqual(dict(first['file_name_clock'].locator), {'kind': 'metadata', 'key': 'file_name',
+                                                                  'entry_attribute': 'name', 'char_start': 0,
+                                                                  'char_end': 14})
+        # XOR keeps positions: the byte range of a value in the .bin spells it after XOR 0x55
+        shot = {f.field_path: f for f in records[3].fields}
+        self.assertEqual((shot['z'].value, shot['trk'].value), (-1.32, 1))
+        at = dict(shot['z'].locator)
+        self.assertEqual(bytes(b ^ 0x55 for b in encoded[at['file_byte_start']:at['file_byte_end']]), b'-1.32')
+        record = dict(records[3].locator)
+        self.assertEqual((record['kind'], record['line']), ('text', 4))
+        self.assertEqual(bytes(b ^ 0x55 for b in encoded[record['byte_offset']:record['byte_offset'] + 11]),
+                         b'[Quick Shot')
+        restart = {f.field_path: f.value for f in records[4].fields}
+        self.assertEqual(restart, {'time_prefix': '12:08:22:071', 'previous_time_prefix': '13:51:21:000'})
+        # a copy decoded outside is read as it is and names no decoder
+        plain = self._records('ios.camlinux', name, {}, text)
+        self.assertEqual(len(plain), 5)
+        self.assertIn('"decoder":null', plain[0].context['atom2_record'])
+
     def _dcim_records(self, provenance, name='PTSC_0001.MP4'):
         return self._records('aircraft.dcim_mp4', f'image.dd/volume-0001/ATOM_001/DCIM/{name}', provenance)
 
@@ -147,7 +183,7 @@ class PluginEntryTest(unittest.TestCase):
 
         registry = PluginRegistry()
         registry.load_directory(PLUGIN.parent)
-        self.assertEqual(sum(p.plugin_id == 'potensic_atom2' for p in registry.available()), 23)
+        self.assertEqual(sum(p.plugin_id == 'potensic_atom2' for p in registry.available()), 25)
 
 
 if __name__ == '__main__':

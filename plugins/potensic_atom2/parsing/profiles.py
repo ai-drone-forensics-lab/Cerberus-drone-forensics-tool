@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .. import profile_ids
-from . import aircraft, android, framelog, ios
+from . import aircraft, android, camlinux, framelog, ios
 
-PARSER_VERSION = '0.4.0'
+PARSER_VERSION = '0.5.0'
 PLUGIN_ID = 'potensic_atom2'
 MANUFACTURER = 'Potensic'
 ATOM2 = 'Atom2'
@@ -52,11 +52,13 @@ PROFILES = {p.key: p for p in (
     Profile('android.map_db', android.map_db, db=True),
     Profile('android.mmkv', android.mmkv),
     Profile('android.dumpsys_package', android.dumpsys_package),
+    Profile('android.camlinux', camlinux.camera_log, model=ATOM2),
     Profile('ios.flight_log', framelog.flight_log_files, model=ATOM2, session=True),
     Profile('ios.app_log', ios.app_log),
     Profile('ios.preferences', ios.preferences),
     Profile('ios.container_metadata', ios.container_metadata),
     Profile('ios.identifer_model', ios.identifer_model),
     Profile('ios.cache_db', ios.cache_db, db=True),
+    Profile('ios.camlinux', camlinux.camera_log, model=ATOM2),
 )}
 assert set(PROFILES) == set(profile_ids.REVISIONS), 'profiles and profile_ids.py list different keys'

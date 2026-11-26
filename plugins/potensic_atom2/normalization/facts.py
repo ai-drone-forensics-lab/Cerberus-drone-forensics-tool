@@ -3,11 +3,17 @@
 # file) or of an app log entry (the UTC offset of the phone clock is told by other entries of the log), so one
 # pass over the mapped JSONL collects these before the lines are normalized. The same pass keeps what the header
 # records of an Android log give for the time of their lines: the time in the file name and the first entry.
+#
+# A camera log line starts with the time of day of the camera clock. Its date and whether it can be used depend on
+# where the line lies in its file: after a line in which the app set the clock (clock_set), or in the first run of
+# the file when that run starts within the tolerance of the time in the file name. A restart of the clock
+# (clock_run) ends both, unless it is the step back of the setting just before it.
+import bisect
 import calendar
 import datetime
 
 from ..mapping.mapper import record_kind
-from .rules import ANCHOR_TOLERANCE_S, READERS, Unusable
+from .rules import ANCHOR_TOLERANCE_S, DAY_WRAP_S, READERS, Unusable
 
 _MEDIA_START = 'atom2.aircraft.media_db.media_info_row.media_starttime'
 _MEDIA_PATH = 'atom2.aircraft.media_db.media_info_row.file_path'
@@ -28,6 +34,15 @@ _SENT_ZONE, _SENT_ZONE_PART = 'timeZone', {'CameraDateTime': 'timeZone1'}
 _REQUEST, _REQUEST_TIME = 'jsonExtra', 'timestamp'
 _OFFSET_STEP_S = 900            # UTC offsets are whole quarters of an hour
 _OFFSET_RANGE_S = (-12 * 3600, 14 * 3600)
+# CAMLinux camera log: records that tell how the clock of the following lines runs.
+_CAMERA_LOGS = ('potensic.atom2.android.camlinux', 'potensic.atom2.ios.camlinux')
+_RUN, _SET = 'clock_run', 'clock_set'
+_DAY_MS = 86_400_000
+
+
+def _wrapped(ms):
+    """A difference of two times of day in ms, folded into -12 h .. +12 h."""
+    return (ms + _DAY_MS // 2) % _DAY_MS - _DAY_MS // 2
 
 
 class Anchor:
@@ -37,11 +52,12 @@ class Anchor:
     the record is there and was turned down. value and origin are the numbers of the reference, detail and
     evidence go into the definition of the basis.
     """
-    __slots__ = ('ok', 'missing', 'message', 'value', 'origin', 'detail', 'evidence')
+    __slots__ = ('ok', 'missing', 'message', 'value', 'origin', 'detail', 'evidence', 'part')
 
-    def __init__(self, message=None, missing=False, value=None, origin=None, detail=None, evidence=()):
+    def __init__(self, message=None, missing=False, value=None, origin=None, detail=None, evidence=(), part=None):
         self.ok, self.missing, self.message = message is None, missing, message
         self.value, self.origin, self.detail, self.evidence = value, origin, detail, tuple(evidence)
+        self.part = part        # which of several references of one file the value rests on (basis key)
 
 
 def _video(path, suffix):
@@ -115,6 +131,10 @@ class Here:
     def opened(self):
         return self.facts.opened(self.file_ref)
 
+    def camera_log(self):
+        locator = self.line['record_ref'].get('locator') or {}
+        return self.facts.camera_log(self.file_ref, locator.get('file_byte_start'))
+
 
 class Facts:
     def __init__(self, source_input_ref=None):
@@ -125,7 +145,8 @@ class Facts:
         self.clocks = {}        # flight file -> header time, first tick and how the ticks run
         self.zones = {}         # app log file -> UTC offsets its entries give and how many gave none
         self.names = {}         # app log file -> {(time in the file name, time of the first entry)}
-        self._videos, self._clocks, self._zones, self._opened = {}, {}, {}, {}
+        self.camera = {}        # camera log file -> [(byte offset, kind, values, evidence)] of its clock records
+        self._videos, self._clocks, self._zones, self._opened, self._camera = {}, {}, {}, {}, {}
 
     def at(self, line, file_ref):
         return Here(self, line, file_ref)
@@ -183,6 +204,16 @@ class Facts:
                 elif tick < clock['last']:
                     clock['back'] += 1
                 clock['last'] = tick
+
+        if line['profile_id'] in _CAMERA_LOGS:
+            kind = record_kind(line['record_ref'])
+            at = (line['record_ref'].get('locator') or {}).get('file_byte_start')
+            if kind in (_RUN, _SET) and isinstance(at, int):
+                values = {k: _field(line, k)[0] for k in ('time_prefix', 'file_name_clock', 'previous_time_prefix',
+                                                         'set_time')}
+                path = 'set_time' if kind == _SET else 'file_name_clock' if values['file_name_clock'] else 'time_prefix'
+                values['line'] = (line['record_ref'].get('locator') or {}).get('line')
+                self.camera.setdefault(file_ref, []).append((at, kind, values, self._ref(line, file_ref, path=path)))
 
         if line['profile_id'] in _APP_LOGS:
             if line['record_ref'].get('record_kind') == _LABEL:
@@ -248,6 +279,70 @@ class Facts:
                           f'more than {ANCHOR_TOLERANCE_S} s')
         check = {'first_entry_clock': first, 'difference_s': round(difference, 3), 'tolerance_s': ANCHOR_TOLERANCE_S}
         return Anchor(value=zone.value, detail={**zone.detail, 'check': check}, evidence=zone.evidence)
+
+    def camera_log(self, file_ref, position):
+        """Date of the camera clock for a camera log record at this byte offset: value is the start of that date
+        in seconds counted as if it were UTC, origin the time of day in ms the date belongs to."""
+        if file_ref not in self._camera:
+            self._camera[file_ref] = self._camera_timeline(file_ref)
+        timeline = self._camera[file_ref]
+        if not isinstance(position, int):
+            return Anchor('the record has no byte offset in its file')
+        i = bisect.bisect_right([at for at, _ in timeline], position) - 1
+        if i < 0:
+            return Anchor('no line with a clock precedes the record in its file', missing=True)
+        return timeline[i][1]
+
+    def _camera_timeline(self, file_ref):
+        """[(byte offset, anchor from there on)] of a camera log file."""
+        timeline, state, last_set = [], None, None
+        for at, kind, values, evidence in sorted(self.camera.get(file_ref, ()), key=lambda e: e[0]):
+            try:
+                clock = READERS['day_ms'](values['time_prefix'])
+            except Unusable:
+                state, last_set = Anchor('a line that starts a run of the camera clock has no readable time'), None
+                timeline.append((at, state))
+                continue
+            if kind == _SET:
+                try:
+                    set_s = READERS['calendar'](values['set_time'])
+                except Unusable:
+                    state, last_set = Anchor('the camera clock was set to a value that is no calendar time'), None
+                else:
+                    day_s, set_ms = set_s - set_s % 86400, (set_s % 86400) * 1000
+                    detail = {'from': 'clock_set', 'set_time': values['set_time'], 'line_clock': values['time_prefix'],
+                              'set_minus_line_clock_s': round(_wrapped(set_ms - clock) / 1000, 3)}
+                    state = Anchor(value=day_s, origin=set_ms, detail=detail, evidence=[evidence],
+                                   part=f'set_line{values["line"]}')
+                    last_set = set_ms
+            elif values['previous_time_prefix'] is None:      # the first line of the file
+                name = values['file_name_clock']
+                try:
+                    name_s = READERS['compact_calendar'](name) if name is not None else None
+                except Unusable:
+                    name_s = None
+                if name_s is None:
+                    state = Anchor('the name of the file holds no calendar time to check its first line with',
+                                   missing=True)
+                else:
+                    name_ms = (name_s % 86400) * 1000
+                    difference = _wrapped(clock - name_ms)
+                    if abs(difference) > ANCHOR_TOLERANCE_S * 1000:
+                        state = Anchor(f'the first line of the file starts {difference / 1000:+.1f} s from the time in '
+                                       f'its name and the camera clock is not set before the record', missing=True)
+                    else:
+                        detail = {'from': 'file_name', 'file_name_clock': name, 'first_line_clock': values['time_prefix'],
+                                  'difference_s': round(difference / 1000, 3), 'tolerance_s': ANCHOR_TOLERANCE_S}
+                        state = Anchor(value=name_s - name_s % 86400, origin=name_ms, detail=detail,
+                                       evidence=[evidence], part='file_start')
+                last_set = None
+            else:                                               # the clock steps back
+                if last_set is None or abs(_wrapped(clock - last_set)) > ANCHOR_TOLERANCE_S * 1000:
+                    state = Anchor(f'the camera clock started again at {values["time_prefix"]} (the line before shows '
+                                   f'{values["previous_time_prefix"]}) and is not set before the record', missing=True)
+                last_set = None
+            timeline.append((at, state))
+        return timeline
 
     def video(self, file_ref):
         """Start of the video a subtitle file belongs to, as epoch ms of the camera clock."""

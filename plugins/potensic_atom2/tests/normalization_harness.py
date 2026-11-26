@@ -127,6 +127,11 @@ def check_result(r, d, refs, observations, c, file_ref, used):
         bad.append(f'record {name}: source_location')
     if 'height_m' in values and values.get('height_ref') != (N.HEIGHT_REF if values['height_m'] is not None else None):
         bad.append(f'record {name}: height_ref')
+    if 'position_x_m' in values:
+        pos = refs.get(links.get('pos_basis_ref'))
+        if values.get('local_origin_key') != (pos['reference_key'] if values['position_x_m'] is not None and pos
+                                              else None):
+            bad.append(f'record {name}: local_origin_key is not the origin of the position basis')
     row_utc = any(col.endswith('_utc_s') and isinstance(q, dict) and q.get('status') == 'valid'
                   for col, q in quality.items())
     for column, q in quality.items():
@@ -245,9 +250,12 @@ def expected_columns(d, anchors, file_ref):
                 entries.append([table, column, 'unavailable', None, arg])
             elif how == 'direct':
                 entries.append([table, column, 'direct', o['raw_value'], None])
-            elif how in ('video', 'frame', 'entry', 'named'):
+            elif how in ('video', 'frame', 'entry', 'named', 'camera'):
                 raw, x, reason = o['raw_value'], None, None
-                if how == 'video':
+                if how == 'camera':
+                    x = anchors.camera(file_ref, d['record_ref']['locator']['file_byte_start'], raw)
+                    reason = INVALID if x is False else N.ANCHOR if x is None else None
+                elif how == 'video':
                     start, cue = anchors.video(file_ref), N.convert('timecode', raw)
                     if start is None:
                         reason = N.ANCHOR

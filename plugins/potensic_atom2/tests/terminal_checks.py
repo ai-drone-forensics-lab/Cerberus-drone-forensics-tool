@@ -439,8 +439,66 @@ def check_mmkv(recs, raw):
     return bad
 
 
+def expected_camera_log(raw, name):
+    """Records the CAMLinux page asks for, read again from the .bin: (kind, locator, {capture: (type, value)})."""
+    text = bytes(b ^ N.CAMERA_LOG_KEY for b in raw)
+    prefix = re.compile(r'^(?:\x1b\[m)?\x00?\[(\d{2}):(\d{2}):(\d{2}):(\d{3})\]:')
+    messages = [(k, re.compile(p)) for k, p in N.CAMERA_LOG_MESSAGES.items()] + [('clock_set',
+                                                                                  re.compile(N.CAMERA_LOG_SET))]
+    out, previous, pos = [], None, 0
+    named = re.match(r'([0-9]{14})-', name)
+    for n, line in enumerate(text.split(b'\n'), 1):
+        start, pos = pos, pos + len(line) + 1
+        s = line.decode('ascii', 'replace')
+        m = prefix.match(s)
+        if not m:
+            continue
+        h, mi, se, ms = (int(x) for x in m.groups())
+        now = ((h * 60 + mi) * 60 + se) * 1000 + ms
+        clock = {N.CAMERA_LOG_PREFIX: ('str', s[m.start(1):m.end(4)])}
+        clock_loc = (start + m.start(1), start + m.end(4))
+        if previous is None or now < previous[0] - N.CAMERA_LOG_CLOCK_BACK_MS:
+            more = ({'file_name_clock': ('str', named[1])} if named else {}) if previous is None else \
+                {'previous_time_prefix': ('str', previous[1])}
+            out.append(('clock_run', {'line': n, 'file_byte_start': start, 'file_byte_end': start + len(line)},
+                        {**clock, **more}, clock_loc))
+        previous = (now, clock[N.CAMERA_LOG_PREFIX][1])
+        found = sorted(((f.start(), k, f) for k, rx in messages for f in rx.finditer(s, m.end())),
+                       key=lambda x: (x[0], x[1]))
+        for i, (_, k, f) in enumerate(found):
+            caps = dict(clock)
+            for g, v in f.groupdict().items():
+                t = 'str' if g == 'set_time' or (k == N.CAMERA_LOG_STR_MODE and g == 'mode') else N.CAMERA_LOG_TYPES[g]
+                caps[g] = (t, int(v) if t == 'int' else float(v) if t == 'float' else v)
+            out.append((k, {'line': n, 'file_byte_start': start + f.start(), 'file_byte_end': start + f.end(),
+                            'match_index': i}, caps, clock_loc))
+    return text, out
+
+
+def check_camera_log(recs, raw, name):
+    text, want = expected_camera_log(raw, name)
+    bad = []
+    if len(recs) != len(want):
+        return [f'{name}: {len(recs)} records, the page gives {len(want)}']
+    for d, (k, loc, caps, clock_loc) in zip(recs, want):
+        ref = d['record_ref']
+        got = {f['field_path']: (f['value_type'], plain(f)) for f in values(d) if f.get('presence') == 'present'}
+        if kind(d) != k or ref['locator'] != loc or got != caps:
+            bad.append(f'{name} line {loc["line"]}: {kind(d)} {ref["locator"]} {got} != {k} {loc} {caps}')
+        elif ref['decoder'] != {'method': 'xor', 'key': hex(N.CAMERA_LOG_KEY), 'positions':
+                                'byte offsets of the source file'}:
+            bad.append(f'{name}: decoder {ref["decoder"]}')
+        elif not all(token_ok(text, f) for f in values(d)):
+            bad.append(f'{name} line {loc["line"]}: a value differs from the bytes at its range')
+        if len(bad) >= 5:
+            break
+    return bad
+
+
 def check_terminal(key, target, recs, raw, reader, acc, notes):
     name = target.primary.logical_path.rsplit('/', 1)[-1].rsplit('!', 1)[-1]
+    if key in ('android.camlinux', 'ios.camlinux'):
+        return check_camera_log(recs, raw, name)
     if key in ('android.flight_replay', 'ios.flight_log'):
         bad, unsupported = check_frames(N.ANDROID_FRAMES if key.startswith('android') else N.IOS_FRAMES, name, recs,
                                         raw)

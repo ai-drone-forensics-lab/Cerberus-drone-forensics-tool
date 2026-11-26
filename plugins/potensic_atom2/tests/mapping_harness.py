@@ -33,7 +33,7 @@ from potensic_atom2.parsing import (PLUGIN_ID, RECORD_KEY, parse_target, raw_rec
                                     targets_from_db)
 from potensic_atom2.pipeline import EngineRecords, parse_and_map  # noqa: E402
 
-MESSAGE_KINDS = ('app_log_message', 'log_header_label')
+MESSAGE_KINDS = ('app_log_message', 'log_header_label', 'camera_log_message')
 
 
 def no_duplicates(pairs):
