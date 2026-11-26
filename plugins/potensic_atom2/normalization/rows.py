@@ -2,10 +2,11 @@
 # observation (direct) and columns written by normalization share the table, the occurrence and the row.
 import json
 
-from .rules import (CONVERT, DIRECT, KST_OFFSET_S, OUT_OF_RANGE, PAIR_INCOMPLETE, READERS, TP, VALUE_INVALID,
-                    VIDEO_UTC, Unusable, final_value, targets, within)
+from .rules import (CONVERT, DAY_WRAP_S, DIRECT, KST_OFFSET_S, OUT_OF_RANGE, PAIR_INCOMPLETE, READERS, TP,
+                    VALUE_INVALID, VIDEO_UTC, Unusable, final_value, targets, within)
 
 _PAIR = ('latitude_deg', 'longitude_deg')    # COMMON stores the two together or not at all
+_LOCAL = ('position_x_m', 'position_y_m', 'position_z_m')   # a local position is stored whole or not at all
 
 
 class Cell:
@@ -107,8 +108,18 @@ def _file_name_utc(cell, here):
         cell.anchor = anchor
 
 
+def _camera_log_utc(cell, here):
+    anchor = _anchor(cell, here.camera_log() if here is not None else None)
+    if anchor is not None:
+        ms = READERS[cell.target.read](cell.observation['raw_value'])
+        # the line lies within half a day of the time of day its date was given at, on either side of midnight
+        step = (ms - anchor.origin + DAY_WRAP_S * 1000) % 86_400_000 - DAY_WRAP_S * 1000
+        cell.valid(within(cell.target, anchor.value + (anchor.origin + step) / 1000 - KST_OFFSET_S))
+        cell.anchor = anchor
+
+
 DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc,
-           'entry_utc': _entry_utc, 'file_name_utc': _file_name_utc}
+           'entry_utc': _entry_utc, 'file_name_utc': _file_name_utc, 'camera_log_utc': _camera_log_utc}
 
 
 def _settle(cell, here):
@@ -146,6 +157,11 @@ def _pair(row):
     elif usable and len(usable) < len(_PAIR):
         for c in usable:
             c.unavailable(PAIR_INCOMPLETE, 'latitude and longitude are stored together and the other one has no value')
+    local = [c for c in row.cells if c.target.column in _LOCAL]
+    usable = [c for c in local if c.state in (DIRECT, 'valid')]
+    if usable and len(usable) < len(_LOCAL):
+        for c in usable:
+            c.unavailable(PAIR_INCOMPLETE, 'x, y and z of a local position are stored together and one has no value')
 
 
 def compose(role, observations, here=None):

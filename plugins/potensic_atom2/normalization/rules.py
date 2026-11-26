@@ -20,11 +20,13 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.6.0'
+NORMALIZATION_VERSION = '0.7.0'
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
                                 # |first entry of a log file - time in the name of the file|
+DAY_WRAP_S = 43200              # a camera log line lies within this of the time its date was given at (the clock
+                                # setting or the file name), before or after it, across midnight too
 
 # Lines an Android FlightRevState entry shows while the aircraft is off the ground: flying, taking off, landing.
 AIRBORNE_LINES = ('飞行中', '起飞中', '飞行中着陆中-降落中')
@@ -142,8 +144,20 @@ FILE_NAME_UTC = Basis('file_name_clock', 'time', 's', 'UTC seconds of the lines 
 BOOT_ELAPSED = Basis('boot_elapsed', 'time', 's', 'seconds since the aircraft was powered on, for the power cycle '
                      'the entry reports; the counter starts again at each power-on', time_basis='relative',
                      origin='power_on', extra=(('clock', 'millisecond counter of the aircraft'),))
+CAMERA_LOG_UTC = Basis('camera_log_clock', 'time', 's', 'UTC seconds of a line of the camera log: the time of day the '
+                       'line starts with, on the date of the setting of the camera clock it follows, minus the UTC '
+                       'offset of the camera clock. The app sets that clock to the calendar time of the phone in '
+                       'whole seconds (set system time); lines before the first setting in a file count when the first '
+                       'line of the file starts within the tolerance of the time in the file name',
+                       time_basis='UTC', origin='clock_set', extra=_CAMERA + (('setting_resolution_s', 1),))
+CAMERA_LOCAL = Basis('camera_local', 'position', 'm', 'position of the aircraft the camera logs while a Quick Shot '
+                     'runs: metres north (x), east (y) and up (z) of the local origin of that estimate. The camera '
+                     'writes x north, y east, z down; z is negated', frame='NEU', origin='local_origin',
+                     extra=(('axes', 'x north, y east, z up'), ('source_axes', 'x north, y east, z down')))
 BASES = (WGS84, TAKEOFF, MEDIA_ELAPSED, CAMERA_UTC, VIDEO_UTC, FRAME_UTC, FLIGHT_ELAPSED, TAKEOFF_ENTRY,
-         ENTRY_UTC, PHONE_UTC, FILE_NAME_UTC, BOOT_ELAPSED)
+         ENTRY_UTC, PHONE_UTC, FILE_NAME_UTC, BOOT_ELAPSED, CAMERA_LOG_UTC, CAMERA_LOCAL)
+# aux value that stands for the reference_key of the position basis of the cell (time_position.local_origin_key)
+ORIGIN_KEY = '<reference_key of the position basis>'
 
 
 @dataclass(frozen=True)
@@ -247,7 +261,20 @@ def _ground_from_flag(raw):
     return 0 if raw else 1
 
 
+_day_clock = _text(r'([0-9]{2}):([0-9]{2}):([0-9]{2}):([0-9]{3})', 'an hh:mm:ss:mmm time of day')
+
+
+def day_ms(raw):
+    """Milliseconds since midnight of an hh:mm:ss:mmm time of day (camera log prefix)."""
+    h, m, s, ms = (int(x) for x in _day_clock(raw).groups())
+    if h > 23 or m > 59 or s > 59:
+        raise Unusable(VALUE_INVALID, 'value is not a time of day')
+    return ((h * 60 + m) * 60 + s) * 1000 + ms
+
+
 READERS = {
+    'day_ms': day_ms,
+    'negated_number': lambda raw: -_number(raw),
     'ground_from_lines': _ground_from_lines,
     'ground_from_flag': _ground_from_flag,
     'number': _number,
@@ -451,6 +478,31 @@ RULES.update((f'atom2.{profile}.{kind}.raw_sample_time',
 RULES.update((f'atom2.android.app_log.{kind}.raw_sample_time', (_file_name_time(),))
              for kind in ('手机型号', 'App版本号'))
 
+
+# CAMLinux camera log. A line starts with the time of day of the camera clock. The app sets that clock to the
+# calendar time of the phone; the date and the validity come from the setting the line follows (facts.py).
+def _camera_time():
+    return Target(TP, 'sample_time_utc_s', CONVERT, 'day_ms', unit='s', basis=CAMERA_LOG_UTC, derive='camera_log_utc',
+                  reason=ANCHOR, needs='a setting of the camera clock earlier in the same file, or a first line of '
+                                       'the file within the tolerance of the time in its name, with no restart of '
+                                       'the clock in between',
+                  context=(('source_form', 'hh:mm:ss:mmm, time of day of the camera clock'),
+                           ('utc_offset_s', KST_OFFSET_S)))
+
+
+def _local(column, read, form):
+    return Target(TP, column, CONVERT, read, unit='m', basis=CAMERA_LOCAL, aux=(('local_origin_key', ORIGIN_KEY),),
+                  context=(('source_form', form),))
+
+
+for _profile in ('android.camlinux', 'ios.camlinux'):
+    _at = f'atom2.{_profile}.'
+    RULES.update((f'{_at}{kind}.raw_sample_time', (_camera_time(),))
+                 for kind in ('uav_mode', 'shot_state', 'sync_state', 'mode_change', 'app_request'))
+    RULES[_at + 'shot_state.raw_position_x'] = (_local('position_x_m', 'number', 'number, m north'),)
+    RULES[_at + 'shot_state.raw_position_y'] = (_local('position_y_m', 'number', 'number, m east'),)
+    RULES[_at + 'shot_state.raw_position_z'] = (_local('position_z_m', 'negated_number', 'number, m down; negated'),)
+
 _DEFAULTS = {}
 
 
@@ -482,6 +534,7 @@ def config():
                 'limits': t.limits, 'reason': t.reason, 'apart': t.apart, 'aux': dict(t.aux), 'blank': t.blank}
     return {'version': NORMALIZATION_VERSION,
             'kst_offset_s': KST_OFFSET_S, 'anchor_tolerance_s': ANCHOR_TOLERANCE_S,
+            'day_wrap_s': DAY_WRAP_S,
             'airborne_lines': list(AIRBORNE_LINES),
             'rules': {k: [one(t) for t in v] for k, v in sorted(RULES.items())},
             'columns': {k: list(v) for k, v in sorted(COLUMNS.items())},

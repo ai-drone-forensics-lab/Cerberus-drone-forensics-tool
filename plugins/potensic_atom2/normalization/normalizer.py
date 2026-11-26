@@ -8,7 +8,7 @@ from ..mapping.rules import RULES as MAPPING_RULES
 from .facts import Facts
 from .rows import compose
 from .rules import (BASIS_LINK, COLUMNS, DIRECT, INPUT_INCOMPLETE, INPUT_INVALID, INPUT_MISMATCH, LINKS,
-                    NORMALIZATION_VERSION, RULE_MISSING, UNAVAILABLE, UNEXPECTED, config, rule_id)
+                    NORMALIZATION_VERSION, ORIGIN_KEY, RULE_MISSING, UNAVAILABLE, UNEXPECTED, config, rule_id)
 
 _MAPPED = {r.rule_id: r.common_field for r in MAPPING_RULES}
 
@@ -125,7 +125,9 @@ def basis_of(target, line, file_ref, source_input_ref, cell=None):
     """
     b = cell.basis if cell is not None else target.basis
     anchor = cell.anchor if cell is not None else None
-    key = f'{b.name}.{line["profile_id"]}' + (f'.{file_ref}' if b.origin else '')
+    part = anchor.part if anchor is not None else None      # one of several references in the same file
+    key = f'{b.name}.{line["profile_id"]}' + (f'.{part}' if part else '') + (f'.{file_ref}' if b.origin else '')
+    reference = (f'{b.origin}.{part}.{file_ref}' if part else f'{b.origin}.{file_ref}') if b.origin else None
     scope = {'source_input_ref': source_input_ref, 'profile_id': line['profile_id'],
              'profile_revision': line['profile_revision']}
     definition = {'description': b.description, **dict(b.extra)}
@@ -137,7 +139,7 @@ def basis_of(target, line, file_ref, source_input_ref, cell=None):
     if anchor is not None:
         definition['anchor'] = anchor.detail
     return {'basis_ref': f'{b.kind}:{key}', 'kind': b.kind, 'key': key, 'unit': b.unit, 'time_basis': b.time_basis,
-            'coordinate_frame': b.frame, 'reference_key': f'{b.origin}.{file_ref}' if b.origin else None,
+            'coordinate_frame': b.frame, 'reference_key': reference,
             'anchor_record_ref': None, 'definition': definition, 'uncertainty': {}}
 
 
@@ -185,13 +187,15 @@ class _Line:
             t, o = c.target, c.observation
             valid = c.state == 'valid'
             values[t.column] = c.value if valid else None
-            values.update((k, v if valid else None) for k, v in t.aux)
             refs, b = [], c.basis if valid else None
+            origin = None
             if b is not None:
                 refs, link = [self.basis(t, c)], BASIS_LINK[b.kind]
+                origin = self.run.bases[refs[0]]['reference_key']
                 if links[link] not in (None, refs[0]):
                     raise RuntimeError(f'{result_id} would need two {b.kind} bases')
                 links[link] = refs[0]
+            values.update((k, (origin if v == ORIGIN_KEY else v) if valid else None) for k, v in t.aux)
             quality[t.column] = {
                 'status': c.state, 'unit': t.unit if valid else None, 'time_basis': time_basis(t.column, b),
                 'coordinate_frame': b.frame if b is not None else None, 'basis_refs': refs,

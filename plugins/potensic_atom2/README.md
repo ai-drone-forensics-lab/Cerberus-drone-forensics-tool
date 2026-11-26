@@ -192,8 +192,9 @@ section 1; the columns, states and bases follow Notion "정규화 규칙 정리(
 - `normalization/facts.py`: what the records of one input say about each other, collected in a first pass over
   the mapped JSONL: the start of each video (row of the media DB), the FAT time of its MP4, the last cue of each
   subtitle file, for each flight file the phone time of its header, its first tick and whether the ticks only
-  increase, for each app log file the UTC offsets its entries give, and for an Android log file the time in its
-  name next to the time of its first entry.
+  increase, for each app log file the UTC offsets its entries give, for an Android log file the time in its
+  name next to the time of its first entry, and for each camera log file its clock settings and clock runs in
+  file order.
 - `normalization/rows.py`: result rows of one record. Columns loaded as mapped and columns written here share the
   table, the occurrence and the row; an array element forms its own row. Latitude and longitude are kept or
   dropped together because COMMON stores them together. A row has one time basis: next to the UTC time of a cue
@@ -228,6 +229,8 @@ Values written:
 | Android `FlightRevRecord.singleFlightEndTime` | `time_position.boot_elapsed_s` | raw / 1000, seconds from power-on, a row of its own; 0 (no flight since power-on) is `not_recorded` |
 | Android `FlightRevState` `display_lines` | `behavior.on_ground` | 0 when the entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` (flying, taking off, landing), else 1 |
 | iOS `飞机飞行状态变化` `raw_state_bool` | `behavior.on_ground` | 0 for true, 1 for false |
+| CAMLinux `time_prefix` | `sample_time_utc_s` | time of day of the line on the date of the clock setting it follows (or of the file name, see below) - 32,400 |
+| CAMLinux `pos(x, y, z)` | `position_x_m`, `position_y_m`, `position_z_m` | x north and y east as they are, z (down) negated; frame `NEU`, `local_origin_key` = the origin of the position basis of the file |
 
 Loaded as mapped after a range check (`direct`): Android `FlightRevGps.lat/lng` (decimal degrees), `angleOfRoll`,
 `angleOfPitch`, `directToNorth`, `horizontalSpeed` and `verticalSpeed` (the app's decoded degrees and m/s),
@@ -268,6 +271,17 @@ state changes, so the value holds from one such entry to the next. The column is
 where the source shows the state, which here are the two app logs. The flight log files and the subtitle files
 leave it empty; what their records carry is `record_ref.session_id` (stage 1).
 
+A camera log line starts with the time of day of the camera clock. The camera starts at a clock of its own
+(12:08:2x on the test set) and the app sets it to the calendar time of the phone in whole seconds
+(`set system time`). A line gets the date of the last setting before it in the same file; lines before the first
+setting get the date of the file name when the first line of the file starts within 5 s of the time in the name
+(the clock was set by an earlier file of the same power cycle). A step back of the clock by more than 2 s (the
+camera started again) ends that date until the next setting, unless it is the step back of the setting just
+before it (within 5 s of the time set). A line lies within 12 h of the time its date was given at, across
+midnight too. The zone is the one of the camera clock (UTC+09:00, `KST_OFFSET_S`). Each setting and each dated
+file start is a time basis of its own (`camera_log_clock` with `set_line<N>` or `file_start` in its key).
+Lines without a date stay empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` (`info`).
+
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
 mapped: it would need the height of the takeoff point above mean sea level, and against `verticalDistance` it
@@ -288,6 +302,8 @@ What the rules rest on, measured on the test set (SD image, Android and iOS extr
 | `singleFlightDuration` is seconds since the flight start | equals the whole seconds of `singleFlightEndTime - singleFlightStartTime` (ms) on 2,333 of 2,333 entries and grows by 1 between in-flight entries |
 | an app log entry starts with the local time of the phone, and the log tells its UTC offset | Android: 2,080 `RemoterSyncBean` and `CameraDateTime` records in 5 of 5 files report their own calendar time (0.00 to 1.00 s before the entry time, whole seconds) with `timeZone` 9 and `timeZone1` 0; iOS: 104 `jsonExtra` records in 5 of 5 files carry a Unix `timestamp` 32,400 s + 0.03 to 1.04 s before the entry time; 13-digit Unix values in Android entries (`fileName`, `flightNo`) lie 9.00 h before the entry time as well |
 | the time in the name of an Android log file is the phone time at which the file was opened | the first entry of the file starts 0.07 to 0.58 s after the time in the name on 5 of 5 files |
+| the app sets the camera clock to the phone time | 21 `set system time` lines in 25 files; the time set minus the clock of its line is -0.87 to +1.53 s, except right after the camera starts (clock 12:08:22, 2 lines); a camera line and the app's line of the same request (`Receive APP mode`, `Change mode` and the app's AI request, 8 pairs) lie 0.07 to 0.96 s apart |
+| the camera clock steps back only when the camera starts again | in 39,773 lines the clock goes back 13 times: 12 by less than 1 s (thread order, settings) and once by 13,218 s (15:48:40 to 12:08:22, a restart) |
 | an Android state entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` while the aircraft is off the ground | of 9,326 `FlightRevState` entries 3,105 show one of them (2,923, 100 and 82); the `FlightRevGps` entry nearest in time (within 2 s) gives a height above the takeoff point with a median of 1.8 m for these and of exactly 0.0 m for each of the 6,221 others |
 | the iOS flag of `飞机飞行状态变化` is true while the aircraft flies | 8 entries (4 true, 4 false): the frames of the flight log files after a change to true have median heights of 3.1 to 8.6 m, after a change to false 0.0 to 0.1 m |
 | `singleFlightEndTime` is the aircraft counter in ms from power-on | the counter at each takeoff command gives one origin per power cycle: 15:34:27.128 to 15:34:27.153 for the 5 takeoffs of one cycle; it runs on across the change from the iOS to the Android phone (the iOS flight seen in the Android log starts at 1,206.4 s and ends at 1,644.1 s of the counter, 2 s and 1 s from the iOS takeoff and landing); after each of the 3 origins the first aircraft data reach the app 19.5, 24.4 and 20.3 s later; while flying the value is the counter now (61 ms off) |
@@ -396,7 +412,7 @@ setting, after a restart, after the step back of a setting and across midnight.
 - `[contract] normalization`: object, basis, result row, quality, source_refs, links and issue fields of Notion
   "JSONL 필드" 7-1; every `unavailable` column has its issue; status rules
 - `[Notion 정규화 규칙 N항목]`: for every observation, the columns the rows re-typed in
-  `tests/notion_normalization.py` give (one entry per mapped field, 107 in all), with the value recomputed in
+  `tests/notion_normalization.py` give (one entry per mapped field, 133 in all), with the value recomputed in
   exact fractions; observations of 그대로 저장 rows must not appear in `normalization.records`
 - `[COMMON] 결과 행 저장`: bases and result rows are inserted into an empty COMMON DB built from
   `database/common/migrations` and must pass its types, CHECKs, triggers and foreign keys
