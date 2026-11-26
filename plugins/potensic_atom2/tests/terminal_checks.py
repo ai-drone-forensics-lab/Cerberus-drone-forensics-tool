@@ -140,7 +140,34 @@ def clock_problem(d):
     return None
 
 
-def check_android_log(recs, raw, union):
+def header_time_problem(d, name, text):
+    """Why a header label record does not carry the time in the name of its log file and the time of the first
+    entry of the file; None when it does. Both are read again here."""
+    caps = {f['field_path']: f for f in values(d, ('captures',))}
+    named, first = (caps.get(path) for path in N.HEADER_TIME)
+    if named is None or first is None:
+        return f'{kind(d)}: header label without {" and ".join(N.HEADER_TIME)}'
+    prefix, digits, suffix = N.LOG_FILE_NAME
+    stem = name[len(prefix):len(name) - len(suffix)]
+    in_name = name.startswith(prefix) and name.endswith(suffix) and len(stem) == digits and stem.isascii() \
+        and stem.isdigit()
+    at = {'entry_attribute': 'name', 'char_start': len(prefix), 'char_end': len(prefix) + digits}
+    if (named['presence'], named.get('value'), named['locator']) != (
+            ('present', stem, at) if in_name else ('missing', None, {'entry_attribute': 'name'})):
+        return f'{kind(d)}: {N.HEADER_TIME[0]} is not the {digits} digits in the name of the log file'
+    entry = ENTRY_A.search(text)
+    if entry is None:
+        return None if first['presence'] == 'missing' else f'{kind(d)}: {N.HEADER_TIME[1]} in a file without entries'
+    clock = CLOCK.match(text, entry.start()).group(0)
+    start = len(text[:entry.start()].encode('utf-8'))
+    where = {'line': text.count('\n', 0, entry.start()) + 1, 'file_byte_start': start,
+             'file_byte_end': start + len(clock)}
+    if (first['presence'], first.get('value'), first['locator']) != ('present', clock, where):
+        return f'{kind(d)}: {N.HEADER_TIME[1]} is not the calendar time the first entry of the file starts with'
+    return None
+
+
+def check_android_log(recs, raw, union, name):
     bad, text = [], raw.decode('utf-8')
     by_kind = collections.Counter(kind(d) for d in recs)
     for cls in N.APP_LOG_CLASSES:
@@ -163,6 +190,9 @@ def check_android_log(recs, raw, union):
         k = kind(d)
         if d['record_ref']['record_kind'] == 'app_log_message' and clock_problem(d):
             bad.append(clock_problem(d))
+            return bad
+        if d['record_ref']['record_kind'] == 'log_header_label' and header_time_problem(d, name, text):
+            bad.append(header_time_problem(d, name, text))
             return bad
         for f in values(d):
             if f['presence'] == 'missing':
@@ -418,7 +448,7 @@ def check_terminal(key, target, recs, raw, reader, acc, notes):
             notes.append(f'{name}: {c} frames of type {t} / {n} B kept as unsupported')
         return bad
     if key == 'android.app_log':
-        return check_android_log(recs, raw, acc.setdefault('union', set()))
+        return check_android_log(recs, raw, acc.setdefault('union', set()), name)
     if key == 'ios.app_log':
         return check_ios_log(recs, raw, acc.setdefault('ios_facts', []))
     if key == 'android.map_db':

@@ -102,10 +102,14 @@ BASIC_GROUPS = ('FlightRevGps', 'FlightRevRecord', 'FlightRevRcValue', 'FlightRe
                 'CamRevVisionTarget', 'CamRevExecuteAIParam', 'FlightRevFlyCtrl', 'ExecuteAIParam', 'CamExecuteType')
 NOTION_PATH_COUNTS = (104, 21, 16)   # "기본 10개 메시지 그룹 104경로와 확장 7개 클래스 21경로", 시각 기준 2개 클래스 16경로
 LOG_CLOCK = 'log_clock'           # 항목 첫 줄 앞의 YYYY-MM-DD hh:mm:ss.mmm
+# 첫 항목 위 줄(머리말)에는 시각이 없다: 로그 파일 이름 APP_LOG_yyyyMMddHHmmss.log의 14자리와 첫 항목의 시각을 같이 읽는다
+HEADER_TIME = ('file_name_clock', 'first_entry_clock')
+LOG_FILE_NAME = ('APP_LOG_', 14, '.log')
 APP_LOG_SPECIAL = {'display_lines': 'list[str]', 'position_text': 'str', 'mode_text': 'str', 'flight_text': 'str',
                    'unlock_text': 'str', 'ai_text': 'str', 'action': 'str', 'code': 'str', 'ai_state_0': 'str',
                    'ai_state_1': 'str', 'event_text': 'str', 'deleteBox': 'str', 'CameraKey': 'str', '发送链路': 'str',
-                   '手机型号': 'str', '系统版本': 'str', 'App版本号': 'str', 'log_clock': 'str'}
+                   '手机型号': 'str', '系统版本': 'str', 'App版本号': 'str', 'log_clock': 'str',
+                   'file_name_clock': 'str', 'first_entry_clock': 'str'}
 STATE_TEXT = {'position_text': 'GPS位置有效', 'mode_text': 'gps模式', 'flight_text': '飞行中', 'unlock_text': '解锁',
               'ai_text': 'AI 执行中'}
 
