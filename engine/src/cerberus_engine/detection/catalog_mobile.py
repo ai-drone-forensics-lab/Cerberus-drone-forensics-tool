@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .capture_checks import (
-    camera_plaintext_check, camera_plaintext_context, capture_media_check, capture_role, hover_csv_acquisition,
+    camera_log_check, camera_log_context, camera_log_signature, capture_media_check, capture_role, hover_csv_acquisition,
 )
 from .catalog_types import Artifact
 from .hover_logs import hover_aircraft_log_check, hover_android_log_check, hover_ios_log_check
@@ -373,13 +373,13 @@ ARTIFACTS = (
         paths=("files/flightlog/*/*-camlinux.bin",),
         names=("*-camlinux.bin",),
         kind="text",
-        evidence={"marker_groups": [["Quick Shot"], ["uav_mode"]]},
-        check=camera_plaintext_check,
-        context_check=camera_plaintext_context(
+        signature=camera_log_signature,
+        check=camera_log_check,
+        context_check=camera_log_context(
             "android", re.compile(r"(?:^|/)files/flightlog/[^/]+/[^/]+-camlinux\.bin$", re.I),
         ),
         context_check_on_unknown=True,
-        requirements=("processing_provenance",),
+        version="2",
     ),
     Artifact(
         "POT08",
@@ -462,13 +462,13 @@ ARTIFACTS = (
         paths=("documents/fcfpvlogsfiles/*-atom-drone/*-camlinux.bin",),
         names=("*-camlinux.bin",),
         kind="text",
-        evidence={"marker_groups": [["Quick Shot"], ["uav_mode"]]},
-        check=camera_plaintext_check,
-        context_check=camera_plaintext_context(
+        signature=camera_log_signature,
+        check=camera_log_check,
+        context_check=camera_log_context(
             "ios", re.compile(r"(?:^|/)documents/fcfpvlogsfiles/[^/]+-atom-drone/[^/]+-camlinux\.bin$", re.I),
         ),
         context_check_on_unknown=True,
-        requirements=("processing_provenance",),
+        version="2",
     ),
     Artifact(
         "POT15",

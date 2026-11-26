@@ -1,4 +1,4 @@
-"""Check capture media roles and externally processed text."""
+"""Check capture media roles and camera logs."""
 
 import re
 from collections.abc import Callable, Iterator
@@ -17,6 +17,12 @@ if TYPE_CHECKING:
 
 _PREFIX = re.compile(rb"^[ \t]*\[(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]:[0-9]{3}\][ \t]+(.+)$", re.M)
 _CAMERA_EVENT = re.compile(rb"\bQuick[ \t]+Shot\b|\buav_mode\b[ \t]*[:=][ \t]*[A-Za-z0-9_-]+", re.I)
+_CAMLINUX_STAMP = re.compile(rb"^(?:\x1b\[m)?\x00?\[(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]:[0-9]{3}\]:", re.M)
+_CAMLINUX_RECORD = re.compile(
+    _CAMLINUX_STAMP.pattern + rb"[ \t]*[A-Za-z_][\w.:-]*\([0-9]+\):[ \t]*[^\x00\r\n \t]", re.M,
+)
+_CAMLINUX_XOR = bytes(value ^ 0x55 for value in range(256))
+_UTF8_BOM = b"\xef\xbb\xbf"
 _MAX_TEXT = 256 * 1024
 _CAPTURE_NAME = re.compile(r"hover_x1pro_[0-9]+\.mp4", re.I)
 _THUMBNAIL_NAME = re.compile(r"hover_x1pro_[0-9]+_still\.jpe?g", re.I)
@@ -25,18 +31,40 @@ _HOVER_CONTAINER = app_container_context("com.zerozerorobotics.hover")
 _HOVER_IDENTITY = settings_check(key_delimiter="=", required_keys=("hover", "board"))
 
 
-def camera_plaintext_check(stream: BinaryIO, _path: Path) -> FormatProbe:
+def camera_log_signature(prefix: bytes) -> bool:
+    return bool(_CAMLINUX_RECORD.search(prefix.removeprefix(_UTF8_BOM)) or _CAMERA_EVENT.search(prefix))
+
+
+def _complete_camera_sample(sample: bytes, limited: bool) -> bytes:
+    return sample[:sample.rfind(b"\n") + 1] if limited else sample
+
+
+def camera_log_check(stream: BinaryIO, _path: Path) -> FormatProbe:
     sample = stream.read(_MAX_TEXT + 1)
     limited = len(sample) > _MAX_TEXT
-    if limited:
-        sample = sample[:sample.rfind(b"\n", 0, _MAX_TEXT) + 1]
+    sample = sample[:_MAX_TEXT]
+    for encoding in ("plaintext", "xor_0x55"):
+        decoded = sample if encoding == "plaintext" else sample.translate(_CAMLINUX_XOR)
+        data = _complete_camera_sample(decoded, limited)
+        text = data.removeprefix(_UTF8_BOM)
+        if not _CAMLINUX_RECORD.match(text):
+            continue
+        lines = [line for line in text.split(b"\n") if line.strip(b"\x00\r\t ")]
+        stamped = sum(_CAMLINUX_STAMP.match(line) is not None for line in lines)
+        if stamped * 10 >= len(lines) * 9:
+            return FormatProbe("text", None, "identified", "Verified CAMLinux camera log records.", details={
+                "encoding": encoding, "sample_limited": limited, "record_offset": len(data) - len(text),
+                "stamped_lines": stamped, "sampled_lines": len(lines),
+            })
+
+    sample = _complete_camera_sample(sample, limited)
     if not sample or b"\0" in sample:
         return FormatProbe(None, None, "unknown", "No complete camera plaintext record was found.")
     try:
         sample.decode("utf-8-sig")
     except UnicodeDecodeError:
         return FormatProbe(None, None, "unknown", "The sample is not valid UTF-8 plaintext.")
-    text = sample.removeprefix(b"\xef\xbb\xbf")
+    text = sample.removeprefix(_UTF8_BOM)
     for record in _PREFIX.finditer(text):
         if _CAMERA_EVENT.search(record[1]):
             return FormatProbe("text", None, "identified", "A bounded timestamped camera event was observed.", details={
@@ -45,20 +73,31 @@ def camera_plaintext_check(stream: BinaryIO, _path: Path) -> FormatProbe:
     return FormatProbe(None, None, "unknown", "No timestamped Quick Shot or uav_mode record was found.")
 
 
-def camera_plaintext_context(platform: str, original_path: re.Pattern[str]) -> Callable[[DetectionContext, FormatProbe], FormatProbe]:
+def camera_log_context(platform: str, original_path: re.Pattern[str]) -> Callable[[DetectionContext, FormatProbe], FormatProbe]:
+    def matches_path(path: str) -> bool:
+        return original_path.search(path.replace("\\", "/").replace("!", "/")) is not None
+
     def verify(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
+        if probe.details.get("encoding") == "xor_0x55":
+            role = context.input_source_metadata.get("input_role")
+            if role in (None, platform) and matches_path(context.original_path):
+                return replace(probe, confirmed_platform=platform)
+            return replace(probe, status="pending", basis="The registered path or input role does not match the encoded camera log.",
+                           details={**probe.details, "hold_kind": "input_evidence"})
         if probe.status == "unknown":
-            if original_path.search(context.original_path.replace("\\", "/")):
-                return replace(probe, status="pending", basis="The original candidate has no verified camera plaintext.",
+            if matches_path(context.original_path):
+                return replace(probe, status="pending", basis="The registered path has no verified CAMLinux records.",
                                details={**probe.details, "hold_kind": "input_evidence"})
             return probe
         matches = [link for link in context.original_links if link.get("original_input_role") == platform
-                   and original_path.search(str(link.get("original_path", "")).replace("\\", "/"))]
-        if not matches:
-            return replace(probe, status="pending", basis="The plaintext is missing a verified original camera-log link.",
+                   and matches_path(str(link.get("original_path", "")))]
+        if not matches or not context.inventory.processing.get("external_processing"):
+            return replace(probe, status="pending", basis="Camera plaintext needs a verified original link and processing method.",
                            details={**probe.details, "hold_kind": "missing_processing_provenance",
                                     "condition_structure_match": not context.original_links})
-        return replace(probe, confirmed_platform=platform, details={**probe.details, "matching_originals": matches})
+        return replace(probe, confirmed_platform=platform, details={
+            **probe.details, "matching_originals": matches, "verified_original_links": list(context.original_links),
+        })
 
     return verify
 
