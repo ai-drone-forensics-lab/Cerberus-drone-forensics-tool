@@ -99,6 +99,7 @@ TEXT_FORMS = {
     ('ios.app_log', '飞机飞行状态变化', 'flight_state'): 'boolean',
     ('ios.app_log', 'cam_msg_0x68_rx', 'request_result'): 'grouped',
     ('android.app_log', 'CamRevExecuteAIParam', 'flight_task'): 'grouped',
+    ('android.app_log', 'CamRevRecord', 'request_result'): 'grouped',
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): 'grouped',
     ('android.camlinux', 'mode_change', 'command_state'): 'grouped',
     ('ios.camlinux', 'mode_change', 'command_state'): 'grouped',

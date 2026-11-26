@@ -3,7 +3,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.7.0'
+MAPPING_VERSION = '0.8.0'
 
 
 @dataclass(frozen=True)
@@ -91,6 +91,14 @@ RULES = (
     _r('android.app_log', 'CameraAiControl', 'command_state', 'ai_state_0', 'ai_state_1',
        keys=('ai_state_0', 'ai_state_1')),
     _r('android.app_log', 'FlightRevFlyCtrl', 'flight_action', 'FlightRevFlyCtrl.ctrl'),
+    # the flight control command the app sends (TAKEOFF, LAND, ...); FlightRevFlyCtrl reports the same control back
+    _r('android.app_log', 'FlightKey', 'request_command', 'FlightKey'),
+    _r('android.app_log', 'FlightKey', 'request_parameters', 'key_value'),
+    # the video recording command the app sends (1 start, 0 stop) and the answer of the camera
+    _r('android.app_log', 'CameraKey_录像', 'request_command', 'CameraKey'),
+    _r('android.app_log', 'CameraKey_录像', 'request_parameters', 'key_value'),
+    _r('android.app_log', 'CamRevRecord', 'request_result', 'CamRevRecord.isStart', 'record_result',
+       keys=('isStart', 'result')),
     # the AI task the camera answered as started; a selection in the UI is not always sent
     _r('android.app_log', 'CamRevExecuteAIParam', 'flight_task', 'CamRevExecuteAIParam.shortVideoParam.executeType.code',
        'CamRevExecuteAIParam.shortVideoParam.executeType.param', keys=('executeType.code', 'executeType.param'),
@@ -98,7 +106,8 @@ RULES = (
     # the calendar time an entry starts with, on the rows of timestamped entries
     *(_r('android.app_log', kind, 'raw_sample_time', 'log_clock') for kind in (
         'FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState', 'CamRevVisionTarget',
-        'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl', 'FlightRevFlyCtrl')),
+        'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl', 'FlightRevFlyCtrl', 'FlightKey', 'CameraKey_录像',
+        'CamRevRecord')),
     _r('android.app_log', 'WarningFragment', 'raw_sample_time', 'log_clock', when=('action', '添加告警')),
     # the lines above the first entry carry no time: the calendar time in the name of the log file
     *(_r('android.app_log', kind, 'raw_sample_time', 'file_name_clock') for kind in ('手机型号', 'App版本号')),

@@ -128,7 +128,7 @@ ROWS = {
        for profile, kinds in (
         ('android.app_log', ('FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState',
                              'CamRevVisionTarget', 'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl',
-                             'FlightRevFlyCtrl', 'WarningFragment')),
+                             'FlightRevFlyCtrl', 'WarningFragment', 'FlightKey', 'CameraKey_录像', 'CamRevRecord')),
         ('ios.app_log', ('phoneType', '飞机飞行状态变化', '告警刷新', 'cam_msg_0x68_tx', 'cam_msg_0x68_rx',
                          'cam_msg_0xCC_rx', 'file_list', 'GalleryData_file_name')),
     ) for kind in kinds},
@@ -206,6 +206,9 @@ android.app_log CamRevExecuteAIParam: request_result flight_task
 ios.app_log cam_msg_0x68_rx: request_result
 android.app_log CameraAiControl: command_state
 android.app_log FlightRevFlyCtrl: flight_action
+android.app_log FlightKey: request_command request_parameters
+android.app_log CameraKey_录像: request_command request_parameters
+android.app_log CamRevRecord: request_result
 android.app_log FlightRevRcValue: control_aileron control_elevator control_throttle control_rudder
 aircraft.media_db media_info_row: media_id file_path media_type
 aircraft.dcim_mp4 dcim_entry: file_name
