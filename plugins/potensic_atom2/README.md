@@ -242,7 +242,7 @@ python -m potensic_atom2.normalization <dir>/<run>.mapped.manifest.json --out <d
 ## COMMON load (stage 4)
 
 `loading.load_file` reads a published final JSONL through its manifest and the mapped manifest next to it and
-stores it in the COMMON DB (`database/common/migrations`, `user_version` 4). The paths are those of Notion
+stores it in the COMMON DB (`database/common/migrations`, `user_version` 5). The paths are those of Notion
 "JSONL과 COMMON DB 대응표"; the storage rules are 3-1, 3-5, 3-6, 4-1 and 4-2 of "정규화 규칙 정리(플러그인 3번)".
 
 - One `common_run` per parsing target (spec 8.6). `source_parse_run_id` is the parsing attempt the caller names

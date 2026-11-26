@@ -101,7 +101,7 @@ TEXT_FORMS = {
 # 통합 명세 9.5와 COMMON 0004: columns whose form the DB checks, and texts it must reject there.
 FORM_CHECKED = {'behavior': ['flight_state'], 'control': ['request_result', 'command_state']}
 OUT_OF_FORM = ['true', 'false', 'True', '{broken', '{a=1}']
-COMMON_VERSION = 4
+COMMON_VERSION = 5          # COMMON 0005 (좌표계 GNSS_NATIVE, SOURCE_LOCAL 추가)까지 적용한 DB
 
 # 대응표: JSON path inside common_run.source_manifest_json -> where the value comes from.
 FILE_PATHS = {'source_file': 'source_file', 'sha256': 'source_sha256', 'container_path': 'container_path',

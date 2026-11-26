@@ -9,7 +9,7 @@ from ..normalization.rules import UNIT_SUFFIXES
 
 LOAD_VERSION = '0.2.0'
 PLUGIN_ID = 'potensic_atom2'
-COMMON_SCHEMA = 4           # PRAGMA user_version of the COMMON DB this loader writes
+COMMON_SCHEMA = 5           # PRAGMA user_version of the COMMON DB this loader writes (migrations 0001 to 0005)
 
 RESULT_TABLES = ('aircraft', 'device', 'time_position', 'behavior', 'control', 'media', 'app_info')
 STRUCTURAL = ('common_run_id', 'source_record_id', 'occurrence', 'observation_role', 'evidence_file_id',
