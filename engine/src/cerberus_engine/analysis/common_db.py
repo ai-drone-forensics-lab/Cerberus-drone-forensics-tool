@@ -53,6 +53,28 @@ RECORD_TIME_COLUMNS = (("time_position", "sample_time_utc_s"), ("behavior", "sam
                        ("control", "event_time_utc_s"))
 
 
+@dataclass(frozen=True, slots=True)
+class PositionRow:
+    """Position and height columns of one time_position row. position_status is not among them: it keeps a
+    manufacturer's text, which the engine does not read."""
+
+    latitude_deg: float | None
+    longitude_deg: float | None
+    position_x_m: float | None
+    position_y_m: float | None
+    height_m: float | None
+    height_ref: str | None
+    pos_basis_id: str | None
+    height_basis_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RecordSamples:
+    """What the time_position rows of one source record say besides its UTC time."""
+
+    positions: tuple[PositionRow, ...] = ()     # distinct rows that carry a position or a height
+
+
 class CommonDb:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -116,6 +138,30 @@ class CommonDb:
         )
         for row in rows:
             yield SourceRecord(*row)
+
+    def record_samples(self, run: CommonRun) -> dict[str, RecordSamples]:
+        """Positions of the time_position rows of a run, by source record."""
+        positions: dict[str, list[PositionRow]] = {}
+        for row in self._db.execute(
+            """SELECT source_record_id, latitude_deg, longitude_deg, position_x_m, position_y_m,
+                      height_m, height_ref, pos_basis_id, height_basis_id
+               FROM time_position WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",
+            (run.common_run_id,),
+        ):
+            record_id = row[0]
+            if any(value is not None for value in row[1:6]):
+                position = PositionRow(*row[1:9])
+                if position not in positions.setdefault(record_id, []):
+                    positions[record_id].append(position)
+        return {record_id: RecordSamples(tuple(found)) for record_id, found in positions.items()}
+
+    def position_frames(self, run: CommonRun) -> dict[str, str]:
+        """coordinate_frame of the position bases of a run, by basis_id."""
+        rows = self._db.execute(
+            "SELECT basis_id, coordinate_frame FROM value_basis WHERE common_run_id = ? AND basis_kind = 'position'",
+            (run.common_run_id,),
+        )
+        return dict(rows.fetchall())
 
     def record_times(self, run: CommonRun) -> dict[str, RecordTimes]:
         """UTC values of the time_position, behavior, control and media rows of a run, by source record."""
