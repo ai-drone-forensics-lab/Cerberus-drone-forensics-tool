@@ -1,24 +1,17 @@
--- SQLite 3.37+ (STRICT) with JSON functions. Enable foreign keys on every connection that opens the common DB.
--- Source: Notion "COMMON DB schema" page (management 3 + results 7 + analysis input 1).
--- References to the Evidence DB (case_ref, source_input_ref, source_parse_run_id, source_file_ref,
--- evidence_file_id) are logical references without FKs. They use the same 16-byte UUID BLOB as the Evidence DB.
--- Composite FKs keep every reference inside one common_run.
--- UTC ISO timestamps end in Z, e.g. 2026-11-23T03:00:00Z or 2026-11-23T03:00:00.123Z.
+-- SQLite 3.37+ (STRICT). Enable foreign keys on every connection that opens the common DB.
+-- Evidence DB references are 16-byte UUID BLOBs without FKs. Timestamps use UTC ISO 8601 text ending in Z.
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 
--- Management -----------------------------------------------------------------
-
--- One mapping/normalization/load run over the output of one Evidence parse_run.
 CREATE TABLE common_run (
     common_run_id         TEXT PRIMARY KEY,
-    case_ref              BLOB NOT NULL CHECK (length(case_ref) = 16),             -- Evidence investigation_case.case_id
+    case_ref              BLOB NOT NULL CHECK (length(case_ref) = 16),
     plugin_id             TEXT NOT NULL,
-    manufacturer          TEXT,                                                     -- manufacturer chosen by the user
+    manufacturer          TEXT,
     parser_version        TEXT NOT NULL,
     mapping_version       TEXT NOT NULL,
     normalization_version TEXT NOT NULL,
-    schema_version        TEXT NOT NULL,                                            -- Common output schema version
+    schema_version        TEXT NOT NULL,
     config_hash           TEXT NOT NULL CHECK (length(config_hash) = 64 AND config_hash NOT GLOB '*[^0-9A-Fa-f]*'),
     run_status            TEXT NOT NULL CHECK (run_status IN ('RUNNING', 'SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED', 'INTERRUPTED')),
     started_at_utc        TEXT NOT NULL
@@ -32,28 +25,27 @@ CREATE TABLE common_run (
                                      AND NOT finished_at_utc GLOB '*[^0-9TZ:.-]*'
                                      AND strftime('%Y-%m-%dT%H:%M:%S', finished_at_utc) IS substr(finished_at_utc, 1, 19)
                                      AND substr(finished_at_utc, 12, 2) <= '23')),
-    source_manifest_json  TEXT NOT NULL                                             -- inputs and files objects keyed by ID
+    source_manifest_json  TEXT NOT NULL
                           CHECK (CASE WHEN json_valid(source_manifest_json)
                                       THEN json_type(source_manifest_json) = 'object'
                                            AND json_type(source_manifest_json, '$.inputs') IS 'object'
                                            AND json_type(source_manifest_json, '$.files') IS 'object'
                                       ELSE 0 END),
-    source_input_ref      BLOB NOT NULL CHECK (length(source_input_ref) = 16),     -- Evidence input_source.input_source_id
-    source_parse_run_id   BLOB NOT NULL CHECK (length(source_parse_run_id) = 16),  -- Evidence parse_run.parse_run_id
+    source_input_ref      BLOB NOT NULL CHECK (length(source_input_ref) = 16),
+    source_parse_run_id   BLOB NOT NULL CHECK (length(source_parse_run_id) = 16),
     CHECK (run_status <> 'RUNNING' OR finished_at_utc IS NULL),
     UNIQUE (common_run_id, source_input_ref)
 ) STRICT;
 
 CREATE INDEX ix_common_run_parse_run ON common_run (source_parse_run_id);
 
--- Location, order and nesting of one source record. Raw text and field values are not stored.
 CREATE TABLE source_record (
     source_record_id    TEXT PRIMARY KEY,
     common_run_id       TEXT NOT NULL,
-    source_input_ref    BLOB NOT NULL CHECK (length(source_input_ref) = 16),       -- Evidence input_source.input_source_id
-    source_file_ref     BLOB NOT NULL CHECK (length(source_file_ref) = 16),        -- Evidence file_entry.file_entry_id
-    parent_record_id    TEXT,                                                       -- parent record in the same run and file
-    platform            TEXT NOT NULL CHECK (platform IN ('aircraft', 'android', 'ios')),   -- acquisition source
+    source_input_ref    BLOB NOT NULL CHECK (length(source_input_ref) = 16),
+    source_file_ref     BLOB NOT NULL CHECK (length(source_file_ref) = 16),
+    parent_record_id    TEXT,
+    platform            TEXT NOT NULL CHECK (platform IN ('aircraft', 'android', 'ios')),
     record_kind         TEXT NOT NULL,
     record_locator      TEXT NOT NULL
                         CHECK (CASE WHEN json_valid(record_locator)
@@ -74,18 +66,16 @@ CREATE TABLE source_record (
 CREATE INDEX ix_source_record_file ON source_record (source_file_ref);
 CREATE INDEX ix_source_record_parent ON source_record (common_run_id, parent_record_id, source_file_ref);
 
--- Definition of one time, position or height basis.
--- unit: time = s, WGS84 = deg, NEU or height = m, WGS84+NEU = deg+m.
 CREATE TABLE value_basis (
     basis_id         TEXT PRIMARY KEY,
     common_run_id    TEXT NOT NULL REFERENCES common_run (common_run_id),
     basis_kind       TEXT NOT NULL,
-    basis_key        TEXT NOT NULL,                                                 -- clock segment, takeoff point or origin within the run
+    basis_key        TEXT NOT NULL,
     unit             TEXT NOT NULL CHECK (unit IN ('s', 'deg', 'm', 'deg+m')),
     time_basis       TEXT CHECK (time_basis IN ('UTC', 'relative')),
     coordinate_frame TEXT CHECK (coordinate_frame IN ('WGS84', 'NEU', 'WGS84+NEU')),
-    reference_key    TEXT,                                                          -- takeoff point or NEU origin
-    anchor_record_id TEXT,                                                          -- NULL for profile-defined bases
+    reference_key    TEXT,
+    anchor_record_id TEXT,
     definition_json  TEXT NOT NULL
                      CHECK (CASE WHEN json_valid(definition_json) THEN json_type(definition_json) = 'object' ELSE 0 END),
     uncertainty_json TEXT
@@ -103,18 +93,6 @@ CREATE TABLE value_basis (
     CHECK (unit NOT IN ('deg', 'deg+m') OR coordinate_frame IS NOT NULL)
 ) STRICT;
 
--- Results --------------------------------------------------------------------
--- Common result attributes on every result table:
---   common_run_id, source_record_id  owning run and source record
---   occurrence                       repeat index inside the source record (inside the key for analysis_input)
---   observation_role                 measured, setting, request, response, metadata, ...
---   evidence_file_id                 Evidence file_entry.file_entry_id; must equal source_record.source_file_ref
---   source_location                  location inside the source used to re-check the value; no raw text
---   quality_json                     per-field state, unit, code system, role and missing reason (seven result tables)
--- An aircraft or device FK stays NULL when the link is not confirmed.
--- Repeated serial numbers or models are not merged by value.
-
--- Aircraft identity observation.
 CREATE TABLE aircraft (
     aircraft_id      TEXT PRIMARY KEY,
     common_run_id    TEXT NOT NULL,
@@ -137,7 +115,6 @@ CREATE TABLE aircraft (
         REFERENCES source_record (common_run_id, source_record_id, source_file_ref)
 ) STRICT;
 
--- Device (phone or tablet) identity observation.
 CREATE TABLE device (
     device_id        TEXT PRIMARY KEY,
     common_run_id    TEXT NOT NULL,
@@ -159,9 +136,6 @@ CREATE TABLE device (
         REFERENCES source_record (common_run_id, source_record_id, source_file_ref)
 ) STRICT;
 
--- Time, elapsed time, position and height with the bases applied.
--- A value needs its basis: time and elapsed values need time_basis_id, latitude/longitude/NEU need
--- pos_basis_id, height_m needs height_basis_id.
 CREATE TABLE time_position (
     position_id       INTEGER PRIMARY KEY,
     common_run_id     TEXT NOT NULL,
@@ -177,7 +151,7 @@ CREATE TABLE time_position (
                       CHECK (CASE WHEN json_valid(quality_json) THEN json_type(quality_json) = 'object' ELSE 0 END),
     aircraft_id       TEXT,
     device_id         TEXT,
-    session_key       TEXT,                                                         -- session range seen in the source
+    session_key       TEXT,
     time_basis_id     TEXT,
     pos_basis_id      TEXT,
     height_basis_id   TEXT,
@@ -187,12 +161,12 @@ CREATE TABLE time_position (
     log_elapsed_s     REAL CHECK (log_elapsed_s >= 0),
     latitude_deg      REAL CHECK (latitude_deg BETWEEN -90 AND 90),
     longitude_deg     REAL CHECK (longitude_deg BETWEEN -180 AND 180),
-    height_m          REAL,                                                         -- height above takeoff, up positive
+    height_m          REAL,
     height_ref        TEXT,
-    position_x_m      REAL,                                                         -- NEU north
-    position_y_m      REAL,                                                         -- NEU east
-    position_z_m      REAL,                                                         -- NEU up
-    local_origin_key  TEXT,                                                         -- reference_key of the NEU basis
+    position_x_m      REAL,
+    position_y_m      REAL,
+    position_z_m      REAL,
+    local_origin_key  TEXT,
     position_status   TEXT,
     satellite_count   INTEGER CHECK (satellite_count >= 0),
     UNIQUE (source_record_id, occurrence),
@@ -214,7 +188,6 @@ CREATE TABLE time_position (
 CREATE INDEX ix_time_position_aircraft ON time_position (common_run_id, aircraft_id);
 CREATE INDEX ix_time_position_device ON time_position (common_run_id, device_id);
 
--- Flight state, attitude, speed, tracking and warning observation.
 CREATE TABLE behavior (
     behavior_id            INTEGER PRIMARY KEY,
     common_run_id          TEXT NOT NULL,
@@ -244,8 +217,8 @@ CREATE TABLE behavior (
     yaw_deg                REAL,
     heading_deg            REAL,
     horizontal_speed_m_s   REAL CHECK (horizontal_speed_m_s >= 0),
-    vertical_speed_m_s     REAL,                                                    -- sign convention in quality_json
-    velocity_x_m_s         REAL,                                                    -- axis convention in quality_json
+    vertical_speed_m_s     REAL,
+    velocity_x_m_s         REAL,
     velocity_y_m_s         REAL,
     velocity_z_m_s         REAL,
     motor_rpm_json         TEXT
@@ -271,7 +244,6 @@ CREATE TABLE behavior (
 CREATE INDEX ix_behavior_aircraft ON behavior (common_run_id, aircraft_id);
 CREATE INDEX ix_behavior_device ON behavior (common_run_id, device_id);
 
--- Request, response, command state and stick input by role.
 CREATE TABLE control (
     control_id                INTEGER PRIMARY KEY,
     common_run_id             TEXT NOT NULL,
@@ -290,8 +262,8 @@ CREATE TABLE control (
     session_key               TEXT,
     time_basis_id             TEXT,
     event_time_utc_s          REAL,
-    link_key                  TEXT,                                                 -- request/response key recorded in the source
-    event_role                TEXT,                                                 -- request, response, input or status observation
+    link_key                  TEXT,
+    event_role                TEXT,
     request_command           TEXT,
     request_parameters_json   TEXT
                               CHECK (request_parameters_json IS NULL
@@ -300,7 +272,7 @@ CREATE TABLE control (
     command_state             TEXT,
     flight_action             TEXT,
     control_source            TEXT,
-    control_aileron           REAL,                                                 -- unit, range and neutral in quality_json
+    control_aileron           REAL,
     control_elevator          REAL,
     control_throttle          REAL,
     control_rudder            REAL,
@@ -318,7 +290,6 @@ CREATE TABLE control (
 CREATE INDEX ix_control_aircraft ON control (common_run_id, aircraft_id);
 CREATE INDEX ix_control_device ON control (common_run_id, device_id);
 
--- Media identity, name, path, type and observed start/end time.
 CREATE TABLE media (
     media_record_id   INTEGER PRIMARY KEY,
     common_run_id     TEXT NOT NULL,
@@ -336,7 +307,7 @@ CREATE TABLE media (
     device_id         TEXT,
     session_key       TEXT,
     time_basis_id     TEXT,
-    media_id          TEXT,                                                         -- numeric IDs as exact decimal strings
+    media_id          TEXT,
     file_name         TEXT,
     file_path         TEXT,
     media_type        TEXT,
@@ -354,7 +325,6 @@ CREATE TABLE media (
 CREATE INDEX ix_media_aircraft ON media (common_run_id, aircraft_id);
 CREATE INDEX ix_media_device ON media (common_run_id, device_id);
 
--- App identifier, version and account observation.
 CREATE TABLE app_info (
     app_info_id      INTEGER PRIMARY KEY,
     common_run_id    TEXT NOT NULL,
@@ -370,8 +340,8 @@ CREATE TABLE app_info (
                      CHECK (CASE WHEN json_valid(quality_json) THEN json_type(quality_json) = 'object' ELSE 0 END),
     device_id        TEXT,
     app_id           TEXT,
-    app_version      TEXT,                                                          -- display version and build code told apart by role
-    account_email    TEXT,                                                          -- observed account, not the pilot's identity
+    app_version      TEXT,
+    account_email    TEXT,
     UNIQUE (source_record_id, occurrence),
     FOREIGN KEY (common_run_id, source_record_id, evidence_file_id)
         REFERENCES source_record (common_run_id, source_record_id, source_file_ref),
@@ -380,15 +350,11 @@ CREATE TABLE app_info (
 
 CREATE INDEX ix_app_info_device ON app_info (common_run_id, device_id);
 
--- Analysis input -------------------------------------------------------------
-
--- One analysis key value handed to the analysis engine. normalized_value_json holds one final
--- value whose JSON type matches value_type. Conclusions go to the analysis DB.
 CREATE TABLE analysis_input (
     analysis_input_id     INTEGER PRIMARY KEY,
     common_run_id         TEXT NOT NULL,
     source_record_id      TEXT NOT NULL,
-    occurrence            INTEGER NOT NULL CHECK (occurrence >= 0),                 -- repeat index inside the same key
+    occurrence            INTEGER NOT NULL CHECK (occurrence >= 0),
     observation_role      TEXT,
     evidence_file_id      BLOB NOT NULL CHECK (length(evidence_file_id) = 16),
     source_location       TEXT NOT NULL
