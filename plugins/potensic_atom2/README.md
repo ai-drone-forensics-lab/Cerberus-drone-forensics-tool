@@ -104,6 +104,79 @@ them. The loader stores the value as `session_key` (stage 4).
 python -m potensic_atom2.parsing <evidence_detected.db> [--out records.jsonl]
 ```
 
+## Mapping (stage 2)
+
+`pipeline.parse_and_map` parses every READY target, maps each record in memory and writes one mapped JSONL
+(`cerberus.mapped.v4`, `normalization` = null) with a manifest. The Evidence DB is only read; `parse_run` rows are
+left to the executor, which finds per-target status, record count, record_seq range and error object in the manifest.
+
+`pipeline.EngineRecords` writes the same two files from the records of the engine's common parser (`plugin.py`):
+`consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
+again; a READY target it has no successful run for is listed as failed with the error code of that run.
+
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 68 Android, 52 iOS
+  rows, 13 of each phone on the CAMLinux camera log). The table has no ids, so `mapping_rule_id` is
+  `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
+- `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
+  repeated field. Raw value, type and encoding are those of the parsed field; rows with several fields give one
+  `component_object` whose names are the ones written in the table. 보류 rows, unmet row conditions, missing or
+  null source fields and fields that could not be read give no observation and one issue each (unread fields point
+  to the parsing error through `cause_issue_ids`). The issue codes are listed in spec 10.4.
+- Record status: `mapped`, `partial` (some observation plus an unread or incomplete source), `unmapped`,
+  `upstream_error` (record not parsed, or every mapped source unread) and `error` (the mapper raised; the line keeps
+  the parsed record).
+- `mapping/jsonl.py`: UTF-8 without BOM, one object per line, LF. Lines go to `<name>.partial`, the file is
+  re-read and compared, then renamed; the manifest (`cerberus.mapped_manifest.v1`, spec 8.6) follows the same way.
+- Android `app_id` comes from the `Package [...]` block of `meta/dumpsys_package.txt` (acquisition metadata).
+- No row is on hold. The rows that were, and what the data showed for each:
+  - RemoteID argument → `aircraft_sn`: the argument in the probe result (`1910F141510ETNHC4LRL`) equals `dsn` in
+    all 11 flight file headers of both phones and `flightsn` in `map.db`.
+  - `FlightRevRecord.singleFlightEndTime` → `raw_boot_elapsed`: an aircraft counter in ms from power-on (see the
+    normalization section).
+  - `unlock_text` → `motor_state`: `解锁` is shown in exactly the 3,105 state entries that show `飞行中`, `起飞中` or
+    `飞行中着陆中-降落中` and in no other. The text is stored as it is.
+  - `ai_text` → `tracking_state`: `AI 执行中` is shown in four runs that start and end with the `AI_START` /
+    `AI_PROGRESS` and `IDLE` changes of `CameraAiControl`, and 789 of its 791 entries have a vision target entry
+    with a box within 2 s (21 of the 8,535 other entries).
+  - `CamExecuteType_UI` → `flight_task` is replaced by the answer of the camera: `flight_task` takes
+    `shortVideoParam.executeType` of a `CamRevExecuteAIParam` entry whose `isSuccess` is true. The UI chose type 9
+    twice and 6 once; type 9 was never requested. The 5 requests (types 0, 0, 6, 0, 6) each have an answer with the
+    same type within 0.2 s, and the two answers of type 6 open the two `AI_PROGRESS` runs.
+  - iOS `fly_mode_item` → `flight_mode`: the value `Fly_GPS_Mode` names one of the three modes the Android state
+    entries show (`gps模式` 3,945, `光流模式` 5,360, `姿态模式` 21; each entry shows exactly one).
+  - iOS `flight_msg_0x020A` with `subMsgID` 4 → `flight_action`: each of the 4 takeoffs of the iOS log is preceded
+    3.4 to 3.8 s earlier by one whose fifth body byte (offset 4) is 1, and one landing 23 s earlier by one where it is 3.
+  - `发送链路` → `control_source` is not mapped. Its only value is `RC` (5 entries): the phone reaches the aircraft
+    through the remote controller (USB AOA link), so the value names the link of the command, not who issued it.
+- `aircraft_model` (`aircraft.model`) comes from `makermodel` of the iOS `identiferModel.data` media record
+  (`Potensic ATOM 2`) and of the Android `map.db` `localfileitem` rows (null in the test set). The source names
+  the model nowhere else: the SD media DB has no such column and the MP4 files name only `Potensic VIDEO`. The
+  flight file headers carry a type code (`dt` 179), which is not mapped.
+- CAMLinux camera log, the same 13 rows on both phones (each with `raw_sample_time` ← `time_prefix`). The Quick
+  Shot lines were compared with the GNSS track and the app logs of the same flights:
+  - `uav_mode.mode` → `flight_substate` (`manual_flying`, `landing`, `go_home`).
+  - `shot_state` `pos(x, y, z)` → `raw_position_x/y/z`: the aircraft in metres north, east and down of a local
+    origin. On the 3 files with Quick Shot data (1,543 lines) x minus the GNSS north offset and y minus the east
+    offset stay constant within 0.3 to 1.2 m (sd), z plus the height above the takeoff point is -0.06 m (sd 0.05
+    to 0.11). The origin lies within 3 m of each takeoff point; all flights took off from about the same place,
+    so the data do not tell the takeoff point from the home or power-on point.
+  - `shot_state` `trk` → `target_detection_state`: 1 on the 1,466 lines whose box has a size, 0 on the 77 lines
+    whose box is 0 x 0; it turns 0 right after `Tracking lost!` / `Lost tracking` and 1 after `is on track`.
+  - `sync_state.mode` → `tracking_state`: the Quick Shot mode the flight controller confirms, 9 (tracking the
+    selected target; the app shows `AI_START`) or 6 (the shot of `executeType` 6 running; `AI_PROGRESS`).
+  - `mode_change` `before`, `after` → `command_state` (grouped): `Change mode 9 to: 6`, 0.07 to 0.83 s from the
+    app's request of type 6 (3 of 3).
+  - `app_request.sender` → `control_source`: every `Receive APP mode:M, parameters:P0, P1` (5 of 5) has a request
+    of the app with the same mode and parameters 0.08 to 0.96 s away (Android `executeType`/`param1`/`param2`,
+    iOS `cam_msg_0x68`), so `APP` names the issuer of the request.
+  - `ned`, `stop_signal` and `ekf_ready` are parsed and not mapped (no row).
+- `model` is `Atom2` for aircraft inputs, the app flight logs and the camera logs, null for app data that does not
+  identify the aircraft (`parsing/profiles.py`). `analysis_observations` is always empty: no analysis key is registered for Atom2.
+
+```
+python -m potensic_atom2.pipeline <evidence_detected.db> --out <dir> [--run-id ID]
+```
+
 ## Test set and harness
 
 The test set is kept outside the repo (real acquisitions). Point the harness at it with `--testset` or
@@ -161,3 +234,20 @@ target, reads the target of a symbolic link from the decoder context, reads the 
 Android log file as a field located in the file name, and reads a camera log from its encoded bytes and from a
 plain copy. `tests/test_camera_log.py` checks the date of a camera log line: from the file name, after a clock
 setting, after a restart, after the step back of a setting and across midnight.
+
+`tests/mapping_harness.py` (same options) runs `parse_and_map` on every fixture and checks:
+
+- `[run]`, `[file] JSONL과 manifest`: all READY targets parsed; UTF-8, LF, no duplicate keys or blank lines; hash,
+  size, count and target record ranges equal the manifest; no `.partial` left
+- `[contract] JSONL 필드`: the 17 top-level fields, observation and issue objects, id uniqueness, status rules
+- `[stage 1 preserved]`: `record_ref` and `parsed_snapshot` of every line equal a fresh parse of the same target
+- `[Notion 매핑표 N행]`: per record, the observations equal what the table re-typed in `tests/notion_mapping.py`
+  gives; nothing outside the 넣음 rows is mapped; every 보류 row leaves an issue with its reason
+- `[Notion 예시]`: the two example records of the Notion page (PTSC_0014.SRT lines 677-679, iOS 10.txt frame 2261)
+- `[rerun]`: the same run id gives a byte-identical file
+- `[engine records]`: the records as the common parser hands them over, fed to `EngineRecords`, give a file
+  byte-identical to the direct run; a target that is not fed and has no successful run is listed as failed
+- `[damaged] ...`: unread source values, a cut frame, a failing wire checksum, an input that stops and a mapper
+  that raises; only the affected line changes and it carries the expected status
+
+`tests/test_mapping.py` runs all fixtures.
