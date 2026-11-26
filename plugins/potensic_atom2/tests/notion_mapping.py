@@ -5,7 +5,7 @@
 # 보류 text. Several fields in one row form one value; the names after '=' are the component names.
 
 COMMON_FIELDS = (
-    'aircraft_sn device_model raw_sample_time raw_boot_elapsed raw_flight_elapsed raw_log_elapsed raw_latitude '
+    'aircraft_sn aircraft_model device_model raw_sample_time raw_boot_elapsed raw_flight_elapsed raw_log_elapsed raw_latitude '
     'raw_longitude raw_altitude raw_position_x raw_position_y raw_position_z raw_position_status '
     'raw_satellite_count flight_mode flight_state flight_substate flight_task motor_state on_ground roll pitch yaw '
     'heading horizontal_speed vertical_speed velocity_x velocity_y velocity_z motor_rpm tracking_state '
@@ -29,7 +29,7 @@ SCHEMA_VERSION = 'cerberus.mapped.v4'
 A = 'aircraft'
 ROWS = {
     'aircraft': [
-        ('aircraft.probe_result', 'remoteid_process', 'remoteid_arg', 'aircraft_sn', '기체 일련번호인지 확인 전'),
+        ('aircraft.probe_result', 'remoteid_process', 'remoteid_arg', 'aircraft_sn', None),
         ('aircraft.srt', 'state_sample', 'cue_start', 'raw_log_elapsed', None),
         ('aircraft.srt', 'state_sample', 'gps_lat', 'raw_latitude', None),
         ('aircraft.srt', 'state_sample', 'gps_lng', 'raw_longitude', None),
@@ -64,14 +64,13 @@ ROWS = {
         ('android.app_log', 'FlightRevRcValue', 'FlightRevRcValue.leftRockerLeftRight', 'control_rudder', None),
         ('android.app_log', 'FlightRevRecord', 'FlightRevRecord.singleFlightDuration', 'raw_flight_elapsed', None),
         ('android.app_log', 'FlightRevRecord', 'FlightRevRecord.yaw', 'yaw', None),
-        ('android.app_log', 'FlightRevRecord', 'FlightRevRecord.singleFlightEndTime', 'raw_boot_elapsed',
-         '종료 시계 값이 부팅 후 경과시간인지 확인 전'),
+        ('android.app_log', 'FlightRevRecord', 'FlightRevRecord.singleFlightEndTime', 'raw_boot_elapsed', None),
         ('android.app_log', 'FlightRevState', 'position_text', 'raw_position_status', None),
         ('android.app_log', 'FlightRevState', 'mode_text', 'flight_mode', None),
         ('android.app_log', 'FlightRevState', 'flight_text', 'flight_state', None),
         ('android.app_log', 'FlightRevState', 'display_lines', 'on_ground', None),
-        ('android.app_log', 'FlightRevState', 'unlock_text', 'motor_state', '잠금 해제와 모터 작동의 관계 확인 전'),
-        ('android.app_log', 'FlightRevState', 'ai_text', 'tracking_state', 'AI 실행 표시와 추적 상태의 관계 확인 전'),
+        ('android.app_log', 'FlightRevState', 'unlock_text', 'motor_state', None),
+        ('android.app_log', 'FlightRevState', 'ai_text', 'tracking_state', None),
         ('android.app_log', 'CamRevVisionTarget',
          'CamRevVisionTarget.trackTarget.bboxes[].x=x, CamRevVisionTarget.trackTarget.bboxes[].y=y, '
          'CamRevVisionTarget.trackTarget.bboxes[].width=width, CamRevVisionTarget.trackTarget.bboxes[].height=height',
@@ -81,13 +80,12 @@ ROWS = {
         ('android.app_log', 'CameraKey',
          'ExecuteAIParam.executeType.code=executeType.code, ExecuteAIParam.executeType.param=executeType.param, '
          'ExecuteAIParam.param1=param1, ExecuteAIParam.param2=param2', 'request_parameters', None),
-        ('android.app_log', 'CameraKey', '发送链路', 'control_source', '전송 경로가 제어 출처인지 확인 전'),
         ('android.app_log', 'CamRevExecuteAIParam', 'CamRevExecuteAIParam.isSuccess', 'request_result', None),
         ('android.app_log', 'CameraAiControl', 'ai_state_0=ai_state_0, ai_state_1=ai_state_1', 'command_state', None),
         ('android.app_log', 'FlightRevFlyCtrl', 'FlightRevFlyCtrl.ctrl', 'flight_action', None),
-        ('android.app_log', 'CamExecuteType_UI',
-         'CamExecuteType.code=CamExecuteType.code, CamExecuteType.param=CamExecuteType.param', 'flight_task',
-         'UI 선택과 실제 수행의 연결 확인 전'),
+        ('android.app_log', 'CamRevExecuteAIParam',
+         'CamRevExecuteAIParam.shortVideoParam.executeType.code=executeType.code, '
+         'CamRevExecuteAIParam.shortVideoParam.executeType.param=executeType.param', 'flight_task', None),
         # 항목 첫 줄 앞의 시각(log_clock)
         ('android.app_log', 'FlightRevGps', 'log_clock', 'raw_sample_time', None),
         ('android.app_log', 'FlightRevRcValue', 'log_clock', 'raw_sample_time', None),
@@ -107,6 +105,7 @@ ROWS = {
         ('android.map_db', 'localfileitem_row', 'localfileitem.localabspath', 'file_path', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.mediatype', 'media_type', None),
         ('android.map_db', 'localfileitem_row', 'localfileitem.capturetime', 'media_endtime', None),
+        ('android.map_db', 'localfileitem_row', 'localfileitem.makermodel', 'aircraft_model', None),
         ('android.mmkv', 'mmkv_entry', 'key_login_account', 'account_email', None),
         ('android.dumpsys_package', 'package_block', 'Package', 'app_id', None),
     ],
@@ -147,12 +146,12 @@ ROWS = {
         ('ios.app_log', 'file_list', 'file_list[].mediatype', 'media_type', None),
         ('ios.app_log', 'file_list', 'file_list[].timeinfo', 'media_endtime', None),
         ('ios.app_log', 'GalleryData_file_name', 'file_basename', 'file_name', None),
-        ('ios.app_log', '点击飞机校准', 'fly_mode_item', 'flight_mode', 'UI 항목 값이 비행 모드인지 확인 전'),
-        ('ios.app_log', 'flight_msg_0x020A_rx', 'subMsgID=subMsgID, body=body', 'flight_action',
-         'subMsgID 4의 동작 의미 확인 전'),
+        ('ios.app_log', '点击飞机校准', 'fly_mode_item', 'flight_mode', None),
+        ('ios.app_log', 'flight_msg_0x020A_rx', 'subMsgID=subMsgID, body=body', 'flight_action', None),
         ('ios.preferences', 'preference_property', 'accountUserInfo.mail', 'account_email', None),
         ('ios.container_metadata', 'container_metadata', 'MCMMetadataIdentifier', 'app_id', None),
         ('ios.identifer_model', 'media_record', 'identifer', 'media_id', None),
+        ('ios.identifer_model', 'media_record', 'makermodel', 'aircraft_model', None),
     ],
 }
 # Row conditions of the "행" column that the record kind alone does not express.
@@ -160,8 +159,10 @@ ROW_CONDITIONS = {
     ('android.app_log', 'WarningFragment', 'warning_event'): ('action', '添加告警'),
     ('android.app_log', 'WarningFragment', 'raw_sample_time'): ('action', '添加告警'),
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): ('subMsgID', '4'),
+    ('android.app_log', 'CamRevExecuteAIParam', 'flight_task'): ('CamRevExecuteAIParam.isSuccess', True),
 }
-NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 55, 'ios': 38}   # rows above (CAMLinux rows are not parsed yet)
+NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 55, 'ios': 39}   # rows above (CAMLinux rows are not parsed yet;
+                                                                 # rows marked 넣지 않음 are not listed)
 
 # Examples written in the Notion page (5. JSONL 전달 구조): locator -> {common field: raw value}.
 EXAMPLES = {

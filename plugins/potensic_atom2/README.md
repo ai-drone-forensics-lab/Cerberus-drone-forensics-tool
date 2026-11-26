@@ -102,7 +102,7 @@ left to the executor, which finds per-target status, record count, record_seq ra
 `consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
 again; a READY target it has no successful run for is listed as failed with the error code of that run.
 
-- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 55 Android, 38 iOS
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 55 Android, 39 iOS
   rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
 - `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
@@ -116,6 +116,30 @@ again; a READY target it has no successful run for is listed as failed with the 
 - `mapping/jsonl.py`: UTF-8 without BOM, one object per line, LF. Lines go to `<name>.partial`, the file is
   re-read and compared, then renamed; the manifest (`cerberus.mapped_manifest.v1`, spec 8.6) follows the same way.
 - Android `app_id` comes from the `Package [...]` block of `meta/dumpsys_package.txt` (acquisition metadata).
+- No row is on hold. The rows that were, and what the data showed for each:
+  - RemoteID argument → `aircraft_sn`: the argument in the probe result (`1910F141510ETNHC4LRL`) equals `dsn` in
+    all 11 flight file headers of both phones and `flightsn` in `map.db`.
+  - `FlightRevRecord.singleFlightEndTime` → `raw_boot_elapsed`: an aircraft counter in ms from power-on (see the
+    normalization section).
+  - `unlock_text` → `motor_state`: `解锁` is shown in exactly the 3,105 state entries that show `飞行中`, `起飞中` or
+    `飞行中着陆中-降落中` and in no other. The text is stored as it is.
+  - `ai_text` → `tracking_state`: `AI 执行中` is shown in four runs that start and end with the `AI_START` /
+    `AI_PROGRESS` and `IDLE` changes of `CameraAiControl`, and 789 of its 791 entries have a vision target entry
+    with a box within 2 s (21 of the 8,535 other entries).
+  - `CamExecuteType_UI` → `flight_task` is replaced by the answer of the camera: `flight_task` takes
+    `shortVideoParam.executeType` of a `CamRevExecuteAIParam` entry whose `isSuccess` is true. The UI chose type 9
+    twice and 6 once; type 9 was never requested. The 5 requests (types 0, 0, 6, 0, 6) each have an answer with the
+    same type within 0.2 s, and the two answers of type 6 open the two `AI_PROGRESS` runs.
+  - iOS `fly_mode_item` → `flight_mode`: the value `Fly_GPS_Mode` names one of the three modes the Android state
+    entries show (`gps模式` 3,945, `光流模式` 5,360, `姿态模式` 21; each entry shows exactly one).
+  - iOS `flight_msg_0x020A` with `subMsgID` 4 → `flight_action`: each of the 4 takeoffs of the iOS log is preceded
+    3.4 to 3.8 s earlier by one whose fifth body byte (offset 4) is 1, and one landing 23 s earlier by one where it is 3.
+  - `发送链路` → `control_source` is not mapped. Its only value is `RC` (5 entries): the phone reaches the aircraft
+    through the remote controller (USB AOA link), so the value names the link of the command, not who issued it.
+- `aircraft_model` (`aircraft.model`) comes from `makermodel` of the iOS `identiferModel.data` media record
+  (`Potensic ATOM 2`) and of the Android `map.db` `localfileitem` rows (null in the test set). The source names
+  the model nowhere else: the SD media DB has no such column and the MP4 files name only `Potensic VIDEO`. The
+  flight file headers carry a type code (`dt` 179), which is not mapped.
 - `model` is `Atom2` for aircraft inputs and the app flight logs, null for app data that does not identify the
   aircraft (`parsing/profiles.py`). `analysis_observations` is always empty: no analysis key is registered for Atom2.
 

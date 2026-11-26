@@ -4,7 +4,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.5.0'
+MAPPING_VERSION = '0.6.0'
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,8 @@ _BOX_KEYS = ('x', 'y', 'width', 'height')
 
 RULES = (
     # ---- 2. 기체 ----
-    _r('aircraft.probe_result', 'remoteid_process', 'aircraft_sn', 'remoteid_arg', hold='기체 일련번호인지 확인 전'),
+    # the RemoteID argument is the serial number in the headers of the phone flight files of the same aircraft
+    _r('aircraft.probe_result', 'remoteid_process', 'aircraft_sn', 'remoteid_arg'),
     _r('aircraft.srt', 'state_sample', 'raw_log_elapsed', 'cue_start'),
     _r('aircraft.srt', 'state_sample', 'raw_latitude', 'gps_lat'),
     _r('aircraft.srt', 'state_sample', 'raw_longitude', 'gps_lng'),
@@ -72,29 +73,29 @@ RULES = (
     _r('android.app_log', 'FlightRevRcValue', 'control_rudder', _RC + 'leftRockerLeftRight'),
     _r('android.app_log', 'FlightRevRecord', 'raw_flight_elapsed', _REC + 'singleFlightDuration'),
     _r('android.app_log', 'FlightRevRecord', 'yaw', _REC + 'yaw'),
-    _r('android.app_log', 'FlightRevRecord', 'raw_boot_elapsed', _REC + 'singleFlightEndTime',
-       hold='종료 시계 값이 부팅 후 경과시간인지 확인 전'),
+    # ms counter of the aircraft from power-on: the end of the flight the entry reports (now, while it flies)
+    _r('android.app_log', 'FlightRevRecord', 'raw_boot_elapsed', _REC + 'singleFlightEndTime'),
     _r('android.app_log', 'FlightRevState', 'raw_position_status', 'position_text'),
     _r('android.app_log', 'FlightRevState', 'flight_mode', 'mode_text'),
     _r('android.app_log', 'FlightRevState', 'flight_state', 'flight_text'),
     # the lines the entry shows tell whether the aircraft is off the ground; normalization reads them
     _r('android.app_log', 'FlightRevState', 'on_ground', 'display_lines'),
-    _r('android.app_log', 'FlightRevState', 'motor_state', 'unlock_text', hold='잠금 해제와 모터 작동의 관계 확인 전'),
-    _r('android.app_log', 'FlightRevState', 'tracking_state', 'ai_text',
-       hold='AI 실행 표시와 추적 상태의 관계 확인 전'),
+    _r('android.app_log', 'FlightRevState', 'motor_state', 'unlock_text'),
+    _r('android.app_log', 'FlightRevState', 'tracking_state', 'ai_text'),
     _r('android.app_log', 'CamRevVisionTarget', 'target_bbox', *(_BOX_A + k for k in _BOX_KEYS), keys=_BOX_KEYS),
     _r('android.app_log', 'WarningFragment', 'warning_event', 'code', when=('action', '添加告警')),
     _r('android.app_log', 'CameraKey', 'request_command', 'CameraKey'),
     _r('android.app_log', 'CameraKey', 'request_parameters', 'ExecuteAIParam.executeType.code',
        'ExecuteAIParam.executeType.param', 'ExecuteAIParam.param1', 'ExecuteAIParam.param2',
        keys=('executeType.code', 'executeType.param', 'param1', 'param2')),
-    _r('android.app_log', 'CameraKey', 'control_source', '发送链路', hold='전송 경로가 제어 출처인지 확인 전'),
     _r('android.app_log', 'CamRevExecuteAIParam', 'request_result', 'CamRevExecuteAIParam.isSuccess'),
     _r('android.app_log', 'CameraAiControl', 'command_state', 'ai_state_0', 'ai_state_1',
        keys=('ai_state_0', 'ai_state_1')),
     _r('android.app_log', 'FlightRevFlyCtrl', 'flight_action', 'FlightRevFlyCtrl.ctrl'),
-    _r('android.app_log', 'CamExecuteType_UI', 'flight_task', 'CamExecuteType.code', 'CamExecuteType.param',
-       keys=('CamExecuteType.code', 'CamExecuteType.param'), hold='UI 선택과 실제 수행의 연결 확인 전'),
+    # the AI task the camera answered as started; a selection in the UI is not always sent
+    _r('android.app_log', 'CamRevExecuteAIParam', 'flight_task', 'CamRevExecuteAIParam.shortVideoParam.executeType.code',
+       'CamRevExecuteAIParam.shortVideoParam.executeType.param', keys=('executeType.code', 'executeType.param'),
+       when=('CamRevExecuteAIParam.isSuccess', True)),
     # the calendar time an entry starts with, on the rows of timestamped entries
     *(_r('android.app_log', kind, 'raw_sample_time', 'log_clock') for kind in (
         'FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState', 'CamRevVisionTarget',
@@ -107,6 +108,7 @@ RULES = (
     _r('android.map_db', 'localfileitem_row', 'file_path', 'localfileitem.localabspath'),
     _r('android.map_db', 'localfileitem_row', 'media_type', 'localfileitem.mediatype'),
     _r('android.map_db', 'localfileitem_row', 'media_endtime', 'localfileitem.capturetime'),
+    _r('android.map_db', 'localfileitem_row', 'aircraft_model', 'localfileitem.makermodel'),
     _r('android.mmkv', 'mmkv_entry', 'account_email', 'key_login_account'),
     _r('android.dumpsys_package', 'package_block', 'app_id', 'Package'),
 
@@ -141,12 +143,15 @@ RULES = (
     _r('ios.app_log', 'file_list', 'media_type', 'file_list[].mediatype'),
     _r('ios.app_log', 'file_list', 'media_endtime', 'file_list[].timeinfo'),
     _r('ios.app_log', 'GalleryData_file_name', 'file_name', 'file_basename'),
-    _r('ios.app_log', '点击飞机校准', 'flight_mode', 'fly_mode_item', hold='UI 항목 값이 비행 모드인지 확인 전'),
+    _r('ios.app_log', '点击飞机校准', 'flight_mode', 'fly_mode_item'),
+    # subMsgID 4 carries the takeoff (fifth body byte 1) and landing (3) commands sent before the flight state changes
     _r('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action', 'subMsgID', 'body', keys=('subMsgID', 'body'),
-       hold='subMsgID 4의 동작 의미 확인 전', when=('subMsgID', '4')),
+       when=('subMsgID', '4')),
     _r('ios.preferences', 'preference_property', 'account_email', 'accountUserInfo.mail'),
     _r('ios.container_metadata', 'container_metadata', 'app_id', 'MCMMetadataIdentifier'),
     _r('ios.identifer_model', 'media_record', 'media_id', 'identifer'),
+    # the maker and model the camera of the aircraft writes into its media
+    _r('ios.identifer_model', 'media_record', 'aircraft_model', 'makermodel'),
 )
 
 BY_KIND = {}
