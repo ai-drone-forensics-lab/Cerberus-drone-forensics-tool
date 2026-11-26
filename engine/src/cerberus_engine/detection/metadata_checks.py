@@ -29,6 +29,7 @@ _PROTO_TOKEN = re.compile(
     r"\s+|\#[^\r\n]*|[A-Za-z_]\w*|(?:[-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)|"
     r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'|[{}<>:\[\],;.]|."
 )
+_PROTO_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -62,26 +63,29 @@ def _key_value_lines(text: str, delimiter: str, required: tuple[str, ...]) -> di
 
 
 def _prototxt_fields(text: str, required: tuple[tuple[str, ...], ...]) -> dict | None:
-    tokens = [match[0] for match in _PROTO_TOKEN.finditer(text) if not (match[0][0].isspace() or match[0][0] == "#")]
     stack: list[tuple[str, str]] = []
-    fields: set[tuple[str, ...]] = set()
-    for index, token in enumerate(tokens):
+    remaining = set(required)
+    max_depth = max(map(len, required), default=0)
+    name_before_previous = previous = ""
+    for match in _PROTO_TOKEN.finditer(text):
+        token = match[0]
+        if token[0].isspace() or token[0] == "#":
+            continue
         if token in ("{", "<"):
-            name = index - 1
-            if name >= 0 and tokens[name] == ":":
-                name -= 1
-            if name < 0 or not re.fullmatch(r"[A-Za-z_]\w*", tokens[name]):
+            name = name_before_previous if previous == ":" else previous
+            if not _PROTO_IDENTIFIER.fullmatch(name):
                 return None
-            stack.append((tokens[name], "}" if token == "{" else ">"))
-            fields.add(tuple(field for field, _ in stack))
+            stack.append((name, "}" if token == "{" else ">"))
+            if remaining and len(stack) <= max_depth:
+                remaining.discard(tuple(field for field, _ in stack))
         elif token in ("}", ">"):
             if not stack or stack.pop()[1] != token:
                 return None
-        elif token == ":" and 0 < index < len(tokens) - 1:
-            name, value = tokens[index - 1], tokens[index + 1]
-            if re.fullmatch(r"[A-Za-z_]\w*", name) and value not in ("{", "<", "}", ">", ":", ";", ","):
-                fields.add((*[field for field, _ in stack], name))
-    if stack or any(field not in fields for field in required):
+        elif (remaining and previous == ":" and len(stack) < max_depth and token not in (":", ";", ",")
+              and _PROTO_IDENTIFIER.fullmatch(name_before_previous)):
+            remaining.discard((*[field for field, _ in stack], name_before_previous))
+        name_before_previous, previous = previous, token
+    if stack or remaining:
         return None
     return {"matched_paths": [".".join(field) for field in required]}
 
@@ -221,13 +225,18 @@ def application_session_check(package: str) -> Callable[[BinaryIO, Path], Format
     def check(stream: BinaryIO, _path: Path) -> FormatProbe:
         data = stream.read(_LIMIT + 1)
         value = _load_json(data) if len(data) <= _LIMIT else None
-        if isinstance(value, dict) and value.get("app_identifier") == package:
+        app = isinstance(value, dict) and value.get("app_identifier") == package
+        device = _has_types(value, {"build_model": str})
+        if app and device:
+            return FormatProbe("json", None, "pending", "The JSON matches both app and device session metadata.",
+                               details={"condition_structure_match": True})
+        if app:
             matched = [key for key, expected in version_fields.items() if _has_types(value, {key: expected})]
             return FormatProbe(
                 "json", None, "identified", "Typed app session metadata has the expected package identifier.",
                 details={"metadata_role": "stored_app_session_metadata", "matched_keys": ["app_identifier", *matched]},
             )
-        if _has_types(value, {"build_model": str}):
+        if device and "app_identifier" not in value:
             return FormatProbe(
                 "json", None, "identified", "The JSON contains a typed session device property.",
                 details={"metadata_role": "stored_crash_session_device", "matched_keys": ["build_model"]},
@@ -247,8 +256,9 @@ def session_device_context(package: str) -> Callable[[DetectionContext, FormatPr
     def confirm(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
         if probe.details.get("metadata_role") != "stored_crash_session_device":
             return probe
-        directory = _path_parts(context.original_path)[:-1]
-        if len(directory) >= 3 and directory[-3] == "open-sessions" and directory[-1] == "native":
+        parts = _path_parts(context.original_path)
+        directory = parts[:-1]
+        if len(parts) >= 4 and parts[-4] == "open-sessions" and parts[-2:] == ("native", "device.json"):
             current = context.inventory.files[context.file_id]
             siblings = [
                 item for item in context.inventory.files.values()

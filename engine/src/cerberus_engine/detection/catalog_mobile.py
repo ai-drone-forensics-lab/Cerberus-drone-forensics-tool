@@ -2,11 +2,15 @@
 
 import re
 from dataclasses import replace
+from pathlib import Path
+from typing import BinaryIO
 
 from .capture_checks import (
     camera_plaintext_check, camera_plaintext_context, capture_media_check, capture_role, hover_csv_acquisition,
 )
 from .catalog_types import Artifact
+from .hover_logs import hover_aircraft_log_check, hover_android_log_check, hover_ios_log_check
+from .hover_ulog import hover_ulog_check
 from .metadata_checks import (
     app_container_context, application_session_check, inventory_namespaces, json_member_array_check, plist_array_check,
     plist_preferences_check, session_device_context, settings_check, timed_caption_check,
@@ -22,6 +26,17 @@ from .tracking_settings import tracking_settings_check, tracking_settings_signat
 
 
 _HOVER_PACKAGE = "com.zerozerorobotics.hover"
+_HOVER_SETTINGS = settings_check(key_delimiter="=", required_keys=("hover", "board"),
+                                 prototxt_paths=(("unit_info", "version"), ("captain_trajectory_settings",)))
+_HOVER_PREFERENCES = plist_preferences_check(
+    embedded_key="UserInfoModel", embedded_fields={"email": str},
+    preference_groups=({"loginAccount": str},), container_identifier=_HOVER_PACKAGE, identify_variant=True,
+)
+_HOVER_SESSION_CONTEXT = session_device_context(_HOVER_PACKAGE)
+_HOVER_SESSION_VARIANTS = {
+    "stored_app_session_metadata": "stored_app",
+    "stored_crash_session_device": "stored_device",
+}
 _ATOM_ANDROID = "com.ipotensic.atom"
 _ATOM_IOS = "com.ipotensic.potensiceve"
 _ATOM_DUMPSYS_HEADER = re.compile(
@@ -35,6 +50,30 @@ _URL_CACHE_TABLES = {
 }
 _ATOM_IOS_CONTEXT = app_container_context(_ATOM_IOS)
 _TRACKING_YAML_KEYS = ("model_parameters", "tracker_configs", "state_configs")
+
+
+def _hover_settings_check(stream: BinaryIO, path: Path) -> FormatProbe:
+    probe = _HOVER_SETTINGS(stream, path)
+    if probe.status == "identified":
+        variant = "serial" if probe.format == "text" else "trajectory_settings"
+        return replace(probe, details={**probe.details, "format_variant": variant})
+    return probe
+
+
+def _hover_preferences_check(stream: BinaryIO, path: Path) -> FormatProbe:
+    probe = _HOVER_PREFERENCES(stream, path)
+    if probe.status == "identified" and "format_variant" not in probe.details:
+        return replace(probe, status="pending", basis="The plist matches both preferences and container metadata.",
+                       details={**probe.details, "condition_structure_match": True})
+    return probe
+
+
+def _hover_session_context(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
+    checked = _HOVER_SESSION_CONTEXT(context, probe)
+    variant = _HOVER_SESSION_VARIANTS.get(checked.details.get("metadata_role"))
+    if checked.status == "identified" and variant is not None:
+        return replace(checked, details={**checked.details, "format_variant": variant})
+    return checked
 
 
 def _native_signature(prefix: bytes) -> bool:
@@ -99,15 +138,17 @@ ARTIFACTS = (
         evidence={"topics": [
             "sensor_gps", "drone_fusion", "fusion_gps", "sensor_motor", "control_captain", "RCRecvInfo", "TrackerFrame",
         ]},
-        pending="The minimum topic combination and field signatures for an FFC log are unverified.",
+        check=hover_ulog_check("ffc"),
+        version="2",
     ),
     Artifact(
         "HOV02",
-        paths=("captain_log/captain.1.ulg", "captain_log/captain.1.ulg.zip/captain.1.ulg"),
-        names=("captain.1.ulg",),
+        paths=("captain_log/captain.[0-9]*.ulg", "captain_log/captain.[0-9]*.ulg.zip/captain.[0-9]*.ulg"),
+        names=("captain.[0-9]*.ulg",),
         kind="ulog",
         evidence={"topics": ["RCRecvInfo", "TrackerFrame", "TrackerFusionInfo"]},
-        pending="The minimum topic combination and field signatures for a Captain log are unverified.",
+        check=hover_ulog_check("captain"),
+        version="2",
     ),
     Artifact(
         "HOV03",
@@ -122,11 +163,8 @@ ARTIFACTS = (
         names=("control_engine.log", "captain.log", "track_manager.log", "exception_manager.log", "camera_service.log"),
         kind="text",
         signature=lambda prefix: b"[" in prefix and b"] [" in prefix and b"]:" in prefix,
-        check=log_header_check(
-            r"^\[[^\]]+ \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[[^\]\|]+\|[^\]]+\]:\s*\S",
-            "elapsed_wall_clock_level_module",
-        ),
-        pending="The minimum message grammar for distinguishing the individual aircraft logs is unverified.",
+        check=hover_aircraft_log_check,
+        version="2",
     ),
     Artifact(
         "HOV04",
@@ -142,8 +180,8 @@ ARTIFACTS = (
         names=("hover.sn", "captain_trajectory_settings.prototxt"),
         kind="text",
         evidence={"marker_groups": [["hover", "board"], ["unit_info", "captain_trajectory_settings"]]},
-        check=settings_check(key_delimiter="=", required_keys=("hover", "board"),
-                             prototxt_paths=(("unit_info", "version"), ("captain_trajectory_settings",))),
+        check=_hover_settings_check,
+        version="2",
     ),
     Artifact(
         "HOV06",
@@ -159,11 +197,8 @@ ARTIFACTS = (
         names=("*_android_mx.log",),
         kind="text",
         evidence={"marker_groups": [["cn.zerozero.proto.h130."], ["BaseApplication"]]},
-        check=log_header_check(
-            r"(?:\bcn\.zerozero\.proto\.h130\.[A-Za-z_$][\w.$]*|\bBaseApplication)[ \t]*[:=]?[ \t]*[({]",
-            "android_application_wrapper_prefix",
-        ),
-        pending="Class-specific wrapper bodies and the minimum BaseApplication JSON schema are unverified.",
+        check=hover_android_log_check,
+        version="2",
     ),
     Artifact(
         "HOV08",
@@ -180,11 +215,8 @@ ARTIFACTS = (
         names=("[0-9]*.log",),
         kind="text",
         evidence={"marker_groups": [["<H130PB"]]},
-        check=log_header_check(
-            r"^\[?\d{2}:[0-5]\d:[0-5]\d\.\d{3}\]?[ \t]+[^\r\n]*<H130PB[\w]+ 0[xX][\da-fA-F]+>:[ \t]*\{",
-            "ios_timestamped_objc_wrapper_prefix",
-        ),
-        pending="The minimum class-specific H130PB body structures are unverified.",
+        check=hover_ios_log_check,
+        version="2",
     ),
     Artifact(
         "HOV10",
@@ -192,10 +224,10 @@ ARTIFACTS = (
         names=("com.zerozerorobotics.hover.plist", ".com.apple.mobile_container_manager.metadata.plist"),
         kind="plist",
         evidence={"key_groups": [["UserInfoModel"], ["loginAccount"], ["MCMMetadataIdentifier"]]},
-        check=plist_preferences_check(embedded_key="UserInfoModel", embedded_fields={"email": str},
-                                      preference_groups=({"loginAccount": str},), container_identifier=_HOVER_PACKAGE),
+        check=_hover_preferences_check,
         context_check=app_container_context(_HOVER_PACKAGE),
         note="Container MCMMetadataIdentifier is separate from the account preferences.",
+        version="2",
     ),
     Artifact(
         "HOV11",
@@ -232,7 +264,7 @@ ARTIFACTS = (
         kind="json",
         evidence={"key_groups": [["app_identifier", "version_name", "version_code"], ["build_model"]]},
         check=application_session_check(_HOVER_PACKAGE),
-        context_check=session_device_context(_HOVER_PACKAGE),
+        context_check=_hover_session_context,
         companions=(CompanionRule(None, "session_app", True, "SAME_CRASH_SESSION",
                                   verified_file_key="companion_app_file_id"),),
         input_check=inventory_namespaces(
@@ -240,6 +272,7 @@ ARTIFACTS = (
         ),
         note="The directory names provide extraction namespace observations.",
         entry_types=("file", "directory"),
+        version="2",
     ),
     Artifact(
         "HOV14",
@@ -263,7 +296,7 @@ ARTIFACTS = (
         kind="media",
         evidence={"formats": ["jpeg", "png", "webp", "mp4"]},
         check=capture_media_check,
-        context_check=capture_role, version="3",
+        context_check=capture_role, version="4",
     ),
     Artifact(
         "POT01",

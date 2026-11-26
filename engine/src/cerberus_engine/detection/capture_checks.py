@@ -109,7 +109,7 @@ def capture_role(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
         return replace(probe, status="pending", basis="The media header matches, but the acquisition role is unverified.",
                        details={**probe.details, "condition_structure_match": False, "hold_kind": "input_evidence"})
     return replace(probe, basis="The media header matches its registered acquisition location and role.",
-                   details={**probe.details, "mime": mime, "media_role": role})
+                   details={**probe.details, "mime": mime, "media_role": role, "format_variant": platform})
 
 
 def _registered_ancestors(context: DetectionContext, file: "InventoryFile") -> Iterator["InventoryFile"]:
