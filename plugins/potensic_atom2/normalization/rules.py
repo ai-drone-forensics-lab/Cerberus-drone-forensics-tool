@@ -20,7 +20,7 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.5.0'
+NORMALIZATION_VERSION = '0.6.0'
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
@@ -53,7 +53,8 @@ TP, BEHAVIOR, CONTROL, MEDIA = 'time_position', 'behavior', 'control', 'media'
 
 # 4-3: common field -> (table, column).
 COLUMNS = {
-    'aircraft_sn': ('aircraft', 'serial_number'), 'device_model': ('device', 'model'),
+    'aircraft_sn': ('aircraft', 'serial_number'), 'aircraft_model': ('aircraft', 'model'),
+    'device_model': ('device', 'model'),
     'raw_sample_time': (TP, 'sample_time_utc_s'), 'raw_boot_elapsed': (TP, 'boot_elapsed_s'),
     'raw_flight_elapsed': (TP, 'flight_elapsed_s'), 'raw_log_elapsed': (TP, 'log_elapsed_s'),
     'raw_latitude': (TP, 'latitude_deg'), 'raw_longitude': (TP, 'longitude_deg'), 'raw_altitude': (TP, 'height_m'),
@@ -138,8 +139,11 @@ FILE_NAME_UTC = Basis('file_name_clock', 'time', 's', 'UTC seconds of the lines 
                       'log: the calendar time in the name of the log file, minus the UTC offset an entry of the '
                       'same log file gives for the phone clock', time_basis='UTC', origin='zone_entry',
                       extra=(('clock', 'wall clock of the phone that wrote the log'),))
+BOOT_ELAPSED = Basis('boot_elapsed', 'time', 's', 'seconds since the aircraft was powered on, for the power cycle '
+                     'the entry reports; the counter starts again at each power-on', time_basis='relative',
+                     origin='power_on', extra=(('clock', 'millisecond counter of the aircraft'),))
 BASES = (WGS84, TAKEOFF, MEDIA_ELAPSED, CAMERA_UTC, VIDEO_UTC, FRAME_UTC, FLIGHT_ELAPSED, TAKEOFF_ENTRY,
-         ENTRY_UTC, PHONE_UTC, FILE_NAME_UTC)
+         ENTRY_UTC, PHONE_UTC, FILE_NAME_UTC, BOOT_ELAPSED)
 
 
 @dataclass(frozen=True)
@@ -420,6 +424,14 @@ RULES = {
     _AREC + 'raw_flight_elapsed': (
         Target(TP, 'flight_elapsed_s', DIRECT, 'integer', unit='s', basis=FLIGHT_ELAPSED, limits=(0, None),
                context=(('origin', 'flight_start'),)),),
+    # 2-2: singleFlightEndTime is the aircraft counter in ms from power-on at the end of the flight the entry
+    # reports (the counter now, while it flies). 0 means no flight since power-on. Its origin is another one than
+    # the one of flight_elapsed_s, so it forms a row of its own.
+    _AREC + 'raw_boot_elapsed': (
+        Target(TP, 'boot_elapsed_s', CONVERT, 'integer', divisor=1000, unit='s', basis=BOOT_ELAPSED,
+               limits=(0, None), apart='boot', blank=0,
+               context=(('source_form', 'integer, ms of the aircraft counter'), ('divisor', 1000),
+                        ('origin', 'power_on'))),),
 }
 
 # 2-2: the calendar time an app log entry starts with. A FlightRevRecord entry already gives the seconds since
