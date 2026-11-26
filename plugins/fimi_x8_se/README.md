@@ -42,3 +42,7 @@ final = normalize_mapped_handoff(mapped.mapped_manifest, final_dir)
 ```
 
 The normalizer verifies the mapped artifact and selected parse runs before adding the `normalization` object to each eligible record. The final directory carries the sealed inputs and final JSONL so the loader can verify the handoff. An SDK sibling linked by a verified mobile session match carries the evidence in `normalization.session_link`.
+
+## Common loading
+
+Load the final manifest into the open case with the [Common loader](COMMON_LOADING.md). To run all three stages from prepared targets in one call, use `plugins.fimi_x8_se.engine_flow.process_prepared_inputs`.
