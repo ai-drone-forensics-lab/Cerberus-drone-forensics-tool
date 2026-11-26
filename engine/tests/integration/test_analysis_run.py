@@ -1,11 +1,12 @@
 """Analysis run on a COMMON DB built from the repository migrations.
 
-Run row and base records, step 0 (acquisition), step 1 (record time), step 2 (position check)
-and step 3 (sessions, identifiers).
+Run row and base records, step 0 (acquisition), step 1 (record time), step 2 (position check),
+step 3 (sessions, identifiers) and step 6 (tracks).
 """
 
 import hashlib
 import json
+import math
 import sqlite3
 import sys
 import tempfile
@@ -213,7 +214,8 @@ class AnalysisRunTest(EngineCase):
         self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.2.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
-        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "identity"})
+        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "identity",
+                                                  "track"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -229,7 +231,7 @@ class AnalysisRunTest(EngineCase):
         ])
         for table in ("time_basis", "flight_session", "session_link", "identity"):  # no on_ground, keys or identifiers
             self.assertEqual(self.rows(f"SELECT count(*) FROM {table}"), [(0,)], table)
-        self.assertEqual((summary.sessions, summary.identities), ({}, {}))
+        self.assertEqual((summary.sessions, summary.identities, summary.track_points), ({}, {}, 0))
 
     def test_only_runs_with_rows_are_read_and_of_two_loads_the_later_one(self):
         c = self.common
@@ -345,6 +347,21 @@ class AnalysisRunTest(EngineCase):
         with self.assertRaises(AnalysisError) as raised:
             run_analysis(self.common.path, newer)
         self.assertEqual(raised.exception.code, "UNSUPPORTED_VERSION")
+
+    def test_a_later_run_does_not_touch_the_rows_of_an_earlier_one(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        c.sample(run, c.record(run, "a1", "aircraft"), 10.0, lat=37.0, lon=127.0, key="K")
+        first = self.analyse()
+        snapshot = ("SELECT 'record', record_id, session_id, segment_no, utc_s, lat FROM norm_record WHERE analysis_run_id = ?1 "
+                    "UNION ALL SELECT 'session', session_id, takeoff_record_id, NULL, start_utc_s, lon_scale "
+                    "FROM flight_session WHERE analysis_run_id = ?1")
+        before = self.rows(snapshot, first.analysis_run_id)
+        second = self.analyse(previous_run_id=first.analysis_run_id)
+        self.assertEqual(len(before), 2)
+        self.assertEqual(self.rows(snapshot, first.analysis_run_id), before)
+        self.assertEqual(self.rows("SELECT analysis_run_id, count(*) FROM flight_session GROUP BY 1"),
+                         [(first.analysis_run_id, 1), (second.analysis_run_id, 1)])
 
 
 class PositionTest(EngineCase):
@@ -591,6 +608,158 @@ class IdentityTest(EngineCase):
         self.assertEqual(summary.identities, {"aircraft": 2, "account": 1, "device": 1, "app": 1})
 
 
+class TrackTest(EngineCase):
+    def test_track_segments_and_takeoff_and_landing_points(self):
+        c = self.common
+        run = c.run("run-android")
+        log = lambda name: c.record(run, name, "android")  # noqa: E731
+        gps = lambda name, utc_s, lat, **more: c.sample(run, log(name), utc_s, role="Gps", lat=lat,  # noqa: E731
+                                                        lon=None if lat is None else 127.0, **more)
+        c.sample(run, c.record(run, "f0", "android", file_ref=FILE_2), 98.0, key="F")     # the key widens the session
+        c.sample(run, c.record(run, "f1", "android", file_ref=FILE_2), 131.0, key="F")
+        self.state(run, "st0", "android", 99.0, False)
+        gps("p0", 99.5, 37.0, height=0.0, height_ref="takeoff_relative")
+        self.state(run, "st1", "android", 100.0, True)
+        gps("p1", 101.0, 37.001, height=2.0, height_ref="takeoff_relative")
+        gps("p2", 102.0, 37.002, height=4.0, height_ref="takeoff_relative")
+        gps("p3", 103.0, None, height=5.0, height_ref="takeoff_relative")     # no position: the line breaks
+        gps("p4", 104.0, 37.004, height=6.0, height_ref="takeoff_relative")
+        c.sample(run, log("local"), 105.0, role="Vio", x=1.0, y=1.0)          # the track keeps to GNSS
+        gps("p5", 112.0, 37.005, height=99.0, height_ref="weird")             # 8 s later; height of unknown reference
+        gps("p6", 113.0, 37.006)
+        gps("q", 115.0, 37.008)                                               # written before p-late
+        gps("p-late", 114.5, 37.007)
+        self.state(run, "st2", "android", 129.0, True)
+        gps("p7", 129.5, 37.009, height=1.0, height_ref="takeoff_relative")
+        self.state(run, "st3", "android", 130.0, False)
+        gps("p8", 140.0, 37.02)                                               # after the session
+
+        summary = self.analyse()
+
+        ids = self.record_ids()
+        self.assertEqual(self.rows("SELECT source_record_id, segment_no, break_before FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY utc_s"), [
+            ("p0", 0, None), ("p1", 0, None), ("p2", 0, None), ("p4", 1, "missing"), ("p5", 2, "gap"), ("p6", 2, None),
+            ("p-late", 2, None), ("q", 3, "time_reverse"), ("p7", 4, "gap"),
+        ])
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE break_before IS NOT NULL AND segment_no IS NULL"),
+                         [(0,)])
+        session = self.rows("SELECT track_pos_kind, takeoff_record_id, landing_record_id, lon_scale, bounds "
+                            "FROM flight_session")
+        self.assertEqual(len(session), 1)
+        kind, takeoff, landing, lon_scale, bounds = session[0]
+        self.assertEqual((kind, takeoff, landing), ("gnss", ids["p0"], ids["p7"]))
+        lats = [37.0, 37.001, 37.002, 37.004, 37.005, 37.006, 37.007, 37.008, 37.009]
+        self.assertAlmostEqual(lon_scale, math.cos(math.radians(sum(lats) / len(lats))), places=12)
+        bounds = json.loads(bounds)
+        axis, mean_lat, m_per_deg = bounds.pop("axis_m"), bounds.pop("mean_lat"), bounds.pop("m_per_deg")
+        self.assertEqual(bounds, {"lat": [37.0, 37.009], "lon": [127.0, 127.0], "alt_m": [0.0, 6.0],
+                                  "height_ref": "relative", "observation_role": "Gps",
+                                  "other_streams": [{"pos_kind": "vio", "observation_role": "Vio", "records": 1}]})
+        self.assertAlmostEqual(mean_lat, sum(lats) / len(lats), places=12)
+        self.assertAlmostEqual(m_per_deg, math.pi * 6_371_000 / 180, places=9)
+        self.assertEqual(axis["lon"], 0.0)                                    # one longitude: no width
+        self.assertAlmostEqual(axis["lat"], 0.009 * math.pi * 6_371_000 / 180, places=6)
+        self.assertEqual(axis["alt"], 6.0)
+        self.assertEqual(summary.track_points, 9)
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE alt_record_id IS NOT NULL"), [(0,)])
+
+    def test_no_point_when_no_track_record_is_near_the_transition(self):
+        c = self.common
+        run = c.run("run-android")
+        self.state(run, "st0", "android", 99.0, False)
+        self.state(run, "st1", "android", 100.0, True)
+        c.sample(run, c.record(run, "p1", "android"), 105.0, role="Gps", lat=37.0, lon=127.0)
+        self.state(run, "st2", "android", 110.0, True)
+        self.state(run, "st3", "android", 111.0, False)
+        self.analyse()
+        self.assertEqual(self.rows("SELECT track_pos_kind, takeoff_record_id, landing_record_id FROM flight_session"),
+                         [("gnss", None, None)])
+
+    def test_the_point_is_the_track_record_nearest_to_the_transition_within_a_second(self):
+        c = self.common
+        run = c.run("run-android")
+        gps = lambda name, utc_s: c.sample(run, c.record(run, name, "android"), utc_s, role="Gps", lat=37.0, lon=127.0)  # noqa: E731
+        self.state(run, "st0", "android", 99.0, False)
+        self.state(run, "st1", "android", 100.0, True)       # takeoff at 100.0
+        gps("after", 100.3)                                  # the only record near it comes after it
+        gps("later", 100.9)
+        gps("early", 119.0)                                  # 1.0 s before the landing: still taken
+        self.state(run, "st2", "android", 119.5, True)
+        self.state(run, "st3", "android", 120.0, False)      # landing at 120.0
+        gps("late", 121.2)                                   # 1.2 s after it: too far, and farther than early
+        self.analyse()
+        ids = self.record_ids()
+        self.assertEqual(self.rows("SELECT takeoff_record_id, landing_record_id FROM flight_session"),
+                         [(ids["after"], ids["early"])])
+
+    def test_a_local_position_is_not_drawn(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        new = lambda name: c.record(run, name, "aircraft")  # noqa: E731
+        c.sample(run, new("v1"), 10.0, key="V", x=0.0, y=0.0, height=0.0, height_ref="local")
+        c.sample(run, new("v2"), 11.0, key="V", x=1.0, y=2.0, height=1.5, height_ref="local")
+        c.sample(run, new("v3"), 12.0, key="V", x=0.5, y=-1.0, frame="NEU2")
+
+        self.analyse()
+
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE pos_kind = 'vio' AND pos_status = 'valid'"),
+                         [(3,)])                                              # usable positions, but local ones
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE segment_no IS NOT NULL"), [(0,)])
+        self.assertEqual(self.rows("SELECT track_pos_kind, lon_scale, bounds FROM flight_session"), [(None, None, None)])
+
+    def test_the_height_axis_takes_heights_of_one_reference(self):
+        c = self.common
+        run = c.run("run-ios")
+        for n, (height, ref) in enumerate([(2.0, "takeoff_relative"), (4.0, "takeoff_relative"), (3.0, "takeoff_relative"),
+                                            (120.0, "msl"), (130.0, "msl"), (50.0, "weird")]):
+            c.sample(run, c.record(run, f"g{n}", "ios"), 10.0 + n, key="K", role="Gps", lat=37.0, lon=127.0 + n * 1e-4,
+                     height=height, height_ref=ref)
+        self.analyse()
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
+        self.assertEqual((bounds["height_ref"], bounds["alt_m"], bounds["axis_m"]["alt"]), ("relative", [2.0, 4.0], 2.0))
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE segment_no IS NOT NULL"), [(6,)])
+
+    def test_equal_height_references_are_chosen_by_name(self):
+        c = self.common
+        run = c.run("run-ios")
+        for n, (height, ref) in enumerate([(120.0, "msl"), (2.0, "takeoff_relative")]):
+            c.sample(run, c.record(run, f"g{n}", "ios"), 10.0 + n, key="K", role="Gps", lat=37.0, lon=127.0,
+                     height=height, height_ref=ref)
+        self.analyse()
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
+        self.assertEqual((bounds["height_ref"], bounds["alt_m"]), ("msl", [120.0, 120.0]))
+
+    def test_the_axis_lengths_follow_the_mean_latitude(self):
+        c = self.common
+        run = c.run("run-ios")
+        points = [(37.0, 127.0), (37.01, 127.02), (37.005, 127.01)]
+        for n, (lat, lon) in enumerate(points):
+            c.sample(run, c.record(run, f"g{n}", "ios"), 10.0 + n, key="K", role="Gps", lat=lat, lon=lon)
+        self.analyse()
+        lon_scale, bounds = self.rows("SELECT lon_scale, bounds FROM flight_session")[0]
+        bounds = json.loads(bounds)
+        theta = math.radians(sum(lat for lat, _ in points) / len(points))
+        per_degree = math.pi * 6_371_000 / 180                               # C = pi R / 180
+        self.assertAlmostEqual(lon_scale, math.cos(theta), places=12)
+        self.assertAlmostEqual(bounds["axis_m"]["lon"], 0.02 * per_degree * math.cos(theta), places=6)
+        self.assertAlmostEqual(bounds["axis_m"]["lat"], 0.01 * per_degree, places=6)
+        self.assertIsNone(bounds["axis_m"]["alt"])
+        self.assertIsNone(bounds["height_ref"])
+        # 2D: height / width = (latitude range / longitude range) / cos(theta)
+        self.assertAlmostEqual(bounds["axis_m"]["lat"] / bounds["axis_m"]["lon"], (0.01 / 0.02) / math.cos(theta),
+                               places=9)
+
+    def test_a_session_without_a_usable_position_has_no_track(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        c.sample(run, c.record(run, "v1", "aircraft"), 10.0, key="V", lat=0.0, lon=0.0)
+        c.sample(run, c.record(run, "v2", "aircraft"), 11.0, key="V", height=3.0, height_ref="takeoff_relative")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT track_pos_kind, lon_scale, bounds FROM flight_session"), [(None, None, None)])
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE segment_no IS NOT NULL"), [(0,)])
+
+
 class MissingValueTest(EngineCase):
     """What the engine does when a COMMON value is missing, partial or in a form it does not read (spec 11.11)."""
 
@@ -666,6 +835,65 @@ class MissingValueTest(EngineCase):
             self.motor(coded, name, "aircraft", utc_s, value)
         summary = self.analyse()
         self.assertEqual(summary.sessions, {})                                  # no key, no state read: no session
+
+    def test_a_session_with_two_position_streams_draws_its_track_from_one(self):
+        c = self.common
+        run = c.run("run-android")
+        for n in range(8):                                                       # the flight file: 8 fixes
+            c.sample(run, c.record(run, f"f{n}", "android"), 100.0 + n, key="K", role="FlightFile",
+                     lat=37.0 + n * 0.0001, lon=127.0)
+        for n in range(5):                                                       # the app log: 5 fixes, 10 m east
+            c.sample(run, c.record(run, f"a{n}", "android", file_ref=FILE_2), 100.5 + n, key="K", role="AppGps",
+                     lat=37.0 + n * 0.0001, lon=127.0001)
+        self.analyse()
+        tracked = {name for name, segment in self.rows("SELECT source_record_id, segment_no FROM norm_record")
+                   if segment is not None}
+        self.assertEqual(tracked, {f"f{n}" for n in range(8)})
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
+        self.assertEqual((bounds["observation_role"], bounds["other_streams"], bounds["lon"]),
+                         ("FlightFile", [{"pos_kind": "gnss", "observation_role": "AppGps", "records": 5}], [127.0, 127.0]))
+
+    def test_a_gnss_track_lists_the_local_streams_it_leaves_out(self):
+        c = self.common
+        run = c.run("run-ios")
+        for n in range(4):                                                       # the app log: GNSS
+            c.sample(run, c.record(run, f"g{n}", "ios"), 100.0 + n, key="K", role="AppGps", lat=37.0, lon=127.0)
+        for n in range(6):                                                       # a camera log: local NEU
+            c.sample(run, c.record(run, f"v{n}", "ios", file_ref=FILE_2), 100.2 + n, key="K", role="shot_state",
+                     x=float(n), y=0.0)
+        c.sample(run, c.record(run, "v-axis", "ios", file_ref=FILE_2), 106.2, key="K", role="shot_state",
+                 x=9.0, frame="WGS84")                                           # axis unknown: not counted
+        self.analyse()
+        tracked = {name for name, segment in self.rows("SELECT source_record_id, segment_no FROM norm_record")
+                   if segment is not None}
+        self.assertEqual(tracked, {f"g{n}" for n in range(4)})                   # fewer, but GNSS comes first
+        track_kind, bounds = self.rows("SELECT track_pos_kind, bounds FROM flight_session")[0]
+        self.assertEqual((track_kind, json.loads(bounds)["other_streams"]),
+                         ("gnss", [{"pos_kind": "vio", "observation_role": "shot_state", "records": 6}]))
+        position = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
+        self.assertNotIn("x_m", position)                                        # the bounds are the GNSS track's
+
+    def test_equal_streams_are_chosen_by_name(self):
+        from cerberus_engine.analysis.track import track_stream
+        c = self.common
+        run = c.run("run-ios")
+        for role in ("B", "A", None):
+            for n in range(3):
+                c.sample(run, c.record(run, f"{role}{n}", "ios"), 10.0 + n, key="K", role=role, lat=37.0, lon=127.0)
+        self.analyse()
+        self.assertEqual(json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["other_streams"],
+                         [{"pos_kind": "gnss", "observation_role": "B", "records": 3},
+                          {"pos_kind": "gnss", "observation_role": None, "records": 3}])
+        empty = track_stream([])
+        self.assertEqual((empty.kind, empty.records, empty.others), (None, [], []))
+
+    def test_a_track_with_one_stream_lists_no_other(self):
+        c = self.common
+        run = c.run("run-ios")
+        for n in range(3):
+            c.sample(run, c.record(run, f"g{n}", "ios"), 10.0 + n, key="K", role="AppGps", lat=37.0, lon=127.0)
+        self.analyse()
+        self.assertEqual(json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["other_streams"], [])
 
     def test_records_without_a_source_sequence_follow_the_numbered_ones(self):
         c = self.common

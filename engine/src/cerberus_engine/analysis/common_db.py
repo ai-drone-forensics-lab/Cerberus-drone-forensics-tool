@@ -72,6 +72,7 @@ class PositionRow:
 class RecordSamples:
     """What the time_position rows of one source record say besides its UTC time."""
 
+    roles: tuple[str, ...] = ()                 # observation roles of the rows
     positions: tuple[PositionRow, ...] = ()     # distinct rows that carry a position or a height
     elapsed: tuple[str, float] | None = None    # first elapsed time of the record: column name and seconds
 
@@ -141,29 +142,33 @@ class CommonDb:
             yield SourceRecord(*row)
 
     def record_samples(self, run: CommonRun) -> dict[str, RecordSamples]:
-        """Positions and elapsed times of the time_position rows of a run, by source record."""
+        """Roles, positions and elapsed times of the time_position rows of a run, by source record."""
+        roles: dict[str, list[str]] = {}
         positions: dict[str, list[PositionRow]] = {}
         elapsed: dict[str, tuple[str, float]] = {}
         for row in self._db.execute(
-            """SELECT source_record_id, latitude_deg, longitude_deg, position_x_m, position_y_m,
+            """SELECT source_record_id, observation_role, latitude_deg, longitude_deg, position_x_m, position_y_m,
                       height_m, height_ref, pos_basis_id, height_basis_id,
                       boot_elapsed_s, log_elapsed_s, flight_elapsed_s
                FROM time_position WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",
             (run.common_run_id,),
         ):
-            record_id = row[0]
-            if any(value is not None for value in row[1:6]):
-                position = PositionRow(*row[1:9])
+            record_id, role = row[0], row[1]
+            if role is not None and role not in roles.setdefault(record_id, []):
+                roles[record_id].append(role)
+            if any(value is not None for value in row[2:7]):
+                position = PositionRow(*row[2:10])
                 if position not in positions.setdefault(record_id, []):
                     positions[record_id].append(position)
             if record_id not in elapsed:
-                for column, value in zip(("boot_elapsed_s", "log_elapsed_s", "flight_elapsed_s"), row[9:12]):
+                for column, value in zip(("boot_elapsed_s", "log_elapsed_s", "flight_elapsed_s"), row[10:13]):
                     if value is not None:
                         elapsed[record_id] = (column, value)
                         break
         return {
-            record_id: RecordSamples(tuple(positions.get(record_id, ())), elapsed.get(record_id))
-            for record_id in positions.keys() | elapsed.keys()
+            record_id: RecordSamples(tuple(roles.get(record_id, ())), tuple(positions.get(record_id, ())),
+                                     elapsed.get(record_id))
+            for record_id in roles.keys() | positions.keys() | elapsed.keys()
         }
 
     def position_frames(self, run: CommonRun) -> dict[str, str]:
