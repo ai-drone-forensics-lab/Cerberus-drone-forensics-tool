@@ -24,9 +24,8 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   The id and revision of each profile key are in `profile_ids.py` at the package root.
   Detection is done by the engine. It writes the targets with the profile id in `parsing_target.profile_key` and
   the revision in `profile_version` (spec 5.5), and `targets_from_db` finds the profile by that id. A target
-  without a profile of this plugin (NULL, or BLOCKED) is not parsed. The engine's detection of the CAMLinux camera
-  logs (POT07, POT14) still waits for an externally decrypted text and holds the `.bin` files as BLOCKED; they
-  reach the plugin once the detection recognises the encoded file (`camlinux.py`).
+  without a profile of this plugin (NULL, or BLOCKED) is not parsed. The engine's detection recognises the encoded
+  CAMLinux camera logs (POT07, POT14) and hands the `.bin` files over as READY targets; `camlinux.py` reads them.
 - `file_access.py`: reads the files of a target. `DfvfsReader` opens `file_entry.vfs_path_spec` through dfVFS and
   holds the opened file systems for the whole run, so nested containers are not opened again for every file.
   `EngineReader` reads an Evidence DB written by the engine: content from the working copy at
@@ -116,9 +115,9 @@ engine/.venv/Scripts/python -I plugins/potensic_atom2/tests/parsing_harness.py -
 
 The test set DBs hold the parsing targets but were built before spec 5.5, so `profile_key` is NULL there.
 `tests/engine_targets.py` gives every harness a copy in which `profile_key` and `profile_version` are filled the way
-the engine's detection leaves them: the profile of a target by the path of its primary file. The CAMLinux targets,
-BLOCKED in the test set DBs, are marked READY with their profile there, as a detection that recognises the
-encoded file leaves them. Exit code of a harness:
+the engine's detection leaves them: the profile of a target by the path of its primary file. The CAMLinux targets
+are BLOCKED in the test set DBs, which were built before the engine recognised the encoded file; the copy marks
+them READY with their profile, as the engine's detection leaves them now. Exit code of a harness:
 0 all pass, 1 any FAIL, 2 only TODO left.
 
 `tests/parsing_harness.py` reads `evidence_detected.db`, parses every READY target twice

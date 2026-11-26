@@ -15,8 +15,8 @@ PREFIX = 'potensic.atom2.'
 REVISION = '1'
 
 # The CAMLinux camera logs are BLOCKED in the test set DBs: the detection of that time waited for an externally
-# decrypted text. The plugin reads the .bin file itself (XOR 0x55), so the copy marks those targets READY with the
-# CAMLinux profile, as a detection that recognises the encoded file leaves them.
+# decrypted text. The engine now recognises the encoded .bin file and the plugin reads it itself (XOR 0x55), so the
+# copy marks those targets READY with the CAMLinux profile, as the engine's detection leaves them now.
 CAMERA_LOG_PATHS = [(re.compile(pattern), profile) for pattern, profile in (
     ('storage/emulated/0/Android/data/com\\.ipotensic\\.atom/files/FlightLog/[^/]+/[^/]+-CAMLinux\\.bin$',
      'android.camlinux'),
