@@ -7,7 +7,7 @@ from typing import Callable
 from .. import profile_ids
 from . import aircraft, android, framelog, ios
 
-PARSER_VERSION = '0.3.0'
+PARSER_VERSION = '0.4.0'
 PLUGIN_ID = 'potensic_atom2'
 MANUFACTURER = 'Potensic'
 ATOM2 = 'Atom2'
@@ -21,6 +21,9 @@ class Profile:
     # Aircraft model written to the JSONL `model` field. App data that does not identify the aircraft stays None
     # ("앱 자료에서 기체가 확인되지 않으면 null"); the app flight logs follow the Notion Atom2 mapping example.
     model: str | None = None
+    # One file of this profile is one session of the source: a flight log file holds one flight (one header), a
+    # subtitle file belongs to one video. Its records name that file in record_ref.session_id.
+    session: bool = False
 
     @property
     def profile_id(self):
@@ -41,15 +44,15 @@ PROFILES = {p.key: p for p in (
     Profile('aircraft.symlink', aircraft.symlink_target, model=ATOM2),
     Profile('aircraft.raw_byte', aircraft.raw_byte, model=ATOM2),
     Profile('aircraft.probe_result', aircraft.probe_result, model=ATOM2),
-    Profile('aircraft.srt', aircraft.srt_cues, model=ATOM2),
+    Profile('aircraft.srt', aircraft.srt_cues, model=ATOM2, session=True),
     Profile('aircraft.media_db', aircraft.media_info_rows, db=True, model=ATOM2),
     Profile('aircraft.dcim_mp4', aircraft.dcim_entry, model=ATOM2),
-    Profile('android.flight_replay', framelog.flight_replay, model=ATOM2),
+    Profile('android.flight_replay', framelog.flight_replay, model=ATOM2, session=True),
     Profile('android.app_log', android.app_log),
     Profile('android.map_db', android.map_db, db=True),
     Profile('android.mmkv', android.mmkv),
     Profile('android.dumpsys_package', android.dumpsys_package),
-    Profile('ios.flight_log', framelog.flight_log_files, model=ATOM2),
+    Profile('ios.flight_log', framelog.flight_log_files, model=ATOM2, session=True),
     Profile('ios.app_log', ios.app_log),
     Profile('ios.preferences', ios.preferences),
     Profile('ios.container_metadata', ios.container_metadata),

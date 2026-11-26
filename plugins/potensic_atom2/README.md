@@ -82,6 +82,12 @@ Companion roles are matched without case: the engine writes `wal`, Evidence DBs 
 locator, so identical copies in two acquisitions keep different ids. `profile_id`, `profile_revision` and the
 `record_kind` names are defined by the plugin in the form of spec 5.5; `PARSER_VERSION` is plugin-defined.
 
+`record_ref.session_id` is set where one file is one session of the source: an Android FlightReplay file and an
+iOS FlightLogFiles file hold one flight each (one type0 header per file), and a PTSC subtitle file belongs to one
+video. The records of such a file carry the path of the file inside the input (`<container>!<member>`) as their
+session id. Records of other files have none: an app log holds several flights and nothing in its entries names
+them. The loader stores the value as `session_key` (stage 4).
+
 ```
 python -m potensic_atom2.parsing <evidence_detected.db> [--out records.jsonl]
 ```
@@ -139,6 +145,8 @@ and checks:
   error_refs and issue objects, non-empty record locator (COMMON `source_record.record_locator`)
 - `[ids and order]`, `[source]`, `[status]`: unique record_id, source_sequence 0..n-1 per file, source path and hash
   equal to `file_entry`
+- `[session]`: the records of a flight log file or a subtitle file all carry that file as `session_id`, no two
+  files share one, and no other record has a session id
 - one row per profile: field names and types copied from the Notion rule, every value re-read from the original
   bytes at its locator (byte range, line, YAML column, SQLite row, link), the Notion examples (SRT lines 677-679 of
   PTSC_0014, media time of PTSC_0005, MP4 times 13:53:22 and 15:48:40), and the fields the Atom2 mapping table needs
