@@ -170,6 +170,8 @@ Values written:
 | SRT `DS`, `HS` | `horizontal_speed_m_s`, `vertical_speed_m_s` | number of the `m/s` text; `DS` is 0 or more, `HS` is up positive |
 | iOS `horizontal_speed_raw`, `vertical_speed_raw` | `horizontal_speed_m_s`, `vertical_speed_m_s` | raw / 10; vertical is up positive |
 | Android `FlightRevRecord.yaw` | `behavior.yaw_deg` | raw / 100, -180 to 180 |
+| Android `FlightRevState` `display_lines` | `behavior.on_ground` | 0 when the entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` (flying, taking off, landing), else 1 |
+| iOS `飞机飞行状态变化` `raw_state_bool` | `behavior.on_ground` | 0 for true, 1 for false |
 
 Loaded as mapped after a range check (`direct`): Android `FlightRevGps.lat/lng` (decimal degrees), `angleOfRoll`,
 `angleOfPitch`, `directToNorth`, `horizontalSpeed` and `verticalSpeed` (the app's decoded degrees and m/s),
@@ -203,6 +205,13 @@ The app names a log file after the calendar time at which it opens it, so the tw
 when the first entry of the file starts within 5 s of it; it has a resolution of one second and its own time
 basis (`file_name_clock`), whose definition holds the first entry time and the difference.
 
+`on_ground` is 1 on the ground and 0 in the air. An Android `FlightRevState` entry lists the states that hold
+as text lines, so the value is read from the lines the entry shows (`AIRBORNE_LINES` in `rules.py`); the lines
+themselves stay in `flight_state` and the parsed record as they are. On iOS the app logs a flag when the flight
+state changes, so the value holds from one such entry to the next. The column is optional: it is written only
+where the source shows the state, which here are the two app logs. The flight log files and the subtitle files
+leave it empty; what their records carry is `record_ref.session_id` (stage 1).
+
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
 mapped: it would need the height of the takeoff point above mean sea level, and against `verticalDistance` it
@@ -223,6 +232,8 @@ What the rules rest on, measured on the test set (SD image, Android and iOS extr
 | `singleFlightDuration` is seconds since the flight start | equals the whole seconds of `singleFlightEndTime - singleFlightStartTime` (ms) on 2,333 of 2,333 entries and grows by 1 between in-flight entries |
 | an app log entry starts with the local time of the phone, and the log tells its UTC offset | Android: 2,080 `RemoterSyncBean` and `CameraDateTime` records in 5 of 5 files report their own calendar time (0.00 to 1.00 s before the entry time, whole seconds) with `timeZone` 9 and `timeZone1` 0; iOS: 104 `jsonExtra` records in 5 of 5 files carry a Unix `timestamp` 32,400 s + 0.03 to 1.04 s before the entry time; 13-digit Unix values in Android entries (`fileName`, `flightNo`) lie 9.00 h before the entry time as well |
 | the time in the name of an Android log file is the phone time at which the file was opened | the first entry of the file starts 0.07 to 0.58 s after the time in the name on 5 of 5 files |
+| an Android state entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` while the aircraft is off the ground | of 9,326 `FlightRevState` entries 3,105 show one of them (2,923, 100 and 82); the `FlightRevGps` entry nearest in time (within 2 s) gives a height above the takeoff point with a median of 1.8 m for these and of exactly 0.0 m for each of the 6,221 others |
+| the iOS flag of `飞机飞行状态变化` is true while the aircraft flies | 8 entries (4 true, 4 false): the frames of the flight log files after a change to true have median heights of 3.1 to 8.6 m, after a change to false 0.0 to 0.1 m |
 | `verticalDistance` is the height above the takeoff point | SRT `H` minus the phone value at the same instant: median 0.00 m, 95 % within 0.42 m on the 10 pairs |
 
 The offset of 32,400 s is the time zone the camera clock was set to on the test set (UTC+09:00). An aircraft
@@ -320,7 +331,7 @@ Android log file as a field located in the file name.
 - `[contract] normalization`: object, basis, result row, quality, source_refs, links and issue fields of Notion
   "JSONL 필드" 7-1; every `unavailable` column has its issue; status rules
 - `[Notion 정규화 규칙 N항목]`: for every observation, the columns the rows re-typed in
-  `tests/notion_normalization.py` give (one entry per mapped field, 96 in all), with the value recomputed in
+  `tests/notion_normalization.py` give (one entry per mapped field, 98 in all), with the value recomputed in
   exact fractions; observations of 그대로 저장 rows must not appear in `normalization.records`
 - `[COMMON] 결과 행 저장`: bases and result rows are inserted into an empty COMMON DB built from
   `database/common/migrations` and must pass its types, CHECKs, triggers and foreign keys

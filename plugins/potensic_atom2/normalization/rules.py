@@ -20,11 +20,14 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.4.0'
+NORMALIZATION_VERSION = '0.5.0'
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
                                 # |first entry of a log file - time in the name of the file|
+
+# Lines an Android FlightRevState entry shows while the aircraft is off the ground: flying, taking off, landing.
+AIRBORNE_LINES = ('飞行中', '起飞中', '飞行中着陆中-降落中')
 
 # Routes of a target.
 DIRECT = 'direct'            # loaded from the mapped observation, no conversion
@@ -226,7 +229,23 @@ def wall_ms(match):
     return calendar.timegm(parts[:6]) * 1000 + parts[6]
 
 
+def _ground_from_lines(raw):
+    """on_ground of the display lines of a state entry: 0 when one of the airborne lines is shown, else 1."""
+    if not isinstance(raw, list) or not raw or not all(isinstance(x, str) for x in raw):
+        raise Unusable(VALUE_INVALID, 'value is not a list of display lines')
+    return 0 if any(x.strip() in AIRBORNE_LINES for x in raw) else 1
+
+
+def _ground_from_flag(raw):
+    """on_ground of a flying flag: 0 for true, 1 for false."""
+    if not isinstance(raw, bool):
+        raise Unusable(VALUE_INVALID, 'value is not a boolean')
+    return 0 if raw else 1
+
+
 READERS = {
+    'ground_from_lines': _ground_from_lines,
+    'ground_from_flag': _ground_from_flag,
     'number': _number,
     'integer': _integer,
     'decimal_text': lambda raw: float(_decimal(raw).group(0)),
@@ -390,6 +409,14 @@ RULES = {
     # is the whole seconds between singleFlightStartTime and singleFlightEndTime of the same entry.
     _AREC + 'yaw': (_angle('yaw_deg', CONVERT, 'integer', -180, 180, ('source_form', 'integer, 0.01 deg'),
                            ('divisor', 100), _NORTH, divisor=100),),
+    # 2-7: on_ground. Android shows its state as text lines: the aircraft is off the ground while one of the
+    # airborne lines is shown. iOS logs a flying flag when the state changes.
+    'atom2.android.app_log.FlightRevState.on_ground': (
+        Target(BEHAVIOR, 'on_ground', CONVERT, 'ground_from_lines', limits=(0, 1),
+               context=(('source_form', 'display lines of the state entry'), ('airborne_lines', AIRBORNE_LINES))),),
+    'atom2.ios.app_log.飞机飞行状态变化.on_ground': (
+        Target(BEHAVIOR, 'on_ground', CONVERT, 'ground_from_flag', limits=(0, 1),
+               context=(('source_form', 'boolean, true while the aircraft flies'),)),),
     _AREC + 'raw_flight_elapsed': (
         Target(TP, 'flight_elapsed_s', DIRECT, 'integer', unit='s', basis=FLIGHT_ELAPSED, limits=(0, None),
                context=(('origin', 'flight_start'),)),),
@@ -443,6 +470,7 @@ def config():
                 'limits': t.limits, 'reason': t.reason, 'apart': t.apart, 'aux': dict(t.aux), 'blank': t.blank}
     return {'version': NORMALIZATION_VERSION,
             'kst_offset_s': KST_OFFSET_S, 'anchor_tolerance_s': ANCHOR_TOLERANCE_S,
+            'airborne_lines': list(AIRBORNE_LINES),
             'rules': {k: [one(t) for t in v] for k, v in sorted(RULES.items())},
             'columns': {k: list(v) for k, v in sorted(COLUMNS.items())},
             'unit_suffixes': list(UNIT_SUFFIXES),

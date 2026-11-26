@@ -290,7 +290,7 @@ def expected_columns(d, anchors, file_ref):
                 elif (low is not None and x < low) or (high is not None and x > high):
                     entries.append([table, column, 'unavailable', None, RANGE])
                 else:
-                    entries.append([table, column, 'valid', float(x), None])
+                    entries.append([table, column, 'valid', int(x) if column in N.INTEGER_COLUMNS else float(x), None])
             if column in ('latitude_deg', 'longitude_deg'):
                 pair[column] = entries[-1]
         per_observation.append(entries)
