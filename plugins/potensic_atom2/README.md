@@ -177,6 +177,157 @@ again; a READY target it has no successful run for is listed as failed with the 
 python -m potensic_atom2.pipeline <evidence_detected.db> --out <dir> [--run-id ID]
 ```
 
+## Normalization (stage 3)
+
+`normalization.normalize_file` reads a published mapped JSONL through its manifest and writes
+`<normalization run id>.normalized.jsonl` with a manifest. Every line keeps its parsed and mapped parts and gets a
+`normalization` object (Notion "JSONL 필드" 7-1). The conversions are those of Notion "Atom2 > 3. 정규화 규칙"
+section 1; the columns, states and bases follow Notion "정규화 규칙 정리(플러그인 3번)".
+
+- `normalization/rules.py`: table and column of each common field (4-3 of the page) and one entry per ATOM2 source
+  field. A target is `convert` (final value computed here), `direct` (loaded from the mapped observation as it
+  is, after a range check) or `missing` (a column with a unit and no row for its source field; no ATOM2 field is
+  in this state now).
+- `normalization/facts.py`: what the records of one input say about each other, collected in a first pass over
+  the mapped JSONL: the start of each video (row of the media DB), the FAT time of its MP4, the last cue of each
+  subtitle file, for each flight file the phone time of its header, its first tick and whether the ticks only
+  increase, for each app log file the UTC offsets its entries give, for an Android log file the time in its
+  name next to the time of its first entry, and for each camera log file its clock settings and clock runs in
+  file order.
+- `normalization/rows.py`: result rows of one record. Columns loaded as mapped and columns written here share the
+  table, the occurrence and the row; an array element forms its own row. Latitude and longitude are kept or
+  dropped together because COMMON stores them together. A row has one time basis: next to the UTC time of a cue
+  its elapsed seconds rest on the same basis.
+- `normalization/normalizer.py`: checks each observation against the parsed record, then writes result rows only
+  for columns that are converted. Observations loaded as mapped stay in `observations` and are not copied into
+  `normalization.records`.
+- `normalization/runner.py`: two passes over the file (facts, then lines). A line that is not one JSON object, an
+  unknown version, a `record_seq` that does not follow the manifest or a file that differs from its manifest
+  stops the run and nothing is published.
+
+Values written:
+
+| source | column | rule |
+|---|---|---|
+| SRT `cue_start` | `time_position.log_elapsed_s` | `HH:MM:SS,mmm` to seconds since the start of the video |
+| SRT `cue_start` | `sample_time_utc_s` | `media_info.time` of the same MP4 / 1000 - 32,400 + elapsed seconds |
+| Android, iOS type1 tick | `sample_time_utc_s` | header `t` of the same file / 1000 + (tick - first tick of the file) / 10^6 |
+| Android, iOS app log `log_clock` | `sample_time_utc_s` | calendar time the entry starts with - UTC offset an entry of the same log file gives for the phone clock |
+| Android app log header labels `file_name_clock` | `sample_time_utc_s` | calendar time in the name of the log file - the UTC offset of the same log file, when the first entry of the file starts within 5 s of it |
+| Android, iOS flight file header `t` | `sample_time_utc_s` | raw / 1000, the phone time in UTC |
+| SD `media_info.time` | `media.media_start_utc_s` | raw / 1000 - 32,400 |
+| MP4 FAT time, Android `capturetime`, iOS `timeinfo` | `media.media_end_utc_s` | calendar time of UTC+09:00 to UTC |
+| SRT `gps_lat`, `gps_lng` | `latitude_deg`, `longitude_deg` | decimal text to number, WGS84 |
+| iOS `latitude_raw`, `longitude_raw` | `latitude_deg`, `longitude_deg` | raw / 10^7, WGS84 |
+| SRT `H` | `height_m` | number of the `m` text, `height_ref` = `takeoff_relative` |
+| iOS `relative_height_raw` | `height_m` | raw / 10, `height_ref` = `takeoff_relative` |
+| Android `FlightRevGps.verticalDistance` | `height_m` | the app's decoded metres above the takeoff point, `height_ref` = `takeoff_relative` |
+| SRT `DS`, `HS` | `horizontal_speed_m_s`, `vertical_speed_m_s` | number of the `m/s` text; `DS` is 0 or more, `HS` is up positive |
+| iOS `horizontal_speed_raw`, `vertical_speed_raw` | `horizontal_speed_m_s`, `vertical_speed_m_s` | raw / 10; vertical is up positive |
+| Android `FlightRevRecord.yaw` | `behavior.yaw_deg` | raw / 100, -180 to 180 |
+| Android `FlightRevRecord.singleFlightEndTime` | `time_position.boot_elapsed_s` | raw / 1000, seconds from power-on, a row of its own; 0 (no flight since power-on) is `not_recorded` |
+| Android `FlightRevState` `display_lines` | `behavior.on_ground` | 0 when the entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` (flying, taking off, landing), else 1 |
+| iOS `飞机飞行状态变化` `raw_state_bool` | `behavior.on_ground` | 0 for true, 1 for false |
+| CAMLinux `time_prefix` | `sample_time_utc_s` | time of day of the line on the date of the clock setting it follows (or of the file name, see below) - 32,400 |
+| CAMLinux `pos(x, y, z)` | `position_x_m`, `position_y_m`, `position_z_m` | x north and y east as they are, z (down) negated; frame `NEU`, `local_origin_key` = the origin of the position basis of the file |
+
+Loaded as mapped after a range check (`direct`): Android `FlightRevGps.lat/lng` (decimal degrees), `angleOfRoll`,
+`angleOfPitch`, `directToNorth`, `horizontalSpeed` and `verticalSpeed` (the app's decoded degrees and m/s),
+`FlightRevRecord.singleFlightDuration` (seconds, with a relative time basis), and the iOS `roll_raw`, `pitch_raw`
+and `heading_raw` (whole degrees).
+
+A value that needs another record stays empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` when that record is
+not usable: the media DB has no row for the video of a subtitle file, or two rows with different times; the FAT
+time of the MP4 lies more than 5 s (`ANCHOR_TOLERANCE_S`) from video start + last cue; a flight file has no
+header, more than one, or ticks that step back; an app log file has no entry that gives the UTC offset of the
+phone clock, none that agrees with its own entry time within 5 s, or entries that give different offsets; the
+first entry of an Android log file starts more than 5 s from the time in the name of the file. The issue is `info` when the record is simply not part of the
+input and `warning` when it is there and was turned down. The anchor (field, value, check) and the record it came
+from (`evidence_refs`) are written into the definition of the time basis; `anchor_record_ref` stays null because
+the start of a video lies in another parsing target than its subtitle file.
+
+An app log entry starts with the calendar time of the phone. Its UTC offset is taken from the same log file:
+on Android the `RemoterSyncBean` and `CameraDateTime` entries, in which the app sends its calendar time and
+`timeZone` (hours) to the remote and the camera, on iOS the `jsonExtra` requests, which carry a Unix `timestamp`
+(the difference to the entry time, to the nearest quarter of an hour). `CameraDateTime.timeZone1` is only taken
+as 0. The entry time is mapped on the entries that give a state, an input, a command, an event, the iOS
+`phoneType` label or a file listing (`file_list`, `GalleryData`); the time of a listing is the time of its
+entry, the end times of the listed files stay in `media`. The
+entry time joins the `time_position` row of the record, except for `FlightRevRecord`, whose row already holds
+`flight_elapsed_s` on another time basis: there it forms a row of its own. The header of a flight file gets
+its phone time `t` (epoch ms, UTC) as `sample_time_utc_s`.
+
+The lines above the first entry of an Android log (phone model, system version, app version) carry no time.
+The app names a log file after the calendar time at which it opens it, so the two mapped labels (`手机型号`,
+`App版本号`) get the time in the file name minus the UTC offset of the same log file. The time is used only
+when the first entry of the file starts within 5 s of it; it has a resolution of one second and its own time
+basis (`file_name_clock`), whose definition holds the first entry time and the difference.
+
+`on_ground` is 1 on the ground and 0 in the air. An Android `FlightRevState` entry lists the states that hold
+as text lines, so the value is read from the lines the entry shows (`AIRBORNE_LINES` in `rules.py`); the lines
+themselves stay in `flight_state` and the parsed record as they are. On iOS the app logs a flag when the flight
+state changes, so the value holds from one such entry to the next. The column is optional: it is written only
+where the source shows the state, which here are the two app logs. The flight log files and the subtitle files
+leave it empty; what their records carry is `record_ref.session_id` (stage 1).
+
+A camera log line starts with the time of day of the camera clock. The camera starts at a clock of its own
+(12:08:2x on the test set) and the app sets it to the calendar time of the phone in whole seconds
+(`set system time`). A line gets the date of the last setting before it in the same file; lines before the first
+setting get the date of the file name when the first line of the file starts within 5 s of the time in the name
+(the clock was set by an earlier file of the same power cycle). A step back of the clock by more than 2 s (the
+camera started again) ends that date until the next setting, unless it is the step back of the setting just
+before it (within 5 s of the time set). A line lies within 12 h of the time its date was given at, across
+midnight too. The zone is the one of the camera clock (UTC+09:00, `KST_OFFSET_S`). Each setting and each dated
+file start is a time basis of its own (`camera_log_clock` with `set_line<N>` or `file_start` in its key).
+Lines without a date stay empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` (`info`).
+
+The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
+is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
+mapped: it would need the height of the takeoff point above mean sea level, and against `verticalDistance` it
+wanders by 0.9 to 73 m within one flight file.
+
+What the rules rest on, measured on the test set (SD image, Android and iOS extraction of the same flights):
+
+| rule | measurement |
+|---|---|
+| `media_info.time` is the start of the recording, the FAT time of the MP4 its end | start + length of the SRT against the FAT time: -1.8 to +0.8 s on 15 of 15 videos (FAT keeps 2 s steps) |
+| `capturetime` and `timeinfo` are the FAT time of the MP4 | equal on 3 of 3 Android rows and 7 of 7 iOS entries |
+| the camera clock runs on UTC+09:00 | SRT positions against the phone flight files of the same flights: camera time - 32,400 s agrees with the header-anchored frame time within 0.9 s on 10 video and flight pairs (position residual 0.3 to 1.0 m rms) |
+| header `t` is the phone time at the first frame | header `t` - first tick is the same within 0.06 s over the files of one connection: 28,800.28 to 28,800.33 s on 4 iOS files, 28,802.16 to 28,802.21 s on 6 of 7 Android files (28,801.30 s on the first); ticks never step back |
+| speeds are raw / 10 in m/s, angles and heading whole degrees | the Android app log holds the same frames decoded by the app: decoded / raw = 0.1 on 2,012 horizontal and 977 vertical speeds, 1 on every pitch, roll and heading (3,071 matched frames); speed from positions is 0.098 m/s per raw unit, the change of height 0.096 m/s per raw unit, up positive |
+| pitch is nose up positive, roll right side down positive | acceleration along the heading: +0.57 m/s2 at pitch <= -8, -0.72 at >= 8; to the right: -0.77 at roll <= -8, +0.57 at >= 8 |
+| heading is clockwise from north | heading - course over ground above 2 m/s peaks between -5 and +5 degrees (232 of 478 samples within 25 degrees); true and magnetic north are not told apart by this |
+| `FlightRevRecord.yaw` is 0.01 degree | yaw / 100 against `directToNorth` of the entry before it: median +0.34 degrees, within 3 degrees on 1,817 of 2,331 |
+| `singleFlightDuration` is seconds since the flight start | equals the whole seconds of `singleFlightEndTime - singleFlightStartTime` (ms) on 2,333 of 2,333 entries and grows by 1 between in-flight entries |
+| an app log entry starts with the local time of the phone, and the log tells its UTC offset | Android: 2,080 `RemoterSyncBean` and `CameraDateTime` records in 5 of 5 files report their own calendar time (0.00 to 1.00 s before the entry time, whole seconds) with `timeZone` 9 and `timeZone1` 0; iOS: 104 `jsonExtra` records in 5 of 5 files carry a Unix `timestamp` 32,400 s + 0.03 to 1.04 s before the entry time; 13-digit Unix values in Android entries (`fileName`, `flightNo`) lie 9.00 h before the entry time as well |
+| the time in the name of an Android log file is the phone time at which the file was opened | the first entry of the file starts 0.07 to 0.58 s after the time in the name on 5 of 5 files |
+| the app sets the camera clock to the phone time | 21 `set system time` lines in 25 files; the time set minus the clock of its line is -0.87 to +1.53 s, except right after the camera starts (clock 12:08:22, 2 lines); a camera line and the app's line of the same request (`Receive APP mode`, `Change mode` and the app's AI request, 8 pairs) lie 0.07 to 0.96 s apart |
+| the camera clock steps back only when the camera starts again | in 39,773 lines the clock goes back 13 times: 12 by less than 1 s (thread order, settings) and once by 13,218 s (15:48:40 to 12:08:22, a restart) |
+| an Android state entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` while the aircraft is off the ground | of 9,326 `FlightRevState` entries 3,105 show one of them (2,923, 100 and 82); the `FlightRevGps` entry nearest in time (within 2 s) gives a height above the takeoff point with a median of 1.8 m for these and of exactly 0.0 m for each of the 6,221 others |
+| the iOS flag of `飞机飞行状态变化` is true while the aircraft flies | 8 entries (4 true, 4 false): the frames of the flight log files after a change to true have median heights of 3.1 to 8.6 m, after a change to false 0.0 to 0.1 m |
+| `singleFlightEndTime` is the aircraft counter in ms from power-on | the counter at each takeoff command gives one origin per power cycle: 15:34:27.128 to 15:34:27.153 for the 5 takeoffs of one cycle; it runs on across the change from the iOS to the Android phone (the iOS flight seen in the Android log starts at 1,206.4 s and ends at 1,644.1 s of the counter, 2 s and 1 s from the iOS takeoff and landing); after each of the 3 origins the first aircraft data reach the app 19.5, 24.4 and 20.3 s later; while flying the value is the counter now (61 ms off) |
+| `verticalDistance` is the height above the takeoff point | SRT `H` minus the phone value at the same instant: median 0.00 m, 95 % within 0.42 m on the 10 pairs |
+
+The offset of 32,400 s is the time zone the camera clock was set to on the test set (UTC+09:00). An aircraft
+whose clock was set in another zone gives times shifted by the difference; `KST_OFFSET_S` in `rules.py` is the
+one place it is defined. The frame times use the phone clock of the file header, not the aircraft tick as an
+absolute time: the tick reads 28,800 s behind the phone clock and that gap differed by up to 2.2 s between the
+two phones.
+
+A record whose latitude and longitude are both 0 recorded no position (SRT cues and Android `FlightRevGps`
+entries): the two columns are null with status `not_recorded`, and for Android they are taken out of the direct
+load.
+
+Line status: `completed` when nothing is open, `partial` when a column is `unavailable` or an observation was left
+out, `failed` when the record itself is refused (no result rows). The normalization `rule_id`
+(`<mapping_rule_id>.<column>`), `result_id` (`<record_id>.<table>.<occurrence>`), `observation_role` (the record
+kind), basis keys and `reference_key` are listed in spec 8.7, the output file names and
+`cerberus.normalized_manifest.v1` in spec 8.8, the `NORMALIZATION_*` reason codes in spec 10.5.
+
+```
+python -m potensic_atom2.normalization <dir>/<run>.mapped.manifest.json --out <dir> [--run-id ID]
+```
+
 ## Test set and harness
 
 The test set is kept outside the repo (real acquisitions). Point the harness at it with `--testset` or
@@ -251,3 +402,26 @@ setting, after a restart, after the step back of a setting and across midnight.
   that raises; only the affected line changes and it carries the expected status
 
 `tests/test_mapping.py` runs all fixtures.
+
+`tests/normalization_harness.py` (same options) runs `parse_and_map` and `normalize_file` on every fixture and checks:
+
+- `[run]`, `[file] 최종 JSONL과 manifest`: same line count as the mapped file; UTF-8, LF, no duplicate keys; hash,
+  size and the counts of the manifest recounted from the lines
+- `[stages 1-2 preserved]`: every line without `normalization` is byte-identical to its mapped line
+- `[contract] normalization`: object, basis, result row, quality, source_refs, links and issue fields of Notion
+  "JSONL 필드" 7-1; every `unavailable` column has its issue; status rules
+- `[Notion 정규화 규칙 N항목]`: for every observation, the columns the rows re-typed in
+  `tests/notion_normalization.py` give (one entry per mapped field, 133 in all), with the value recomputed in
+  exact fractions; observations of 그대로 저장 rows must not appear in `normalization.records`
+- `[COMMON] 결과 행 저장`: bases and result rows are inserted into an empty COMMON DB built from
+  `database/common/migrations` and must pass its types, CHECKs, triggers and foreign keys
+- `[Notion 예시]`: PTSC_0014.SRT lines 677-679 and iOS 10.txt frame 2261
+- `[rerun]`: the same run id gives a byte-identical file
+- `[changed] ...`: 30 real lines with one line changed (text that is not a number, out of range, another unit,
+  observation that differs from the parsed field, explicit null, missing partner of a coordinate, both or one
+  coordinate zero, speed without its unit, record without locator, a failing normalizer, a target listed as
+  failed); only that line changes and it carries the expected column states
+- `[stopped] ...`: inputs that must stop the run (unknown version, cut or empty line, duplicate key, record_seq
+  gap, file that differs from its manifest, missing file) give the error object and publish nothing
+
+`tests/test_normalization.py` runs all fixtures.
