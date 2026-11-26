@@ -20,12 +20,13 @@ The commands below are run with `engine/.venv/Scripts/python` (or `uv run --proj
 of the JSONL contract (Notion "JSONL 필드", `cerberus.mapped.v4`). Records are yielded one at a time and are
 read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line around them.
 
-- `profiles.py`: one profile per rule of "Atom2 > 1. 원본 파싱 규칙" sections 2-4 (12 aircraft, 5 Android, 6 iOS).
+- `profiles.py`: one profile per rule of "Atom2 > 1. 원본 파싱 규칙" sections 2-4 (12 aircraft, 6 Android, 7 iOS).
   The id and revision of each profile key are in `profile_ids.py` at the package root.
   Detection is done by the engine. It writes the targets with the profile id in `parsing_target.profile_key` and
   the revision in `profile_version` (spec 5.5), and `targets_from_db` finds the profile by that id. A target
-  without a profile of this plugin (NULL, or BLOCKED such as CAMLinux `.bin` waiting for external decryption) is
-  not parsed.
+  without a profile of this plugin (NULL, or BLOCKED) is not parsed. The engine's detection of the CAMLinux camera
+  logs (POT07, POT14) still waits for an externally decrypted text and holds the `.bin` files as BLOCKED; they
+  reach the plugin once the detection recognises the encoded file (`camlinux.py`).
 - `file_access.py`: reads the files of a target. `DfvfsReader` opens `file_entry.vfs_path_spec` through dfVFS and
   holds the opened file systems for the whole run, so nested containers are not opened again for every file.
   `EngineReader` reads an Evidence DB written by the engine: content from the working copy at
@@ -60,6 +61,18 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   file_list and GalleryData entries, warning and state lines, the `timestamp` of `jsonExtra` requests,
   Preferences / container plists, identiferModel.data and Cache.db read together with its WAL. Every entry
   record, `add header` labels included, carries `log_clock`, the calendar time its entry starts with.
+- `camlinux.py`: the CAMLinux camera log, Android `files/FlightLog/{date}/*-CAMLinux.bin` and iOS
+  `Documents/FCFPVLogsFiles/{date}-Atom-Drone/*-CAMLinux.bin`. The file is the Linux log of the aircraft camera
+  with every byte XOR 0x55 (all 25 files of the test set decode to `[hh:mm:ss:mmm]:function(line):text` lines).
+  The reader reverses the XOR byte by byte, so every byte offset in a record is an offset in the `.bin` file, and
+  writes the decoding into `record_ref.decoder`; a copy decoded outside is read as it is (`decoder` null). One
+  record per match of the eight message structures of the Notion page (`uav_mode`, `app_request`, `mode_change`,
+  `sync_state`, `shot_state`, `ned`, `stop_signal`, `ekf_ready`), each with `time_prefix`, the time of day the
+  line starts with. Two record kinds more tell how the camera clock runs: `clock_set`, a line in which the app
+  set the clock (`set system time: YYYY-MM-DD hh:mm:ss`), and `clock_run`, the first line of the file (with
+  `file_name_clock`, the 14 digits the file name starts with) and every line whose clock lies more than 2 s
+  before the line above it (with `previous_time_prefix`). In the test set: Android 3 files, 928 records; iOS 22
+  files, 2,143 records.
 - `common.py`, `fat.py`: shared readers (frames, SQLite snapshot, log entries, Kotlin objects) and FAT32 directory
   entries. TSK (and dfVFS) converts FAT times with the analysis machine's time zone, so `mtime` is taken from the raw
   date/time words.
@@ -103,7 +116,9 @@ engine/.venv/Scripts/python -I plugins/potensic_atom2/tests/parsing_harness.py -
 
 The test set DBs hold the parsing targets but were built before spec 5.5, so `profile_key` is NULL there.
 `tests/engine_targets.py` gives every harness a copy in which `profile_key` and `profile_version` are filled the way
-the engine's detection leaves them: the profile of a target by the path of its primary file. Exit code of a harness:
+the engine's detection leaves them: the profile of a target by the path of its primary file. The CAMLinux targets,
+BLOCKED in the test set DBs, are marked READY with their profile there, as a detection that recognises the
+encoded file leaves them. Exit code of a harness:
 0 all pass, 1 any FAIL, 2 only TODO left.
 
 `tests/parsing_harness.py` reads `evidence_detected.db`, parses every READY target twice
@@ -125,6 +140,10 @@ and checks:
   `file_name_clock` and `first_entry_clock` of the header labels read again from the file name and the first entry,
   wire frame bytes and JSON, SQLite rows re-read with the WAL, plist values, the MMKV record walk (22,035 B,
   249 records) and the Notion facts (1,185 type3 frames, 215 adjacent tick duplicates, PTSC_0005 / PTSC_0014 times)
+- `[android.camlinux]`, `[ios.camlinux]`: each `.bin` is decoded again (XOR 0x55) and split into lines with the
+  patterns of the Notion page; kind, line, byte range and match index of every record, every value with its
+  type, the clock records and the decoder must agree, and each value must be spelled by the decoded bytes at its
+  range
 
 - `[damaged] ...` (`tests/damaged_checks.py`): 14 cases where a real target's bytes are changed in memory (cut frame,
   `lv` 3, broken header JSON, unknown frame type, invalid UTF-8 in a log value and in a setting, unclosed object,
@@ -139,5 +158,7 @@ and checks:
 `tests/test_parsing.py` runs all fixtures. `tests/test_plugin_entry.py` loads `plugin.py` through the runtime when the
 engine's common parser is importable and is skipped otherwise; it also builds the DCIM record of an MP4 from a FAT
 directory entry handed over in the decoder context, checks that a missing, unreadable or foreign entry stops the
-target, reads the target of a symbolic link from the decoder context, and reads the time in the name of an
-Android log file as a field located in the file name.
+target, reads the target of a symbolic link from the decoder context, reads the time in the name of an
+Android log file as a field located in the file name, and reads a camera log from its encoded bytes and from a
+plain copy. `tests/test_camera_log.py` checks the date of a camera log line: from the file name, after a clock
+setting, after a restart, after the step back of a setting and across midnight.
