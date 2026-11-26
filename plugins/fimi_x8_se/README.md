@@ -30,3 +30,15 @@ mapped = map_prepared_inputs(case, prepared_inputs, output_dir, registry=registr
 Each mapped JSONL line contains one source record, its typed parse snapshot, and its mapped observations. The manifest records the selected parse runs, record ranges, and SHA-256. Records from unconfirmed attempts stay in the separate partial artifact.
 
 For an independently verified mobile acquisition, pass `app_evidence_scopes={input_source_id: scope_id}` using the registered input UUID. The scope allows later stages to check whether playback and relay logs belong to the same app acquisition.
+
+## Normalization
+
+Pass the mapped manifest and a new output directory to the normalizer.
+
+```python
+from plugins.fimi_x8_se.normalization_handoff import normalize_mapped_handoff
+
+final = normalize_mapped_handoff(mapped.mapped_manifest, final_dir)
+```
+
+The normalizer verifies the mapped artifact and selected parse runs before adding the `normalization` object to each eligible record. The final directory carries the sealed inputs and final JSONL so the loader can verify the handoff. An SDK sibling linked by a verified mobile session match carries the evidence in `normalization.session_link`.
