@@ -100,6 +100,8 @@ TEXT_FORMS = {
     ('ios.app_log', 'cam_msg_0x68_rx', 'request_result'): 'grouped',
     ('android.app_log', 'CamRevExecuteAIParam', 'flight_task'): 'grouped',
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): 'grouped',
+    ('android.camlinux', 'mode_change', 'command_state'): 'grouped',
+    ('ios.camlinux', 'mode_change', 'command_state'): 'grouped',
 }
 # 통합 명세 9.5와 COMMON 0004: columns whose form the DB checks, and texts it must reject there. behavior.flight_task
 # and control.flight_action take the forms too (rows above) but are not checked by the DB.
