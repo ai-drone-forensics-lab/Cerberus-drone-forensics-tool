@@ -20,12 +20,13 @@ The commands below are run with `engine/.venv/Scripts/python` (or `uv run --proj
 of the JSONL contract (Notion "JSONL 필드", `cerberus.mapped.v4`). Records are yielded one at a time and are
 read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line around them.
 
-- `profiles.py`: one profile per rule of "Atom2 > 1. 원본 파싱 규칙" sections 2-4 (12 aircraft, 5 Android, 6 iOS).
+- `profiles.py`: one profile per rule of "Atom2 > 1. 원본 파싱 규칙" sections 2-4 (12 aircraft, 6 Android, 7 iOS).
   The id and revision of each profile key are in `profile_ids.py` at the package root.
   Detection is done by the engine. It writes the targets with the profile id in `parsing_target.profile_key` and
   the revision in `profile_version` (spec 5.5), and `targets_from_db` finds the profile by that id. A target
-  without a profile of this plugin (NULL, or BLOCKED such as CAMLinux `.bin` waiting for external decryption) is
-  not parsed.
+  without a profile of this plugin (NULL, or BLOCKED) is not parsed. The engine's detection of the CAMLinux camera
+  logs (POT07, POT14) still waits for an externally decrypted text and holds the `.bin` files as BLOCKED; they
+  reach the plugin once the detection recognises the encoded file (`camlinux.py`).
 - `file_access.py`: reads the files of a target. `DfvfsReader` opens `file_entry.vfs_path_spec` through dfVFS and
   holds the opened file systems for the whole run, so nested containers are not opened again for every file.
   `EngineReader` reads an Evidence DB written by the engine: content from the working copy at
@@ -60,6 +61,18 @@ read-only (each access returns a copy). Stage 2 (mapping) writes the JSONL line 
   file_list and GalleryData entries, warning and state lines, the `timestamp` of `jsonExtra` requests,
   Preferences / container plists, identiferModel.data and Cache.db read together with its WAL. Every entry
   record, `add header` labels included, carries `log_clock`, the calendar time its entry starts with.
+- `camlinux.py`: the CAMLinux camera log, Android `files/FlightLog/{date}/*-CAMLinux.bin` and iOS
+  `Documents/FCFPVLogsFiles/{date}-Atom-Drone/*-CAMLinux.bin`. The file is the Linux log of the aircraft camera
+  with every byte XOR 0x55 (all 25 files of the test set decode to `[hh:mm:ss:mmm]:function(line):text` lines).
+  The reader reverses the XOR byte by byte, so every byte offset in a record is an offset in the `.bin` file, and
+  writes the decoding into `record_ref.decoder`; a copy decoded outside is read as it is (`decoder` null). One
+  record per match of the eight message structures of the Notion page (`uav_mode`, `app_request`, `mode_change`,
+  `sync_state`, `shot_state`, `ned`, `stop_signal`, `ekf_ready`), each with `time_prefix`, the time of day the
+  line starts with. Two record kinds more tell how the camera clock runs: `clock_set`, a line in which the app
+  set the clock (`set system time: YYYY-MM-DD hh:mm:ss`), and `clock_run`, the first line of the file (with
+  `file_name_clock`, the 14 digits the file name starts with) and every line whose clock lies more than 2 s
+  before the line above it (with `previous_time_prefix`). In the test set: Android 3 files, 928 records; iOS 22
+  files, 2,143 records.
 - `common.py`, `fat.py`: shared readers (frames, SQLite snapshot, log entries, Kotlin objects) and FAT32 directory
   entries. TSK (and dfVFS) converts FAT times with the analysis machine's time zone, so `mtime` is taken from the raw
   date/time words.
@@ -102,8 +115,8 @@ left to the executor, which finds per-target status, record count, record_seq ra
 `consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
 again; a READY target it has no successful run for is listed as failed with the error code of that run.
 
-- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 55 Android, 39 iOS
-  rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 68 Android, 52 iOS
+  rows, 13 of each phone on the CAMLinux camera log). The table has no ids, so `mapping_rule_id` is
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
 - `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
   repeated field. Raw value, type and encoding are those of the parsed field; rows with several fields give one
@@ -140,8 +153,26 @@ again; a READY target it has no successful run for is listed as failed with the 
   (`Potensic ATOM 2`) and of the Android `map.db` `localfileitem` rows (null in the test set). The source names
   the model nowhere else: the SD media DB has no such column and the MP4 files name only `Potensic VIDEO`. The
   flight file headers carry a type code (`dt` 179), which is not mapped.
-- `model` is `Atom2` for aircraft inputs and the app flight logs, null for app data that does not identify the
-  aircraft (`parsing/profiles.py`). `analysis_observations` is always empty: no analysis key is registered for Atom2.
+- CAMLinux camera log, the same 13 rows on both phones (each with `raw_sample_time` ← `time_prefix`). The Quick
+  Shot lines were compared with the GNSS track and the app logs of the same flights:
+  - `uav_mode.mode` → `flight_substate` (`manual_flying`, `landing`, `go_home`).
+  - `shot_state` `pos(x, y, z)` → `raw_position_x/y/z`: the aircraft in metres north, east and down of a local
+    origin. On the 3 files with Quick Shot data (1,543 lines) x minus the GNSS north offset and y minus the east
+    offset stay constant within 0.3 to 1.2 m (sd), z plus the height above the takeoff point is -0.06 m (sd 0.05
+    to 0.11). The origin lies within 3 m of each takeoff point; all flights took off from about the same place,
+    so the data do not tell the takeoff point from the home or power-on point.
+  - `shot_state` `trk` → `target_detection_state`: 1 on the 1,466 lines whose box has a size, 0 on the 77 lines
+    whose box is 0 x 0; it turns 0 right after `Tracking lost!` / `Lost tracking` and 1 after `is on track`.
+  - `sync_state.mode` → `tracking_state`: the Quick Shot mode the flight controller confirms, 9 (tracking the
+    selected target; the app shows `AI_START`) or 6 (the shot of `executeType` 6 running; `AI_PROGRESS`).
+  - `mode_change` `before`, `after` → `command_state` (grouped): `Change mode 9 to: 6`, 0.07 to 0.83 s from the
+    app's request of type 6 (3 of 3).
+  - `app_request.sender` → `control_source`: every `Receive APP mode:M, parameters:P0, P1` (5 of 5) has a request
+    of the app with the same mode and parameters 0.08 to 0.96 s away (Android `executeType`/`param1`/`param2`,
+    iOS `cam_msg_0x68`), so `APP` names the issuer of the request.
+  - `ned`, `stop_signal` and `ekf_ready` are parsed and not mapped (no row).
+- `model` is `Atom2` for aircraft inputs, the app flight logs and the camera logs, null for app data that does not
+  identify the aircraft (`parsing/profiles.py`). `analysis_observations` is always empty: no analysis key is registered for Atom2.
 
 ```
 python -m potensic_atom2.pipeline <evidence_detected.db> --out <dir> [--run-id ID]
@@ -158,7 +189,9 @@ engine/.venv/Scripts/python -I plugins/potensic_atom2/tests/parsing_harness.py -
 
 The test set DBs hold the parsing targets but were built before spec 5.5, so `profile_key` is NULL there.
 `tests/engine_targets.py` gives every harness a copy in which `profile_key` and `profile_version` are filled the way
-the engine's detection leaves them: the profile of a target by the path of its primary file. Exit code of a harness:
+the engine's detection leaves them: the profile of a target by the path of its primary file. The CAMLinux targets,
+BLOCKED in the test set DBs, are marked READY with their profile there, as a detection that recognises the
+encoded file leaves them. Exit code of a harness:
 0 all pass, 1 any FAIL, 2 only TODO left.
 
 `tests/parsing_harness.py` reads `evidence_detected.db`, parses every READY target twice
@@ -180,6 +213,10 @@ and checks:
   `file_name_clock` and `first_entry_clock` of the header labels read again from the file name and the first entry,
   wire frame bytes and JSON, SQLite rows re-read with the WAL, plist values, the MMKV record walk (22,035 B,
   249 records) and the Notion facts (1,185 type3 frames, 215 adjacent tick duplicates, PTSC_0005 / PTSC_0014 times)
+- `[android.camlinux]`, `[ios.camlinux]`: each `.bin` is decoded again (XOR 0x55) and split into lines with the
+  patterns of the Notion page; kind, line, byte range and match index of every record, every value with its
+  type, the clock records and the decoder must agree, and each value must be spelled by the decoded bytes at its
+  range
 
 - `[damaged] ...` (`tests/damaged_checks.py`): 14 cases where a real target's bytes are changed in memory (cut frame,
   `lv` 3, broken header JSON, unknown frame type, invalid UTF-8 in a log value and in a setting, unclosed object,
@@ -194,8 +231,10 @@ and checks:
 `tests/test_parsing.py` runs all fixtures. `tests/test_plugin_entry.py` loads `plugin.py` through the runtime when the
 engine's common parser is importable and is skipped otherwise; it also builds the DCIM record of an MP4 from a FAT
 directory entry handed over in the decoder context, checks that a missing, unreadable or foreign entry stops the
-target, reads the target of a symbolic link from the decoder context, and reads the time in the name of an
-Android log file as a field located in the file name.
+target, reads the target of a symbolic link from the decoder context, reads the time in the name of an
+Android log file as a field located in the file name, and reads a camera log from its encoded bytes and from a
+plain copy. `tests/test_camera_log.py` checks the date of a camera log line: from the file name, after a clock
+setting, after a restart, after the step back of a setting and across midnight.
 
 `tests/mapping_harness.py` (same options) runs `parse_and_map` on every fixture and checks:
 

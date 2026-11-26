@@ -220,4 +220,34 @@ MAPPING_FIELDS = {
     'ios.preferences': {'accountUserInfo.mail'},
     'ios.container_metadata': {'MCMMetadataIdentifier'},
     'ios.identifer_model': {'identifer', 'makermodel'},
+    'android.camlinux': {'mode', 'x', 'y', 'z', 'trk', 'before', 'after', 'sender', 'time_prefix'},
+    'ios.camlinux': {'mode', 'x', 'y', 'z', 'trk', 'before', 'after', 'sender', 'time_prefix'},
 }
+
+# "Atom2 > 1. 원본 파싱 규칙", 외부 평문 메시지 읽기: CAMLinux (Android and iOS tables). Patterns as written there;
+# F stands for the float pattern of the page. Value types from the paragraph under the table: uav_mode.mode is
+# str, the counts and modes int, gbl / pos / R / NED float; the two Android trace messages are kept as text.
+_F = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
+CAMERA_LOG_MESSAGES = {
+    'uav_mode': r'transition to uav mode\((?P<mode>[A-Za-z0-9_]+)\)',
+    'app_request': r'\[Quick Shot\] Receive (?P<sender>APP) mode:(?P<mode>\d+), parameters:(?P<p0>-?\d+), (?P<p1>-?\d+)',
+    'mode_change': r'\[Quick Shot\] Change mode (?P<before>\d+) to: (?P<after>\d+)',
+    'sync_state': r'\[Quick Shot\] Flight control status synchronized: (?P<mode>\d+)',
+    'shot_state': (r'\[Quick Shot\] gbl\((?P<g0>F),(?P<g1>F),(?P<g2>F)\),pos\((?P<x>F),(?P<y>F),(?P<z>F)\),'
+                   r'box\(x:(?P<bx>-?\d+),y:(?P<by>-?\d+),w:(?P<bw>-?\d+),h:(?P<bh>-?\d+)\),trk:(?P<trk>-?\d+)'
+                   ).replace('F)', _F + ')'),
+    'ned': r'\[Quick Shot\] R=(?P<r>F), NED\((?P<n>F),(?P<e>F),(?P<d>F)\)'.replace('F)', _F + ')'),
+    'stop_signal': r'(?P<stop_signal_message>\[Quick Shot\] Receive APP stop signal!)',
+    'ekf_ready': r'(?P<ekf_ready_message>\[Quick Shot\] EKF is ready!)',
+}
+CAMERA_LOG_TYPES = {'mode': 'int', 'p0': 'int', 'p1': 'int', 'before': 'int', 'after': 'int', 'bx': 'int', 'by': 'int',
+                    'bw': 'int', 'bh': 'int', 'trk': 'int', 'g0': 'float', 'g1': 'float', 'g2': 'float', 'x': 'float',
+                    'y': 'float', 'z': 'float', 'r': 'float', 'n': 'float', 'e': 'float', 'd': 'float',
+                    'sender': 'str', 'stop_signal_message': 'str', 'ekf_ready_message': 'str'}
+CAMERA_LOG_STR_MODE = 'uav_mode'        # uav_mode.mode는 manual_flying 같은 str다
+CAMERA_LOG_PREFIX = 'time_prefix'       # 시각 접두 time_prefix를 함께 읽는다
+# Not in the page: the file is the original .bin with every byte XOR 0x55 (measured: all 25 files decode to the
+# [hh:mm:ss:mmm] lines), the clock records and the step back that starts a run.
+CAMERA_LOG_KEY = 0x55
+CAMERA_LOG_CLOCK_BACK_MS = 2000
+CAMERA_LOG_SET = r'set system time: (?P<set_time>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})'

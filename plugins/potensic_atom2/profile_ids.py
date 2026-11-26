@@ -23,12 +23,14 @@ REVISIONS = {
     'android.map_db': '1',
     'android.mmkv': '1',
     'android.dumpsys_package': '1',
+    'android.camlinux': '1',
     'ios.flight_log': '1',
     'ios.app_log': '1',
     'ios.preferences': '1',
     'ios.container_metadata': '1',
     'ios.identifer_model': '1',
     'ios.cache_db': '1',
+    'ios.camlinux': '1',
 }
 
 
