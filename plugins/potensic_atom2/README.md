@@ -82,6 +82,12 @@ Companion roles are matched without case: the engine writes `wal`, Evidence DBs 
 locator, so identical copies in two acquisitions keep different ids. `profile_id`, `profile_revision` and the
 `record_kind` names are defined by the plugin in the form of spec 5.5; `PARSER_VERSION` is plugin-defined.
 
+`record_ref.session_id` is set where one file is one session of the source: an Android FlightReplay file and an
+iOS FlightLogFiles file hold one flight each (one type0 header per file), and a PTSC subtitle file belongs to one
+video. The records of such a file carry the path of the file inside the input (`<container>!<member>`) as their
+session id. Records of other files have none: an app log holds several flights and nothing in its entries names
+them. The loader stores the value as `session_key` (stage 4).
+
 ```
 python -m potensic_atom2.parsing <evidence_detected.db> [--out records.jsonl]
 ```
@@ -96,7 +102,7 @@ left to the executor, which finds per-target status, record count, record_seq ra
 `consume(record)` for each record, `close()` at the end. A target the common parser has read is not parsed
 again; a READY target it has no successful run for is listed as failed with the error code of that run.
 
-- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 54 Android, 37 iOS
+- `mapping/rules.py`: one rule per row of Notion "Atom2 > 2. 공통 항목 매핑 규칙" (13 aircraft, 55 Android, 38 iOS
   rows; the CAMLinux rows wait for the external plaintext). The table has no ids, so `mapping_rule_id` is
   `atom2.<profile>.<kind>.<common field>` and `mapping_condition_id` is `atom2.<profile>.<kind>` (spec 8.5).
 - `mapping/mapper.py`: a 넣음 row gives one observation per record, per array element (bbox, file_list) or per
@@ -164,6 +170,8 @@ Values written:
 | SRT `DS`, `HS` | `horizontal_speed_m_s`, `vertical_speed_m_s` | number of the `m/s` text; `DS` is 0 or more, `HS` is up positive |
 | iOS `horizontal_speed_raw`, `vertical_speed_raw` | `horizontal_speed_m_s`, `vertical_speed_m_s` | raw / 10; vertical is up positive |
 | Android `FlightRevRecord.yaw` | `behavior.yaw_deg` | raw / 100, -180 to 180 |
+| Android `FlightRevState` `display_lines` | `behavior.on_ground` | 0 when the entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` (flying, taking off, landing), else 1 |
+| iOS `飞机飞行状态变化` `raw_state_bool` | `behavior.on_ground` | 0 for true, 1 for false |
 
 Loaded as mapped after a range check (`direct`): Android `FlightRevGps.lat/lng` (decimal degrees), `angleOfRoll`,
 `angleOfPitch`, `directToNorth`, `horizontalSpeed` and `verticalSpeed` (the app's decoded degrees and m/s),
@@ -197,6 +205,13 @@ The app names a log file after the calendar time at which it opens it, so the tw
 when the first entry of the file starts within 5 s of it; it has a resolution of one second and its own time
 basis (`file_name_clock`), whose definition holds the first entry time and the difference.
 
+`on_ground` is 1 on the ground and 0 in the air. An Android `FlightRevState` entry lists the states that hold
+as text lines, so the value is read from the lines the entry shows (`AIRBORNE_LINES` in `rules.py`); the lines
+themselves stay in `flight_state` and the parsed record as they are. On iOS the app logs a flag when the flight
+state changes, so the value holds from one such entry to the next. The column is optional: it is written only
+where the source shows the state, which here are the two app logs. The flight log files and the subtitle files
+leave it empty; what their records carry is `record_ref.session_id` (stage 1).
+
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
 mapped: it would need the height of the takeoff point above mean sea level, and against `verticalDistance` it
@@ -217,6 +232,8 @@ What the rules rest on, measured on the test set (SD image, Android and iOS extr
 | `singleFlightDuration` is seconds since the flight start | equals the whole seconds of `singleFlightEndTime - singleFlightStartTime` (ms) on 2,333 of 2,333 entries and grows by 1 between in-flight entries |
 | an app log entry starts with the local time of the phone, and the log tells its UTC offset | Android: 2,080 `RemoterSyncBean` and `CameraDateTime` records in 5 of 5 files report their own calendar time (0.00 to 1.00 s before the entry time, whole seconds) with `timeZone` 9 and `timeZone1` 0; iOS: 104 `jsonExtra` records in 5 of 5 files carry a Unix `timestamp` 32,400 s + 0.03 to 1.04 s before the entry time; 13-digit Unix values in Android entries (`fileName`, `flightNo`) lie 9.00 h before the entry time as well |
 | the time in the name of an Android log file is the phone time at which the file was opened | the first entry of the file starts 0.07 to 0.58 s after the time in the name on 5 of 5 files |
+| an Android state entry shows `飞行中`, `起飞中` or `飞行中着陆中-降落中` while the aircraft is off the ground | of 9,326 `FlightRevState` entries 3,105 show one of them (2,923, 100 and 82); the `FlightRevGps` entry nearest in time (within 2 s) gives a height above the takeoff point with a median of 1.8 m for these and of exactly 0.0 m for each of the 6,221 others |
+| the iOS flag of `飞机飞行状态变化` is true while the aircraft flies | 8 entries (4 true, 4 false): the frames of the flight log files after a change to true have median heights of 3.1 to 8.6 m, after a change to false 0.0 to 0.1 m |
 | `verticalDistance` is the height above the takeoff point | SRT `H` minus the phone value at the same instant: median 0.00 m, 95 % within 0.42 m on the 10 pairs |
 
 The offset of 32,400 s is the time zone the camera clock was set to on the test set (UTC+09:00). An aircraft
@@ -309,6 +326,8 @@ and checks:
   error_refs and issue objects, non-empty record locator (COMMON `source_record.record_locator`)
 - `[ids and order]`, `[source]`, `[status]`: unique record_id, source_sequence 0..n-1 per file, source path and hash
   equal to `file_entry`
+- `[session]`: the records of a flight log file or a subtitle file all carry that file as `session_id`, no two
+  files share one, and no other record has a session id
 - one row per profile: field names and types copied from the Notion rule, every value re-read from the original
   bytes at its locator (byte range, line, YAML column, SQLite row, link), the Notion examples (SRT lines 677-679 of
   PTSC_0014, media time of PTSC_0005, MP4 times 13:53:22 and 15:48:40), and the fields the Atom2 mapping table needs
@@ -360,7 +379,7 @@ Android log file as a field located in the file name.
 - `[contract] normalization`: object, basis, result row, quality, source_refs, links and issue fields of Notion
   "JSONL 필드" 7-1; every `unavailable` column has its issue; status rules
 - `[Notion 정규화 규칙 N항목]`: for every observation, the columns the rows re-typed in
-  `tests/notion_normalization.py` give (one entry per mapped field, 96 in all), with the value recomputed in
+  `tests/notion_normalization.py` give (one entry per mapped field, 98 in all), with the value recomputed in
   exact fractions; observations of 그대로 저장 rows must not appear in `normalization.records`
 - `[COMMON] 결과 행 저장`: bases and result rows are inserted into an empty COMMON DB built from
   `database/common/migrations` and must pass its types, CHECKs, triggers and foreign keys

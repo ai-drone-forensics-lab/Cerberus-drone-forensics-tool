@@ -69,6 +69,7 @@ ROWS = {
         ('android.app_log', 'FlightRevState', 'position_text', 'raw_position_status', None),
         ('android.app_log', 'FlightRevState', 'mode_text', 'flight_mode', None),
         ('android.app_log', 'FlightRevState', 'flight_text', 'flight_state', None),
+        ('android.app_log', 'FlightRevState', 'display_lines', 'on_ground', None),
         ('android.app_log', 'FlightRevState', 'unlock_text', 'motor_state', '잠금 해제와 모터 작동의 관계 확인 전'),
         ('android.app_log', 'FlightRevState', 'ai_text', 'tracking_state', 'AI 실행 표시와 추적 상태의 관계 확인 전'),
         ('android.app_log', 'CamRevVisionTarget',
@@ -125,6 +126,7 @@ ROWS = {
         ('ios.flight_log', 'state_sample', 'vertical_speed_raw', 'vertical_speed', None),
         ('ios.app_log', 'phoneType', 'phoneType', 'device_model', None),
         ('ios.app_log', '飞机飞行状态变化', 'raw_state_bool', 'flight_state', None),
+        ('ios.app_log', '飞机飞行状态变化', 'raw_state_bool', 'on_ground', None),
         ('ios.app_log', '告警刷新', 'text', 'warning_event', None),
         ('ios.app_log', 'cam_msg_0x68_tx', 'msgID', 'request_command', None),
         ('ios.app_log', 'cam_msg_0x68_tx', 'mode_code=mode_code, parameter0=parameter0, parameter1=parameter1',
@@ -159,7 +161,7 @@ ROW_CONDITIONS = {
     ('android.app_log', 'WarningFragment', 'raw_sample_time'): ('action', '添加告警'),
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): ('subMsgID', '4'),
 }
-NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 54, 'ios': 37}   # rows above (CAMLinux rows are not parsed yet)
+NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 55, 'ios': 38}   # rows above (CAMLinux rows are not parsed yet)
 
 # Examples written in the Notion page (5. JSONL 전달 구조): locator -> {common field: raw value}.
 EXAMPLES = {

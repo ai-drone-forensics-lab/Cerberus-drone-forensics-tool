@@ -102,6 +102,10 @@ UNIT = 'NORMALIZATION_UNIT_UNCONFIRMED'
 #   named:   앱 로그 머리말 시각: calendar time in the name of the log file - the same UTC offset, when the first
 #            entry of the file starts within the tolerance of the time in the name
 #   direct:  그대로 저장
+# 지상 여부(on_ground)는 1 지상, 0 공중이다. Android는 상태 entry가 보여 주는 문구에 비행 중, 이륙 중, 착륙 중 표시가
+# 하나라도 있으면 0이고 없으면 1이다. iOS는 비행 상태 변화 entry의 값이 true면 0, false면 1이다.
+AIRBORNE = ('飞行中', '起飞中', '飞行中着陆中-降落中')
+INTEGER_COLUMNS = {'on_ground'}      # 값이 실수가 아니라 정수 0, 1인 컬럼
 # 3-5: an entry time stands on a row of its own where the record already has a time on another basis.
 OWN_ROW = {'FlightRevRecord': 'entry'}
 NAMED_KINDS = ('手机型号', 'App版本号')      # labels in the lines above the first entry of an Android log
@@ -149,6 +153,9 @@ ROWS = {
     ('ios.flight_log', 'state_sample', 'heading'): [('heading_deg', 'direct', None)],
     ('ios.flight_log', 'state_sample', 'horizontal_speed'): [('horizontal_speed_m_s', 'convert', 'dm')],
     ('ios.flight_log', 'state_sample', 'vertical_speed'): [('vertical_speed_m_s', 'convert', 'dm')],
+    # 2-7 지상 여부
+    ('android.app_log', 'FlightRevState', 'on_ground'): [('on_ground', 'convert', 'ground_lines')],
+    ('ios.app_log', '飞机飞行状态变化', 'on_ground'): [('on_ground', 'convert', 'ground_flag')],
     # 2-9 촬영물: the camera clock runs on UTC+09:00
     ('aircraft.media_db', 'media_info_row', 'media_starttime'): [('media_start_utc_s', 'convert', 'kst_ms')],
     ('aircraft.dcim_mp4', 'dcim_entry', 'media_endtime'): [('media_end_utc_s', 'convert', 'kst_calendar')],
@@ -257,6 +264,10 @@ def convert(how, raw):
         return _calendar([raw[0:4], raw[5:7], raw[8:10], raw[11:13], raw[14:16], raw[17:19]])
     elif how == 'kst_compact' and isinstance(raw, str) and len(raw) == 14:
         return _calendar([raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:12], raw[12:14]])
+    elif how == 'ground_lines' and isinstance(raw, list) and raw and all(isinstance(x, str) for x in raw):
+        return Fraction(0 if any(x.strip() in AIRBORNE for x in raw) else 1)
+    elif how == 'ground_flag' and type(raw) is bool:
+        return Fraction(0 if raw else 1)
     elif how == 'wall_compact' and isinstance(raw, str) and len(raw) == 14 and raw.isdigit() and raw.isascii():
         try:
             return Fraction(int(datetime.datetime(int(raw[0:4]), *(int(raw[i:i + 2]) for i in range(4, 14, 2)),
