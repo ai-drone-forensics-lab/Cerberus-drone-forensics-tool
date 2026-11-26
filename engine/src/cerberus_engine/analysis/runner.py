@@ -93,6 +93,7 @@ def run_analysis(
                 confirmed = ambiguous = position_ambiguous = 0
                 for run in runs:
                     times, samples = common.record_times(run), common.record_samples(run)
+                    role_records = step_position.role_counts(sample.row_roles for sample in samples.values())
                     frames, keys = common.position_frames(run), common.session_keys(run)
                     models, ground, motor = common.aircraft_models(run), common.ground_states(run), common.motor_states(run)
                     clocks = common.record_clocks(run)
@@ -106,7 +107,8 @@ def run_analysis(
                         source_id = record.source_record_id
                         when = step_time.record_time(times.get(source_id))
                         sample = samples.get(source_id, NO_SAMPLES)
-                        position, differs = step_position.check(sample.positions, frames)
+                        position, differs = step_position.check(sample.positions, frames, role_records,
+                                                                sample.row_roles)
                         record_id = add_record(
                             db, run_id, source_record_id=source_id, source_type=record.platform,
                             source_order=record.source_sequence, utc_s=when.utc_s, end_utc_s=when.end_utc_s,

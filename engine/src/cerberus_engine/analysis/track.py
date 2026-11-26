@@ -5,7 +5,7 @@ already put the time in UTC, latitude and longitude in degrees and the height in
 the engine keeps those values and gives what every screen needs to scale its axes the same way.
 
 A stream is the usable records of the session that share a kind of position (GNSS or local VIO) and an
-observation role. The track is drawn from one GNSS stream, the one with the most records (by role name when
+observation role, the role of the time_position row the record's position comes from (step 2). The track is drawn from one GNSS stream, the one with the most records (by role name when
 equal, a role-less stream last). A source may write its position in several streams, an app log, a flight file
 and a camera log for one; they are not mixed. A local (VIO) stream is never drawn: a session without a usable
 GNSS stream has no track. Every stream not drawn, the VIO ones included, is listed in bounds.other_streams with
@@ -15,8 +15,8 @@ The records are put in UTC order and joined into line segments. A new segment st
 where
 
     time_reverse  the source wrote this record before the previous one although its time is later
-    missing       a record of the same observation role between the two had no usable position (not judged
-                  for a stream without an observation role)
+    missing       a record with a time_position row of the same observation role between the two had no usable
+                  position of that stream (not judged for a stream without an observation role)
     gap           the two records are more than MAX_GAP_S apart
 
 Nothing is interpolated and no value is taken from another record or source.
@@ -49,7 +49,7 @@ from .position import GNSS, VIO
 from .records import Rec, order_key
 from .sessions import Session
 
-RULE_VERSION = "0.6.0"
+RULE_VERSION = "0.7.0"
 MAX_GAP_S = 5.0
 TRANSITION_POINT_S = 1.0
 EARTH_RADIUS_M = 6_371_000.0
@@ -82,7 +82,8 @@ def _usable(rec: Rec, kind: str) -> bool:
 
 
 def _role(rec: Rec) -> str | None:
-    return rec.roles[0] if rec.roles else None
+    """Observation role of the record's position."""
+    return rec.position.observation_role if rec.position is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +136,7 @@ def build_track(session: Session) -> Track:
     chosen = set(map(id, stream.records))
     track.pos_kind = stream.kind
     series = sorted((rec for rec in session.members if rec.utc_s is not None and (
-                         id(rec) in chosen or (stream.role is not None and _role(rec) == stream.role))),
+                         id(rec) in chosen or (stream.role is not None and stream.role in rec.roles))),
                     key=lambda rec: (rec.utc_s, rec.file_ref, order_key(rec)))
 
     previous: Rec | None = None

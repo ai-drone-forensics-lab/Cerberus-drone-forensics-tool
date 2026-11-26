@@ -64,9 +64,10 @@ RECORD_TIME_COLUMNS = (("time_position", "sample_time_utc_s"), ("behavior", "sam
 
 @dataclass(frozen=True, slots=True)
 class PositionRow:
-    """Position and height columns of one time_position row. position_status is not among them: it keeps a
-    manufacturer's text, which the engine does not read."""
+    """Position and height columns of one time_position row with the observation role of the row.
+    position_status is not among them: it keeps a manufacturer's text, which the engine does not read."""
 
+    observation_role: str | None
     latitude_deg: float | None
     longitude_deg: float | None
     position_x_m: float | None
@@ -82,8 +83,9 @@ class RecordSamples:
     """What the time_position rows of one source record say besides its UTC time."""
 
     roles: tuple[str, ...] = ()                 # observation roles of the rows
-    positions: tuple[PositionRow, ...] = ()     # distinct rows that carry a position or a height
+    positions: tuple[PositionRow, ...] = ()     # distinct rows that carry a position or a height, with their role
     elapsed: tuple[str, float] | None = None    # first elapsed time of the record: column name and seconds
+    row_roles: tuple[str | None, ...] = ()      # roles of all its rows, None for a row without one
 
 
 # control.event_role values (COMMON migration 0002) and, for a mixed row, the columns that give each role. This is
@@ -231,6 +233,7 @@ class CommonDb:
     def record_samples(self, run: CommonRun) -> dict[str, RecordSamples]:
         """Roles, positions and elapsed times of the time_position rows of a run, by source record."""
         roles: dict[str, list[str]] = {}
+        row_roles: dict[str, list[str | None]] = {}
         positions: dict[str, list[PositionRow]] = {}
         elapsed: dict[str, tuple[str, float]] = {}
         for row in self._db.execute(
@@ -243,8 +246,10 @@ class CommonDb:
             record_id, role = row[0], row[1]
             if role is not None and role not in roles.setdefault(record_id, []):
                 roles[record_id].append(role)
+            if role not in row_roles.setdefault(record_id, []):
+                row_roles[record_id].append(role)
             if any(value is not None for value in row[2:7]):
-                position = PositionRow(*row[2:10])
+                position = PositionRow(role, *row[2:10])
                 if position not in positions.setdefault(record_id, []):
                     positions[record_id].append(position)
             if record_id not in elapsed:
@@ -254,7 +259,7 @@ class CommonDb:
                         break
         return {
             record_id: RecordSamples(tuple(roles.get(record_id, ())), tuple(positions.get(record_id, ())),
-                                     elapsed.get(record_id))
+                                     elapsed.get(record_id), tuple(row_roles.get(record_id, ())))
             for record_id in roles.keys() | positions.keys() | elapsed.keys()
         }
 
