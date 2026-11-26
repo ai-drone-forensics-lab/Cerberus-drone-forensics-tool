@@ -3,7 +3,7 @@
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.8.0'
+MAPPING_VERSION = '0.9.0'
 
 
 @dataclass(frozen=True)
@@ -99,6 +99,10 @@ RULES = (
     _r('android.app_log', 'CameraKey_录像', 'request_parameters', 'key_value'),
     _r('android.app_log', 'CamRevRecord', 'request_result', 'CamRevRecord.isStart', 'record_result',
        keys=('isStart', 'result')),
+    # the mode and the state the camera's heartbeat names while it records (录像, RECORDING); the runs start after
+    # a start command
+    _r('android.app_log', 'CamRevHeartbeatNotify', 'command_state', 'cur模式', 'camera_state',
+       keys=('cur模式', '相机状态')),
     # the AI task the camera answered as started; a selection in the UI is not always sent
     _r('android.app_log', 'CamRevExecuteAIParam', 'flight_task', 'CamRevExecuteAIParam.shortVideoParam.executeType.code',
        'CamRevExecuteAIParam.shortVideoParam.executeType.param', keys=('executeType.code', 'executeType.param'),
@@ -107,7 +111,7 @@ RULES = (
     *(_r('android.app_log', kind, 'raw_sample_time', 'log_clock') for kind in (
         'FlightRevGps', 'FlightRevRcValue', 'FlightRevRecord', 'FlightRevState', 'CamRevVisionTarget',
         'CameraKey', 'CamRevExecuteAIParam', 'CameraAiControl', 'FlightRevFlyCtrl', 'FlightKey', 'CameraKey_录像',
-        'CamRevRecord')),
+        'CamRevRecord', 'CamRevHeartbeatNotify')),
     _r('android.app_log', 'WarningFragment', 'raw_sample_time', 'log_clock', when=('action', '添加告警')),
     # the lines above the first entry carry no time: the calendar time in the name of the log file
     *(_r('android.app_log', kind, 'raw_sample_time', 'file_name_clock') for kind in ('手机型号', 'App版本号')),
