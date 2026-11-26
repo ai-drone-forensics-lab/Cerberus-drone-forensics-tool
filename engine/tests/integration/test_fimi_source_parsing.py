@@ -1,6 +1,6 @@
-"""Verify FIMI source formats through prepared targets and the common parser."""
+"""Verify FIMI source parsing and mapping through evidence-backed prepared targets."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -20,6 +20,7 @@ from cerberus_engine.evidence.intake import EvidenceInput, open_inputs
 from cerberus_engine.parsing.handoff import run_prepared_input
 from cerberus_engine.plugin_runtime import PluginRegistry
 from plugins.fimi_x8_se.ios_crypto import format_key
+from plugins.fimi_x8_se.mapping_handoff import map_prepared_inputs
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -52,7 +53,8 @@ class FimiSourceParsingTests(unittest.TestCase):
         self.registry = PluginRegistry()
         self.registry.load_path(ROOT / "plugins/fimi_x8_se/plugin.py")
 
-    def _parse(self, profile, relative_path, payload, *, format_version=None):
+    @contextmanager
+    def _prepared(self, profile, relative_path, payload, *, format_version=None):
         directory = Path(self.enterContext(TemporaryDirectory())).resolve()
         acquisition = directory / "source"
         source = acquisition / relative_path
@@ -102,6 +104,13 @@ class FimiSourceParsingTests(unittest.TestCase):
             )
             prepared = PreparedParsingInput(case.case_id, evidence.input_source_id, evidence.database_path,
                                             evidence.workspace_path, (target,))
+            yield case, prepared
+        self.assertEqual(source.read_bytes(), payload)
+
+    def _parse(self, profile, relative_path, payload, *, format_version=None):
+        with self._prepared(profile, relative_path, payload, format_version=format_version) as (_, prepared):
+            target, = prepared.targets
+            member, = target.files
             records = []
             outcome, = run_prepared_input(prepared, self.registry, records.append)
             self.assertIsNotNone(outcome.result, outcome.to_dict())
@@ -109,17 +118,82 @@ class FimiSourceParsingTests(unittest.TestCase):
             self.assertTrue(outcome.result.persistence_confirmed)
             self.assertEqual(outcome.records, len(records))
             for index, record in enumerate(records):
-                self.assertEqual(record.file_ref.bytes, file_id)
-                self.assertEqual(record.input_source_id, evidence.input_source_id)
-                self.assertEqual(record.context["original_file_locator"]["original_path"], original_path)
+                self.assertEqual(record.file_ref, member.file_entry_id)
+                self.assertEqual(record.input_source_id, prepared.input_source_id)
+                self.assertEqual(record.context["original_file_locator"]["original_path"], member.original_path)
                 self.assertEqual(record.source_sequence, index)
-            with closing(sqlite3.connect(evidence.database_path)) as db:
+            with closing(sqlite3.connect(prepared.database_path)) as db:
                 self.assertEqual(db.execute("""
                     SELECT attempt_number, parse_status, parsed_record_count FROM parse_run WHERE target_id = ?
-                """, (target_id.bytes,)).fetchall(), [(1, "SUCCEEDED", len(records))])
+                """, (target.target_id.bytes,)).fetchall(), [(1, "SUCCEEDED", len(records))])
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-        self.assertEqual(source.read_bytes(), payload)
         return records
+
+    def test_mapping_publishes_source_fields_and_manifest_after_parse_persists(self):
+        payload = _box(0x0A, 431, 1200, ((153, "d", 37.5), (161, "d", 127.25)))
+        with self._prepared("aircraft.blackbox", "BLACKBOX/000001.BOX", payload) as (case, prepared):
+            output = prepared.database_path.parent.parent / "mapped-fixture"
+            result = map_prepared_inputs(case, (prepared,), output, registry=self.registry)
+            self.assertFalse((case.case_dir / "common.sqlite3").exists())
+            target, = prepared.targets
+            member, = target.files
+            with closing(sqlite3.connect(prepared.database_path)) as db:
+                parse_run, = db.execute("SELECT parse_run_id FROM parse_run WHERE parse_status = 'SUCCEEDED'").fetchone()
+        self.assertEqual((result.status, result.mapped_count), ("completed", 1))
+        self.assertIsNone(result.partial)
+        body = result.mapped.read_bytes()
+        row, = map(json.loads, body.splitlines())
+        self.assertIsNone(row["normalization"])
+        self.assertEqual(row["record_seq"], 0)
+        ref = row["record_ref"]
+        self.assertEqual(ref["source"]["source_sha256"], sha256(payload).hexdigest())
+        self.assertEqual(ref["source"]["source_file"], member.original_path)
+        self.assertEqual(ref["structure"]["box_file_group_key"], f"{prepared.input_source_id}/{member.file_entry_id}")
+        observations = {item["role"]: item for item in row["observations"]}
+        home = observations["home_point.raw_latitude"]
+        self.assertEqual(home["raw_value"], 37.5)
+        self.assertEqual(home["source_fields"], [next(field for field in row["parsed_snapshot"]["fields"]
+                                                     if field["field_path"] == "home_lat")])
+        self.assertEqual(home["source_fields"][0]["locator"]["offset"], 164)
+        handoff = json.loads(result.mapped_manifest.read_bytes())
+        run_id = str(UUID(bytes=parse_run))
+        self.assertEqual(handoff["confirmed_parse_runs"], [run_id])
+        self.assertEqual(handoff["record_ranges_by_parse_run"], {
+            run_id: {"artifact": "mapped", "first_record_seq": 0, "count": 1},
+        })
+        self.assertEqual(handoff["artifact"]["sha256"], sha256(body).hexdigest())
+        self.assertEqual(handoff["inputs"][0]["targets"][0]["target_id"], str(target.target_id))
+
+    def test_failed_parser_prefix_is_kept_out_of_the_mapped_handoff(self):
+        payload = _playback(b"\x0c\x06", struct.pack("<dd", 127.25, 37.5), -10) + b"\x00broken"
+        with self._prepared("android.playback", "playback/capture.playback", payload) as (case, prepared):
+            output = prepared.database_path.parent.parent / "partial-fixture"
+            result = map_prepared_inputs(case, (prepared,), output, registry=self.registry)
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.mapped.read_bytes(), b"")
+        rows = [json.loads(line) for line in result.partial.read_bytes().splitlines()]
+        self.assertEqual(rows[0]["record_ref"]["structure"]["record_structure"], "playback / 0C:06 / HomeInfo")
+        self.assertTrue(all(row["normalization"] is None for row in rows))
+        handoff = json.loads(result.mapped_manifest.read_bytes())
+        self.assertEqual(handoff["confirmed_parse_runs"], [])
+        self.assertEqual(handoff["partial_artifact"]["record_count"], len(rows))
+
+    def test_mobile_app_scope_uses_the_registered_original_input(self):
+        payload = _playback(b"\x0c\x06", struct.pack("<dd", 127.25, 37.5), -10)
+        with self._prepared("android.playback", "playback/capture.playback", payload) as (case, prepared):
+            output = prepared.database_path.parent.parent / "scoped-fixture"
+            for scopes in ({prepared.input_source_id: " "}, {uuid4(): "phone-one"}):
+                with self.subTest(scopes=scopes), self.assertRaisesRegex(ValueError, "app evidence scope"):
+                    map_prepared_inputs(case, (prepared,), output, registry=self.registry, app_evidence_scopes=scopes)
+                self.assertFalse(output.exists())
+            result = map_prepared_inputs(case, (prepared,), output, registry=self.registry,
+                                         app_evidence_scopes={prepared.input_source_id: "phone-one"})
+        self.assertEqual((result.status, result.mapped_count), ("completed", 1))
+        row, = map(json.loads, result.mapped.read_bytes().splitlines())
+        reference = row["record_ref"]
+        self.assertEqual(reference["locator_space"], "source")
+        self.assertEqual(reference["locator"]["source_input_ref"], str(prepared.input_source_id))
+        self.assertEqual(reference["structure"]["app_evidence_scope"], "phone-one")
 
     def test_aircraft_box_preserves_reported_home_and_independent_attitude_frame(self):
         navigation = _box(0x0A, 431, 1000, (
