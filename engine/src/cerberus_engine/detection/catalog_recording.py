@@ -3,10 +3,12 @@
 from collections.abc import Callable
 from dataclasses import replace
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 from .catalog_types import Artifact
+from .fimi_protected_checks import protected_additional_log_probe, protected_log_probe
 from .models import DetectionContext, FormatProbe
 from .recording_checks import (
     has_account_signature, has_box_signature, json_signature, probe_account, probe_account_plist, probe_additional_log, probe_box,
@@ -19,8 +21,10 @@ _ANDROID_PACKAGE = "com.fimi.app.x8h"
 _IOS_DOMAIN = "appdomain-com.fimi.x8h"
 _ANDROID_PLAYBACK = "cache/fimilogger/x8se2022/flightplayback-*/*/*.playback"
 _IOS_PLAYBACK = "documents/uavx8/flightrecord/*/*/*.playback"
-_ANDROID_SETTINGS = "cache/fimilogger/x8se2022/box/*/*.setting"
-_IOS_SETTINGS = "documents/uavx8sdk/flightlog/*/*/*.setting"
+_ANDROID_SDK_LOG = "cache/fimilogger/x8se2022/box/*/*"
+_IOS_SDK_LOG = "documents/uavx8sdk/flightlog/*/*/*"
+_ANDROID_SETTINGS = _ANDROID_SDK_LOG + ".setting"
+_IOS_SETTINGS = _IOS_SDK_LOG + ".setting"
 _IOS_PREFERENCES = ("library/preferences/uavx8/setting.plist", "library/preferences/login/userinfo.plist")
 _AIRCRAFT_MEDIA = "dcim/*/*"
 _ANDROID_THUMBNAILS = "cache/x8se2022/media/thum/*"
@@ -101,6 +105,59 @@ def _aircraft_media(context: DetectionContext, probe: FormatProbe) -> FormatProb
     return replace(probe, details=details)
 
 
+_PROTECTED_MOBILE = (
+    ("FIM13", "android", "playback", (_ANDROID_PLAYBACK,), ("*.playback",)),
+    ("FIM14", "android", "setting", (_ANDROID_SETTINGS,), ("*.setting",)),
+    ("FIM15", "android", "additional", (_ANDROID_SDK_LOG + ".relay", _ANDROID_SDK_LOG + ".fc"), ("*.relay", "*.fc")),
+    ("FIM16", "ios", "playback", (_IOS_PLAYBACK,), ("*.playback",)),
+    ("FIM17", "ios", "setting", (_IOS_SETTINGS,), ("*.setting",)),
+    ("FIM18", "ios", "additional", (_IOS_SDK_LOG + ".relay", _IOS_SDK_LOG + ".fc"), ("*.relay", "*.fc")),
+)
+
+
+def _protected_signature(kind, prefix):
+    if kind == "playback":
+        return (len(prefix) >= 4 and prefix.startswith(b"\xfd\x00")
+                and (length := int.from_bytes(prefix[2:4], "little")) >= 16 and length % 8 == 0)
+    if len(prefix) < 3 or not prefix.startswith(b"\xfd"):
+        return False
+    length = int.from_bytes(prefix[1:3], "little")
+    if kind == "setting":
+        return length >= 11 and (length - 3) % 8 == 0
+    # Outer sizes of the padded relay and FC messages supported by the strict codec.
+    return length in {27, 75, 83, 115}
+
+
+def _protected_scope(platform, paths):
+    app_scope = _app_scope(platform, *paths, structure_requires_package=True)
+
+    def check(context, probe):
+        in_original_input = (context.input_source_metadata.get("input_role") == platform
+                             and not context.inventory.processing.get("external_processing")
+                             and context.file_id not in context.inventory.original_links)
+        original_kind = PurePosixPath(context.original_path.replace("\\", "/")).suffix.casefold()
+        if not in_original_input or original_kind != "." + probe.details["native_log_kind"]:
+            return replace(probe, status="pending",
+                           basis="The registered file and acquisition do not establish an original FIMI log of this type.",
+                           details={**probe.details, "hold_kind": "missing_acquisition_context",
+                                    "condition_structure_match": False})
+        return app_scope(context, probe)
+
+    return check
+
+
+def _protected_mobile_artifacts():
+    return tuple(
+        Artifact(
+            artifact, paths=paths, names=names, kind="binary", formats=(),
+            check=protected_additional_log_probe(platform) if kind == "additional" else protected_log_probe(platform, kind),
+            signature=partial(_protected_signature, kind),
+            context_check=_protected_scope(platform, paths), platform_hints=(platform,),
+        )
+        for artifact, platform, kind, paths, names in _PROTECTED_MOBILE
+    )
+
+
 ARTIFACTS = (
     Artifact(
         "FIM01", paths=("blackbox/*.box",), names=("*.box",), kind="binary",
@@ -168,4 +225,5 @@ ARTIFACTS = (
         requirements=_PROCESSING, context_check=_app_scope("ios", *_ADDITIONAL_PATHS),
         note="Relay and AR1002 have known body lengths. FC length, full FIMILink CRC and relay's final field are unspecified.",
     ),
+    *_protected_mobile_artifacts(),
 )

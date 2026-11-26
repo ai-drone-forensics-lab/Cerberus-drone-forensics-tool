@@ -1,44 +1,20 @@
-"""Decode the evidenced FIMI iOS FD flight-log envelopes."""
+"""Decode iOS FD flight logs through the shared FIMI codec."""
 
-from collections.abc import Iterator
-
-from .android_crypto import (
+from cerberus_engine.formats.fimi_fd import (
     DecodedFrame,
     FlightLogDecodeError,
     UndecodedFrame,
-    _decode_fd_log,
     _no_cancel,
-    _validate_payload as _validate_shared_payload,
-    format_key as _shared_format_key,
+    decode_log as _decode_log,
+    format_key as _format_key,
 )
 
-
 __all__ = ("DecodedFrame", "FlightLogDecodeError", "decode_log", "format_key")
-_SUPPORTED_KINDS = frozenset({"playback", "setting", "fc", "relay", "ar1002"})
-
-
-def _kind(name: str) -> str:
-    kind = name.removeprefix(".").casefold()
-    if kind not in _SUPPORTED_KINDS:
-        raise ValueError("Unsupported iOS FIMI flight-log format.")
-    return kind
 
 
 def format_key(kind: str) -> bytes:
-    """Select the recorder or logger constant confirmed by the iOS receipts."""
-    kind = _kind(kind)
-    # The two constants match the Android APK bytes. iOS AR1002 uses the
-    # logger constant for the same record family as setting, FC, and relay.
-    return _shared_format_key("playback" if kind == "playback" else "setting")
+    return _format_key("ios", kind)
 
 
-def _validate_payload(kind, payload):
-    if kind == "ar1002":
-        return len(payload) == 52 and payload.startswith(b"\xff\x5a")
-    return _validate_shared_payload(kind, payload)
-
-
-def decode_log(stream, kind, *, key, check_cancel=_no_cancel, recover=False) -> Iterator[DecodedFrame | UndecodedFrame]:
-    """Yield verified iOS plaintext envelopes with their original byte ranges."""
-    yield from _decode_fd_log(stream, _kind(kind), key, check_cancel, _validate_payload,
-                              platform="iOS", recover=recover)
+def decode_log(stream, kind, *, key, check_cancel=_no_cancel, recover=False):
+    yield from _decode_log(stream, kind, platform="ios", key=key, check_cancel=check_cancel, recover=recover)
