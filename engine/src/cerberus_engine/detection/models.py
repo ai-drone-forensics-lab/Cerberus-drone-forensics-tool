@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from .format_rules import FormatRule
     from ..persistence.detection_store import DetectionInventory, InventoryFile
 
 MatchStage = Literal["S1", "S2", "S3"]
@@ -76,6 +77,13 @@ class DetectionRule:
     signature_may_occur_later: bool = False
     extended_signature: bool = False
     entry_check: Callable[["InventoryFile"], FormatProbe] | None = None
+    redetect_versions: tuple[str, ...] = ()
+    require_observed_model: bool = False
+    normalize_observed_model: Callable[[str], str] = str.casefold
+    readiness_check: Callable[[FormatProbe], tuple[str, str] | None] | None = None
+    integrity_formats: tuple["FormatRule", ...] = ()
+    profiles: tuple["ParserProfile", ...] = ()
+    redetect_on_version_change: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +100,9 @@ class ParserProfile:
     # None leaves that selector unrestricted.
     data_format: str | None = None
     format_variant: str | None = None
+    # Loaded extraction roles and the companions each extraction can consume.
+    extraction_roles: tuple[tuple[str, frozenset[str]], ...] | None = field(default=None, compare=False)
+    require_available: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
