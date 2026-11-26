@@ -51,7 +51,7 @@ def mismatch(o, values, seen):
     if o.get('presence') not in ('present', 'explicit_null') or not isinstance(sf, list) or not sf \
             or any(f not in values for f in sf):
         return 'source fields of the observation are not fields of the parsed record'
-    if len(sf) == 1:
+    if len(sf) == 1 and o.get('raw_value_encoding') != 'component_object':    # one field, not a grouped row
         f = sf[0]
         same = type(o.get('raw_value')) is type(f.get('value')) and (
             o.get('raw_value'), o.get('raw_type'), o.get('raw_value_encoding')) == (
@@ -138,9 +138,11 @@ def basis_of(target, line, file_ref, source_input_ref, cell=None):
                       evidence_refs=list(anchor.evidence) if anchor is not None else [])
     if anchor is not None:
         definition['anchor'] = anchor.detail
+    clock = b.clock and (b.clock_part is None or (part or '').startswith(b.clock_part))
     return {'basis_ref': f'{b.kind}:{key}', 'kind': b.kind, 'key': key, 'unit': b.unit, 'time_basis': b.time_basis,
             'coordinate_frame': b.frame, 'reference_key': reference,
-            'anchor_record_ref': None, 'definition': definition, 'uncertainty': {}}
+            'anchor_record_ref': None, 'definition': definition,
+            'uncertainty': {'clock': dict(b.clock)} if clock else {}}
 
 
 class _Line:

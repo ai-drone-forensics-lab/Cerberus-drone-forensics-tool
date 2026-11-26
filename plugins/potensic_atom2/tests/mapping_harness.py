@@ -51,13 +51,19 @@ def load_line(raw):
     return json.loads(raw.decode('utf-8'), object_pairs_hook=no_duplicates, parse_constant=reject_constant)
 
 
+OPTIONAL = '(있을 때만)'     # a component of the Notion field column the source writes only at times
+
+
 def table(platform):
-    """Notion rows as {(profile, kind): [(paths, keys, common field, hold, condition)]}."""
+    """Notion rows as {(profile, kind): [(paths, keys, common field, hold, condition, optional paths)]}."""
     out = collections.defaultdict(list)
     for profile, kind, fields, common, hold in N.ROWS[platform]:
         parts = [p.strip().split('=') for p in fields.split(', ')]
-        paths, keys = tuple(p[0] for p in parts), tuple(p[1] for p in parts if len(p) > 1)
-        out[(profile, kind)].append((paths, keys, common, hold, N.ROW_CONDITIONS.get((profile, kind, common))))
+        paths = tuple(p[0] for p in parts)
+        optional = tuple(p[0] for p in parts if len(p) > 1 and p[1].endswith(OPTIONAL))
+        keys = tuple(p[1].removesuffix(OPTIONAL) for p in parts if len(p) > 1)
+        out[(profile, kind)].append((paths, keys, common, hold, N.ROW_CONDITIONS.get((profile, kind, common)),
+                                     optional))
     return out
 
 
@@ -72,7 +78,7 @@ def expected(d, rows):
     out, held = [], []
     if d['parsed_snapshot']['parse_status'] in ('error', 'unsupported'):
         return out, held
-    for paths, keys, common, hold, condition in rows.get((profile, kind_of(d['record_ref'])), ()):
+    for paths, keys, common, hold, condition, optional in rows.get((profile, kind_of(d['record_ref'])), ()):
         found = [f for f in values if f['field_path'] in paths]
         if not found:
             continue
@@ -90,10 +96,11 @@ def expected(d, rows):
             groups = [found] if len(paths) > 1 else [[f] for f in found]
         for g in groups:
             have = {f['field_path']: f for f in g}
-            if all(p in have and have[p]['field_status'] == 'ok' and have[p].get('presence') == 'present'
-                   for p in paths):
+            ok = {p for p in paths if p in have and have[p]['field_status'] == 'ok'
+                  and have[p].get('presence') == 'present'}
+            if all(p in ok for p in paths if p not in optional):
                 out.append((common, have[paths[0]]['value'] if len(paths) == 1
-                            else {k: have[p]['value'] for k, p in zip(keys, paths)}))
+                            else {k: have[p]['value'] for k, p in zip(keys, paths) if p in ok}))
     return out, held
 
 
@@ -130,7 +137,7 @@ def check_line(d, seq, platform, run_id, rows):
             bad.append(f'observation {o["common_field"]}: field values')
         if any(f not in values for f in sf):
             bad.append(f'observation {o["common_field"]}: source_fields are not the parsed fields')
-        elif len(sf) == 1:
+        elif len(sf) == 1 and o['raw_value_encoding'] != 'component_object':    # one field, not a grouped row
             if (o['raw_value'], o['raw_type'], o['raw_value_encoding']) != (sf[0]['value'], sf[0]['value_type'],
                                                                            sf[0]['value_encoding']):
                 bad.append(f'observation {o["common_field"]}: raw value differs from its source field')
@@ -244,8 +251,8 @@ def run_fixture(rep, fixture, platform, fdir, reader, work):
     rep.row(fixture, '[stage 1 preserved]', 'FAIL' if stage_bad else 'PASS', seq, seq - stage_bad,
             'record_ref and parsed_snapshot equal a fresh parse' if not stage_bad else 'lines differ from a fresh parse')
 
-    put = {(p, k, c) for (p, k), rs in rows.items() for _, _, c, hold, _ in rs if not hold}
-    hold = {(p, k, c) for (p, k), rs in rows.items() for _, _, c, h, _ in rs if h}
+    put = {(p, k, c) for (p, k), rs in rows.items() for _, _, c, hold, _, _ in rs if not hold}
+    hold = {(p, k, c) for (p, k), rs in rows.items() for _, _, c, h, _, _ in rs if h}
     table_bad = []
     if len(N.ROWS[platform]) != N.NOTION_ROW_COUNTS[platform]:
         table_bad.append(f'harness table has {len(N.ROWS[platform])} rows')

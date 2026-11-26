@@ -82,9 +82,12 @@ class _Mapping:
                     self.issue(CONDITION_NOT_MET, 'warning', 'field occurs more than once in one component group',
                                rule, field=f)
                 by[f['field_path']] = f
-            members = []
-            for path in rule.fields:
+            members, names = [], []
+            for path, name in zip(rule.fields, rule.keys or rule.fields):
                 f = by.get(path)
+                if path in rule.optional and (f is None or (f['field_status'] == 'ok'
+                                                            and f.get('presence') == 'missing')):
+                    continue                # written only at times: the value leaves it out
                 if f is None or (f['field_status'] == 'ok' and f.get('presence') == 'missing'):
                     usable = False
                     self.issue(SOURCE_MISSING, 'info', 'source field is not present in this record', rule,
@@ -100,6 +103,7 @@ class _Mapping:
                                                     'observation', rule, field=f)
                 else:
                     members.append(f)
+                    names.append(name)
             if not usable:
                 if members and len(rule.fields) > 1:
                     self.problem = True      # a component value without its siblings is not kept
@@ -109,7 +113,7 @@ class _Mapping:
                 raw_type, encoding, raw = f['value_type'], f['value_encoding'], f['value']
             else:
                 raw_type, encoding = 'object', 'component_object'
-                raw = {k: m['value'] for k, m in zip(rule.keys, members)}
+                raw = {k: m['value'] for k, m in zip(names, members)}
             self.observations.append({
                 'observation_id': f'{self.rid}.o{len(self.observations)}', 'common_field': rule.common_field,
                 'role': f'{self.kind}.{rule.common_field}', 'mapping_rule_id': rule.rule_id,

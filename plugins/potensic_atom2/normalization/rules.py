@@ -20,7 +20,9 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.9.0'
+NORMALIZATION_VERSION = '0.10.0'
+PHONE_CLOCK = 'phone'           # uncertainty.clock.id of the wall clock of the phone that holds the input
+CLOCK_SETTING_S = 1.0           # the app sets the camera clock to the phone time in whole seconds
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
@@ -109,6 +111,9 @@ class Basis:
     frame: str | None = None
     origin: str | None = None       # origin kind of a basis that is valid for one source file only
     extra: tuple = ()               # further definition entries
+    clock: tuple = ()               # uncertainty.clock (spec 4.3): the clock a time basis reads, or the clock it
+                                    # follows and the bounds of its offset to it
+    clock_part: str | None = None   # the clock entry holds only for anchors whose part starts with this
 
 
 WGS84 = Basis('wgs84', 'position', 'deg', 'WGS84 latitude and longitude in decimal degrees', frame='WGS84',
@@ -136,7 +141,8 @@ PHONE_UTC = Basis('phone_clock', 'time', 's', 'UTC seconds of the phone clock, w
 ENTRY_UTC = Basis('entry_clock', 'time', 's', 'UTC seconds of an app log entry: the calendar time the entry '
                   'starts with, minus the UTC offset an entry of the same log file gives for the phone clock',
                   time_basis='UTC', origin='zone_entry',
-                  extra=(('clock', 'wall clock of the phone that wrote the log'),))
+                  extra=(('clock', 'wall clock of the phone that wrote the log'),),
+                  clock=(('id', PHONE_CLOCK),))
 FILE_NAME_UTC = Basis('file_name_clock', 'time', 's', 'UTC seconds of the lines above the first entry of an app '
                       'log: the calendar time in the name of the log file, minus the UTC offset an entry of the '
                       'same log file gives for the phone clock', time_basis='UTC', origin='zone_entry',
@@ -149,7 +155,11 @@ CAMERA_LOG_UTC = Basis('camera_log_clock', 'time', 's', 'UTC seconds of a line o
                        'offset of the camera clock. The app sets that clock to the calendar time of the phone in '
                        'whole seconds (set system time); lines before the first setting in a file count when the first '
                        'line of the file starts within the tolerance of the time in the file name',
-                       time_basis='UTC', origin='clock_set', extra=_CAMERA + (('setting_resolution_s', 1),))
+                       time_basis='UTC', origin='clock_set', extra=_CAMERA + (('setting_resolution_s', 1),),
+                       # after a setting the camera reads the phone time cut to the second it was set to: up to
+                       # CLOCK_SETTING_S behind the phone, never ahead. Lines before the first setting have no bound.
+                       clock=(('follows', PHONE_CLOCK), ('offset_min_s', -CLOCK_SETTING_S), ('offset_max_s', 0.0)),
+                       clock_part='set_line')
 CAMERA_LOCAL = Basis('camera_local', 'position', 'm', 'position of the aircraft the camera logs while a Quick Shot '
                      'runs: metres north (x), east (y) and up (z) of the local origin of that estimate. The camera '
                      'writes x north, y east, z down; z is negated', frame='NEU', origin='local_origin',

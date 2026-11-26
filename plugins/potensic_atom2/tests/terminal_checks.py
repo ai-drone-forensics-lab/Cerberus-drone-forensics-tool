@@ -197,11 +197,17 @@ def check_android_log(recs, raw, union, name):
                and any(f['field_path'] == 'record_result' and f['presence'] == 'present' for f in values(d)))
     if answered != read:
         bad.append(f'CamRevRecord result word: {answered} in the file, {read} records')
-    # a heartbeat entry with a line '相机状态:<STATE>' among its continuation lines gives one record
-    beats = sum(1 for m, after in zip(entries, entries[1:] + [None]) if 'CamRevHeartbeatNotify' in m['body']
-                and re.search(r'^相机状态:[A-Z_]+', text[m.end():after.start() if after else len(text)], re.M))
-    if beats != by_kind['CamRevHeartbeatNotify']:
-        bad.append(f'CamRevHeartbeatNotify with a camera state: {beats} entries, {by_kind["CamRevHeartbeatNotify"]} records')
+    # every heartbeat entry gives one record; one with a line '相机状态:<STATE>' among its continuation lines
+    # carries camera_state
+    heartbeats = [(m, after) for m, after in zip(entries, entries[1:] + [None]) if 'CamRevHeartbeatNotify' in m['body']]
+    stated = sum(1 for m, after in heartbeats
+                 if re.search(r'^相机状态:[A-Z_]+', text[m.end():after.start() if after else len(text)], re.M))
+    if len(heartbeats) != by_kind['CamRevHeartbeatNotify']:
+        bad.append(f'CamRevHeartbeatNotify: {len(heartbeats)} entries, {by_kind["CamRevHeartbeatNotify"]} records')
+    with_state = sum(1 for d in recs if kind(d) == 'CamRevHeartbeatNotify'
+                     and any(f['field_path'] == 'camera_state' and f['presence'] == 'present' for f in values(d)))
+    if stated != with_state:
+        bad.append(f'CamRevHeartbeatNotify with a camera state: {stated} entries, {with_state} records')
     if by_kind['手机型号'] != 1 or by_kind['系统版本'] != 1 or by_kind['App版本号'] != 1:
         bad.append('header labels 手机型号 / 系统版本 / App版本号 not read once each')
     for d in recs:
