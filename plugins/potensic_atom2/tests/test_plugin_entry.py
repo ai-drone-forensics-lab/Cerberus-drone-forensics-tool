@@ -18,6 +18,24 @@ def _runtime_available():
         return False
 
 
+class _Cursor:
+    """The content of one file as the decoder input of the runtime serves it."""
+
+    def __init__(self, data):
+        self._data, self._at, self.size = data, 0, len(data)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, size):
+        chunk = self._data[self._at:self._at + size]
+        self._at += len(chunk)
+        return chunk
+
+
 @unittest.skipUnless(_runtime_available(), 'common parser runtime not available')
 class PluginEntryTest(unittest.TestCase):
     def test_runtime_loads_every_profile(self):
@@ -37,7 +55,7 @@ class PluginEntryTest(unittest.TestCase):
             self.assertEqual(len(plugin.detection_bindings), 1)
             self.assertRegex(plugin.detection_bindings[0].artifact_key, r'^POT\d\d$')
 
-    def _records(self, profile, logical_path, provenance):
+    def _records(self, profile, logical_path, provenance, data=None):
         from cerberus_engine.plugin_runtime import PluginRegistry
 
         from potensic_atom2 import profile_ids
@@ -46,7 +64,26 @@ class PluginEntryTest(unittest.TestCase):
         plugin = next(p for p in loaded if p.profile_key == profile_ids.profile_id(profile))
         context = types.SimpleNamespace(target_id='t1', logical_path=logical_path, provenance=provenance)
         decoder_input = types.SimpleNamespace(context=context, check_cancel=lambda: None)
+        if data is not None:
+            decoder_input.open = lambda: _Cursor(data)
         return list(plugin.extractions[-1].file_decoder(decoder_input))
+
+    def test_log_header_time_from_the_file_name(self):
+        data = ('手机型号:SM-N976B，系统版本:16，App版本号:3.4.2\n'
+                '2026-10-14 14:12:10.073 I/Atom: started\n').encode('utf-8')
+        records = self._records('android.app_log', 'files/Logs/APP_LOG_20261014141210.log', {}, data)
+        self.assertEqual([r.record_kind for r in records], ['log_header_label'] * 3)
+        for record in records:
+            fields = {f.field_path: f for f in record.fields}
+            named, first = fields['file_name_clock'], fields['first_entry_clock']
+            self.assertEqual((named.value, named.value_state), ('20261014141210', 'present'))
+            # a part of the file name: metadata of the entry, no byte range in the content
+            self.assertEqual(dict(named.locator), {'kind': 'metadata', 'key': 'file_name', 'entry_attribute': 'name',
+                                                   'char_start': 8, 'char_end': 22})
+            self.assertEqual((first.value, first.value_state), ('2026-10-14 14:12:10.073', 'present'))
+        # a log file under another name has no time in its name
+        fields = {f.field_path: f for f in self._records('android.app_log', 'files/Logs/app.log', {}, data)[0].fields}
+        self.assertEqual(fields['file_name_clock'].value_state, 'absent')
 
     def _dcim_records(self, provenance, name='PTSC_0001.MP4'):
         return self._records('aircraft.dcim_mp4', f'image.dd/volume-0001/ATOM_001/DCIM/{name}', provenance)
