@@ -93,6 +93,7 @@ class RawRecord:
     problems: list = field(default_factory=list)
     structure: dict = field(default_factory=dict)
     status: str | None = None    # set to 'unsupported' when no reading rule applies
+    decoder: dict | None = None  # how the bytes were decoded before reading (record_ref.decoder); None: as stored
 
     def fail(self, area, path, value_type, locator, code, message, parent_ref=None, array_index=None):
         """Adds a field that could not be read, linked to a new parsing problem."""
@@ -121,13 +122,14 @@ def raw_to_json(raw):
     """A RawRecord as text. raw_from_json gives back a record that finish() turns into the same ParsedRecord."""
     return canonical({'kind': raw.kind, 'locator': raw.locator, 'fields': raw.fields, 'captures': raw.captures,
                       'auxiliary': raw.auxiliary, 'structure': raw.structure, 'status': raw.status,
+                      'decoder': raw.decoder,
                       'problems': [[p.code, p.message, p.field_path, p.locator, p.severity] for p in raw.problems]})
 
 
 def raw_from_json(text):
     d = json.loads(text)
     return RawRecord(d['kind'], d['locator'], d['fields'], d['captures'], d['auxiliary'],
-                     [Problem(*p) for p in d['problems']], d['structure'], d['status'])
+                     [Problem(*p) for p in d['problems']], d['structure'], d['status'], d.get('decoder'))
 
 
 @dataclass(frozen=True)
@@ -174,7 +176,7 @@ def finish(raw, *, profile_id, profile_revision, sequence, source, file_entry_id
     payload = {
         'record_ref': {
             'record_id': rid, 'source_sequence': sequence, 'parent_record_id': None, 'record_kind': raw.kind,
-            'structure': raw.structure, 'source': source, 'decoded': None, 'decoder': None,
+            'structure': raw.structure, 'source': source, 'decoded': None, 'decoder': raw.decoder,
             'locator_space': 'source', 'locator': raw.locator, 'session_id': session_id, 'boot_id': None,
             'schema_hash': None, 'snapshot_id': snapshot_id, 'snapshot': snapshot,
         },

@@ -1,10 +1,9 @@
 # Atom2 mapping table: Notion "Atom2 > 2. 공통 항목 매핑 규칙" sections 2 (aircraft), 3 (Android), 4 (iOS).
-# One MapRule per table row. Rows about the CAMLinux external plaintext are not listed: those targets are BLOCKED
-# until the decrypted text is registered, so no profile produces their records yet.
+# One MapRule per table row. The CAMLinux camera log is read from its .bin file (parsing/camlinux.py).
 # rule_id / condition_id are built from the row position in the table because the table itself carries no ids.
 from dataclasses import dataclass
 
-MAPPING_VERSION = '0.6.0'
+MAPPING_VERSION = '0.7.0'
 
 
 @dataclass(frozen=True)
@@ -153,6 +152,33 @@ RULES = (
     # the maker and model the camera of the aircraft writes into its media
     _r('ios.identifer_model', 'media_record', 'aircraft_model', 'makermodel'),
 )
+
+
+def _camera_rows(profile):
+    """Rows of the CAMLinux camera log, the same on both phones. The camera writes these structures while a
+    Quick Shot runs; the evidence of each row is in the README (mapping section)."""
+    rows = []
+    for kind, pairs in (
+        ('uav_mode', (('flight_substate', ('mode',)),)),
+        # pos is the aircraft in metres north, east and down of a local origin
+        ('shot_state', (('raw_position_x', ('x',)), ('raw_position_y', ('y',)), ('raw_position_z', ('z',)),
+                        # trk is 1 exactly when the box has a size, 0 when it is 0 x 0 (target lost)
+                        ('target_detection_state', ('trk',)))),
+        # the Quick Shot mode the flight controller confirms: 9 tracking the selected target, 6 the shot running
+        ('sync_state', (('tracking_state', ('mode',)),)),
+        # the camera switches its Quick Shot mode on a request of the app
+        ('mode_change', (('command_state', ('before', 'after')),)),
+        # the camera names the app as the sender of the request it received
+        ('app_request', (('control_source', ('sender',)),)),
+    ):
+        for common, fields in pairs:
+            rows.append(_r(profile, kind, common, *fields, keys=fields if len(fields) > 1 else ()))
+        rows.append(_r(profile, kind, 'raw_sample_time', 'time_prefix'))
+    return tuple(rows)
+
+
+# ---- 3·4. CAMLinux (Android files/FlightLog, iOS Documents/FCFPVLogsFiles) ----
+RULES += _camera_rows('android.camlinux') + _camera_rows('ios.camlinux')
 
 BY_KIND = {}
 for _rule in RULES:

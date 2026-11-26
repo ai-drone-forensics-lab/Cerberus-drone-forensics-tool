@@ -108,6 +108,20 @@ ROWS = {
         ('android.map_db', 'localfileitem_row', 'localfileitem.makermodel', 'aircraft_model', None),
         ('android.mmkv', 'mmkv_entry', 'key_login_account', 'account_email', None),
         ('android.dumpsys_package', 'package_block', 'Package', 'app_id', None),
+        # 외부 files/FlightLog/{날짜}/*-CAMLinux.bin (XOR 0x55)
+        ('android.camlinux', 'uav_mode', 'mode', 'flight_substate', None),
+        ('android.camlinux', 'uav_mode', 'time_prefix', 'raw_sample_time', None),
+        ('android.camlinux', 'shot_state', 'x', 'raw_position_x', None),
+        ('android.camlinux', 'shot_state', 'y', 'raw_position_y', None),
+        ('android.camlinux', 'shot_state', 'z', 'raw_position_z', None),
+        ('android.camlinux', 'shot_state', 'trk', 'target_detection_state', None),
+        ('android.camlinux', 'shot_state', 'time_prefix', 'raw_sample_time', None),
+        ('android.camlinux', 'sync_state', 'mode', 'tracking_state', None),
+        ('android.camlinux', 'sync_state', 'time_prefix', 'raw_sample_time', None),
+        ('android.camlinux', 'mode_change', 'before=before, after=after', 'command_state', None),
+        ('android.camlinux', 'mode_change', 'time_prefix', 'raw_sample_time', None),
+        ('android.camlinux', 'app_request', 'sender', 'control_source', None),
+        ('android.camlinux', 'app_request', 'time_prefix', 'raw_sample_time', None),
     ],
     'ios': [
         ('ios.flight_log', 'flight_log_header', 'dsn', 'aircraft_sn', None),
@@ -152,6 +166,20 @@ ROWS = {
         ('ios.container_metadata', 'container_metadata', 'MCMMetadataIdentifier', 'app_id', None),
         ('ios.identifer_model', 'media_record', 'identifer', 'media_id', None),
         ('ios.identifer_model', 'media_record', 'makermodel', 'aircraft_model', None),
+        # Documents/FCFPVLogsFiles/{날짜}-Atom-Drone/*-CAMLinux.bin (XOR 0x55)
+        ('ios.camlinux', 'uav_mode', 'mode', 'flight_substate', None),
+        ('ios.camlinux', 'uav_mode', 'time_prefix', 'raw_sample_time', None),
+        ('ios.camlinux', 'shot_state', 'x', 'raw_position_x', None),
+        ('ios.camlinux', 'shot_state', 'y', 'raw_position_y', None),
+        ('ios.camlinux', 'shot_state', 'z', 'raw_position_z', None),
+        ('ios.camlinux', 'shot_state', 'trk', 'target_detection_state', None),
+        ('ios.camlinux', 'shot_state', 'time_prefix', 'raw_sample_time', None),
+        ('ios.camlinux', 'sync_state', 'mode', 'tracking_state', None),
+        ('ios.camlinux', 'sync_state', 'time_prefix', 'raw_sample_time', None),
+        ('ios.camlinux', 'mode_change', 'before=before, after=after', 'command_state', None),
+        ('ios.camlinux', 'mode_change', 'time_prefix', 'raw_sample_time', None),
+        ('ios.camlinux', 'app_request', 'sender', 'control_source', None),
+        ('ios.camlinux', 'app_request', 'time_prefix', 'raw_sample_time', None),
     ],
 }
 # Row conditions of the "행" column that the record kind alone does not express.
@@ -161,8 +189,8 @@ ROW_CONDITIONS = {
     ('ios.app_log', 'flight_msg_0x020A_rx', 'flight_action'): ('subMsgID', '4'),
     ('android.app_log', 'CamRevExecuteAIParam', 'flight_task'): ('CamRevExecuteAIParam.isSuccess', True),
 }
-NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 55, 'ios': 39}   # rows above (CAMLinux rows are not parsed yet;
-                                                                 # rows marked 넣지 않음 are not listed)
+NOTION_ROW_COUNTS = {'aircraft': 13, 'android': 68, 'ios': 52}   # rows above (rows marked 넣지 않음 are not
+                                                                 # listed)
 
 # Examples written in the Notion page (5. JSONL 전달 구조): locator -> {common field: raw value}.
 EXAMPLES = {

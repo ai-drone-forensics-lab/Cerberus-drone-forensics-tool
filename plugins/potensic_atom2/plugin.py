@@ -53,12 +53,14 @@ BINDINGS = {
     'android.map_db': ('POT05', {}),
     'android.mmkv': ('POT06', {}),
     'android.dumpsys_package': ('POT09', {}),
+    'android.camlinux': ('POT07', {}),
     'ios.flight_log': ('POT08', {'format_version': 'native-lv0'}),
     'ios.app_log': ('POT13', {}),
     'ios.preferences': ('POT10', {'format_variant': 'preferences'}),
     'ios.container_metadata': ('POT10', {'format_variant': 'container_metadata'}),
     'ios.identifer_model': ('POT11', {}),
     'ios.cache_db': ('POT12', {}),
+    'ios.camlinux': ('POT14', {}),
 }
 
 # profile key -> record kind of the extraction; every record also carries its own kind
@@ -74,7 +76,8 @@ RECORD_KIND = {
     'android.dumpsys_package': 'package_block', 'ios.flight_log': 'flight_log_frame',
     'ios.app_log': 'app_log_message', 'ios.preferences': 'preference_property',
     'ios.container_metadata': 'container_metadata', 'ios.identifer_model': 'media_record',
-    'ios.cache_db': 'cfurl_cache_response_row',
+    'ios.cache_db': 'cfurl_cache_response_row', 'android.camlinux': 'camera_log_message',
+    'ios.camlinux': 'camera_log_message',
 }
 
 # File role of the WAL member in target_file, as the engine writes it.

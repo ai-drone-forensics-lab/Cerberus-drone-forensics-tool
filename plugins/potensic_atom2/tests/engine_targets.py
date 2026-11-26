@@ -14,8 +14,18 @@ from pathlib import Path
 PREFIX = 'potensic.atom2.'
 REVISION = '1'
 
-# (path of the primary file, profile). CAMLinux .bin targets are BLOCKED and have no profile.
-PROFILE_PATHS = [(re.compile(pattern), profile) for pattern, profile in (
+# The CAMLinux camera logs are BLOCKED in the test set DBs: the detection of that time waited for an externally
+# decrypted text. The plugin reads the .bin file itself (XOR 0x55), so the copy marks those targets READY with the
+# CAMLinux profile, as a detection that recognises the encoded file leaves them.
+CAMERA_LOG_PATHS = [(re.compile(pattern), profile) for pattern, profile in (
+    ('storage/emulated/0/Android/data/com\\.ipotensic\\.atom/files/FlightLog/[^/]+/[^/]+-CAMLinux\\.bin$',
+     'android.camlinux'),
+    ('Documents/FCFPVLogsFiles/[^/]+-Atom-Drone/[^/]+-CAMLinux\\.bin$',
+     'ios.camlinux'),
+)]
+
+# (path of the primary file, profile).
+PROFILE_PATHS = CAMERA_LOG_PATHS + [(re.compile(pattern), profile) for pattern, profile in (
     ('(?:^|[/!])(?:\\./)?track_configs/(?:feature_check_config_free_track|feature_check_config_quick_shot|tracking_config_free_track|tracking_config_quick_shot)\\.xml$',
      'aircraft.tracking_config_xml'),
     ('(?:^|[/!])(?:\\./)?track_configs/(?:nano_tracker_config_quick_shotv3|nano_tracker_config_quick_shot|nano_tracker_config_free_track)\\.yaml$',
@@ -91,6 +101,13 @@ def detected_db(fixture_dir):
     path = _folder / f'{fixture_dir.name}.evidence_detected.db'
     shutil.copyfile(fixture_dir / 'evidence_detected.db', path)
     con = sqlite3.connect(str(path))
+    blocked = con.execute(
+        "select t.target_id, f.logical_path from parsing_target t join target_file tf on tf.target_id = t.target_id "
+        "join file_entry f on f.file_entry_id = tf.file_entry_id "
+        "where tf.file_role = 'primary' and t.target_status = 'BLOCKED'").fetchall()
+    for target_id, logical_path in blocked:
+        if any(pattern.search(logical_path) for pattern, _ in CAMERA_LOG_PATHS):
+            con.execute("update parsing_target set target_status = 'READY' where target_id = ?", (target_id,))
     targets = con.execute(
         "select t.target_id, f.logical_path from parsing_target t join target_file tf on tf.target_id = t.target_id "
         "join file_entry f on f.file_entry_id = tf.file_entry_id "

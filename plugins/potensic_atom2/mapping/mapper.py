@@ -13,7 +13,7 @@ NO_RULE = 'MAPPING_NO_RULE'
 UNEXPECTED = 'INTERNAL_UNEXPECTED'
 
 PROFILE_PREFIX = 'potensic.atom2.'
-MESSAGE_KINDS = ('app_log_message', 'log_header_label')
+MESSAGE_KINDS = ('app_log_message', 'log_header_label', 'camera_log_message')
 
 
 def record_kind(ref):
