@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import stat
+from contextlib import contextmanager
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -73,6 +74,28 @@ class Workspace:
         self.registry = case_dir / ".workspaces.json"
         self.pending: list[dict[str, str]] = []
         self.temporary: TemporaryDirectory | None = None
+        self.extra_records = []
+
+    @contextmanager
+    def temporary_at(self, root, record_cleanup):
+        local_path(root).mkdir(parents=True, exist_ok=True)
+        temporary = TemporaryDirectory(prefix="cerberus-", dir=root, delete=False)
+        path = Path(temporary.name)
+        record = {"root": str(root), "name": path.name}
+        try:
+            write_json(path / ".owner.json", {"case_id": str(self.case_id), **record})
+            self.extra_records.append(record)
+            self._write_registry()
+            yield path
+        finally:
+            error = self._settle(record, record_cleanup)
+            if record in self.extra_records:
+                self.extra_records.remove(record)
+            if error is not None:
+                self.pending.append(record)
+            self._write_registry()
+            if error is not None:
+                raise OSError(error)
 
     def recover(self, record_cleanup: Callable[[Path, str | None], None]) -> tuple[str, ...]:
         local_path(self.registry)
@@ -170,7 +193,11 @@ class Workspace:
             raise
 
     def _write_registry(self, active: dict[str, str] | None = None) -> None:
-        records = [*self.pending, active] if active is not None else self.pending
+        if active is None and self.temporary is not None:
+            path = Path(self.temporary.name)
+            if path.exists():
+                active = {"root": str(self.root), "name": path.name}
+        records = [*self.pending, *self.extra_records, *([active] if active is not None else [])]
         if records:
             write_json(self.registry, records)
         else:
