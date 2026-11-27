@@ -6,7 +6,7 @@ from cerberus_engine.plugin_runtime.contracts import CompanionBinding, Detection
 PROFILE_REVISION = "1"
 SQLITE_COMPANIONS = (
     CompanionBinding("-wal", "wal", False, "has_wal", require_adjacent_name=True,
-                     verified_file_key="verified_wal_file_id"),
+                     block_if_registered=True),
     CompanionBinding("-shm", "shm", False, "has_shm", require_adjacent_name=True),
 )
 _SESSION_APP = (CompanionBinding(None, "session_app", True, "SAME_CRASH_SESSION",

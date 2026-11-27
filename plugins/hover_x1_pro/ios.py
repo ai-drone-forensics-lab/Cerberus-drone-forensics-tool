@@ -187,7 +187,7 @@ def _embedded_fields(value, paths, prefix, locator):
 def _embedded_error(path, error, locator, value):
     diagnostic = replace(error.diagnostic, scope="field", locator=locator)
     return ParsedField(path, value_state="unreadable", data_type="json", locator=locator,
-                       diagnostic=diagnostic, context={"embedded_source_value": value})
+                       diagnostic=diagnostic, context={"source_lookup_required": True})
 
 
 def decode_preferences(record):
@@ -197,7 +197,7 @@ def decode_preferences(record):
     for sequence, item in enumerate(selected):
         name = item.field_path.lstrip("/")
         renamed = replace(item, field_path=name)
-        fields = [renamed]
+        fields = [] if name == "UserInfoModel" and isinstance(item.value, bytes) else [renamed]
         if name == "UserInfoModel" and item.value_state == "present":
             if not isinstance(item.value, bytes):
                 diagnostic = Diagnostic("PARSE_TYPE_MISMATCH", "UserInfoModel must be plist Data.",
@@ -224,7 +224,8 @@ def decode_container_metadata(record):
 
 def decode_analytics(record):
     originals = {item.field_path: item for item in record.fields}
-    fields = [replace(item, field_path="ZZDataCache." + item.field_path) for item in record.fields]
+    fields = [replace(item, field_path="ZZDataCache." + item.field_path) for item in record.fields
+              if item.field_path != "content"]
     content, row_type = originals.get("content"), originals.get("type")
     context = {**record.context, "record_role": "app_event"}
     if row_type is not None and content is not None and row_type.value_state == content.value_state == "present":
@@ -422,7 +423,7 @@ def decode_log(record, context):
         channel_matches = tuple(_CHANNEL.finditer(text[:wrapper.start()]))
         channel = channel_matches[-1][0] if channel_matches else None
         structure = {"message_kind": class_name, "channel": channel, "wrapper_index": message_index}
-        common = {"structure": structure, "source": {"channel": channel}, "raw_wrapper": text[wrapper.start():end]}
+        common = {"structure": structure, "source": {"channel": channel}}
         extra = _state_fields(node, class_name, body, body_offset, body_locator) + _rpc_fields(node, class_name, body, body_offset, body_locator)
         packet_fields = tuple(item for item in fields if not item.field_path.startswith(class_name + ".realtime_info["))
         if class_name == "H130PBFlightRealtimeLog":

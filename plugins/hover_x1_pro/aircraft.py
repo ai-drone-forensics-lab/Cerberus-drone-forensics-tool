@@ -15,7 +15,7 @@ from .common import (SQLITE_OPTIONS, component_metadata, field, node_locator,
 
 
 MODULE = "plugin.hover_x1_pro.aircraft"
-EOF_NUL_POLICY = "hover-aircraft-text-eof-nul-v1"
+EOF_NUL_POLICY = "hover-aircraft-text-eof-nul-v2"
 INT = re.compile(r"^[+-]?[0-9]+$")
 NUMBER = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
 PREFIX = re.compile(r"\[(?P<elapsed>[0-9]+(?:\.[0-9]+)?) (?P<clock>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] \[(?P<level>[A-Z])\|(?P<module>[^\]]+)\]: ")
@@ -347,7 +347,7 @@ def _body_fields(body, locator, filename):
                                               context={"raw_text": wrapper[name], "source_token_name": "Req" if name == "request_code" else "Rep"}))
             direction_hint = "response" if wrapper["response_code"] is not None else "request"
             begin += wrapper.end()
-            omitted = re.fullmatch(r"data length too long:\s*(?P<length>[0-9]+), ignore print\. spent time:[0-9]+[ \t]*", text[begin:])
+            omitted = re.fullmatch(r"data length too long:\s*(?P<length>[0-9]+), ignore print(?:\. spent time:[0-9]+)?[ \t]*", text[begin:])
             if omitted:
                 location = _relative_locator(text, begin, len(text), locator)
                 fields.extend(outer_fields)
@@ -469,7 +469,7 @@ def _body_fields(body, locator, filename):
 def _eof_nul_candidate(body, locator, original, record, context, filename, *, final_message):
     start = body.find("\0")
     size = getattr(context, "source_size", None)
-    if (filename not in {"control_engine.log", "exception_manager.log"} or not final_message
+    if (filename not in {"control_engine.log", "exception_manager.log", "captain.log", "track_manager.log"} or not final_message
             or context.profile_key != "hover.x1_pro.aircraft.app_log" or context.profile_version != "1"
             or type(size) is not int or size < 0 or start <= 0 or body[start - 1] != "\n"
             or body[start:].strip("\0")):
@@ -502,6 +502,33 @@ def _complete_publish_to_app(body):
     return True
 
 
+def _complete_captain_terminal(body, module, structure):
+    if module == "FC" and structure.get("message_kind") == "fc_state_changed":
+        return True
+    return (module == "GetGearAction" and structure.get("message_kind") == "unselected_message"
+            and re.fullmatch(r"dial_position: \[[0-9]+\] mission_type: \[[A-Z][A-Z0-9_]*\] enable_tracking: \[[01]\]",
+                             body.rstrip("\n")) is not None)
+
+
+def _complete_control_terminal(body, module, structure):
+    if structure.get("message_kind") != "unselected_message":
+        return False
+    text = body.rstrip("\n")
+    if module == "Camera":
+        return re.fullmatch(r"camera nn_recv :[0-9]+", text) is not None
+    marker = "Send request command to Captain: "
+    if module != "Captain" or not text.startswith(marker):
+        return False
+    payload = text[len(marker):]
+    if not payload.startswith("{"):
+        return False
+    _, end = balanced_span(payload, 0)
+    if end != len(payload):
+        return False
+    parse_proto(payload)
+    return True
+
+
 def _aircraft_log(record, context):
     original = record.fields[0]
     if original.value_state != "present":
@@ -524,7 +551,6 @@ def _aircraft_log(record, context):
         fields = [_aux("__parsed.log." + ("elapsed_token" if name == "elapsed" else name), header[name],
                        _relative_locator(text, *header.span(name), original.locator))
                   for name in ("elapsed", "clock", "level", "module")]
-        fields.append(_aux("__parsed.log.body", body, body_locator))
         padding_start = _eof_nul_candidate(body, body_locator, original, record, context, filename,
                                           final_message=index == len(headers) - 1)
         parse_body = body[:padding_start] if padding_start is not None else body
@@ -533,17 +559,22 @@ def _aircraft_log(record, context):
         if padding_start is not None:
             complete = (filename == "control_engine.log" and structure.get("wrapper") == "[rpc]"
                         and any(re.fullmatch(r"__parsed\.rpc\[[0-9]+\]\.message_name", item.field_path) for item in body_fields)
+                        or filename == "control_engine.log" and _complete_control_terminal(parse_body, header["module"], structure)
                         or filename == "exception_manager.log" and (structure.get("message_kind") == "PublishToModules"
-                            or structure.get("message_kind") == "unselected_message" and _complete_publish_to_app(parse_body)))
+                            or structure.get("message_kind") == "unselected_message" and _complete_publish_to_app(parse_body))
+                        or filename == "captain.log" and _complete_captain_terminal(parse_body, header["module"], structure))
+            if filename == "track_manager.log":
+                complete = (header["module"] == "TargetTracker" and structure.get("message_kind") == "unselected_message"
+                            and re.fullmatch(r"After Bytetrack, primary_traj: \[0x[0-9a-fA-F]+\], trace_state: [0-9]+, end_frame: [0-9]+, ave_roi: -?[0-9]+, -?[0-9]+, -?[0-9]+, -?[0-9]+",
+                                             parse_body.rstrip("\n")) is not None)
             if trailing_error is not None or not complete:
                 raise fail("PARSE_TRAILING_DATA", "The final message is outside the approved EOF NUL padding rule.", MODULE,
                            locator=_relative_locator(text, body_start + padding_start, body_end, original.locator))
             bounded_end = padding_start
-            raw_padding = body[padding_start:].encode("utf-8")
             padding_locator = _relative_locator(text, body_start + padding_start, body_end, original.locator)
             padding = {"policy": EOF_NUL_POLICY, "byte_offset": padding_locator["byte_offset"],
-                       "byte_length": len(raw_padding), "source_size": context.source_size, "verified_eof": True,
-                       "locator": padding_locator, "raw_bytes": raw_padding}
+                       "byte_length": padding_locator["byte_length"], "source_size": context.source_size, "verified_eof": True,
+                       "locator": padding_locator}
         elif "\0" in body and (trailing_error is None or bounded_end is None or body.find("\0") < bounded_end):
             start = body_start + body.index("\0")
             raise fail("PARSE_INVALID_RECORD", "A NUL byte is outside the approved terminal padding range.", MODULE,
@@ -553,7 +584,6 @@ def _aircraft_log(record, context):
             body_locator = _relative_locator(text, body_start, body_start + len(body), original.locator)
             locator = _relative_locator(text, header.start(), body_start + bounded_end, original.locator)
             locator["message_index"] = index
-            fields[-1] = _aux("__parsed.log.body", body, body_locator)
         fields.extend(body_fields)
         if role:
             fields = _role(fields, role, locator)

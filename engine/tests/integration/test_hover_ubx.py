@@ -64,11 +64,12 @@ class HoverUbxTests(unittest.TestCase):
         record, = result.records
         self.assertEqual(record.record_kind, "ubx_nav_pvt")
         values = self.values(record)
-        self.assertEqual((values["lat"], values["lon"], values["height"], values["hMSL"], values["nano"]),
-                         (371234567, -1271234567, 187545, -1250, -250000000))
+        self.assertEqual((values["lat"], values["lon"], values["hMSL"], values["utc"]["nano"]),
+                         (371234567, -1271234567, -1250, -250000000))
         self.assertEqual(dict(values["utc"]), {"year": 2026, "month": 10, "day": 19, "hour": 14,
                          "minute": 20, "second": 1, "valid": 7, "nano": -250000000})
-        self.assertEqual(values["raw_frame"], source)
+        self.assertNotIn("raw_frame", values)
+        self.assertEqual(record.locator["byte_length"], len(source))
         lon = next(item for item in record.fields if item.field_path == "lon")
         self.assertEqual(lon.data_type, "int32")
         self.assertEqual(lon.locator["byte_offset"], 30)
@@ -80,7 +81,8 @@ class HoverUbxTests(unittest.TestCase):
         self.assertEqual(result.status, "SUCCEEDED", result.diagnostics)
         self.assertEqual([record.record_kind for record in result.records], ["ubx_nav_pvt", "ubx_message", "ubx_nav_pvt"])
         self.assertEqual([record.locator["byte_offset"] for record in result.records], [0, len(first), len(first + extra)])
-        self.assertEqual(self.values(result.records[1])["raw_frame"], extra)
+        self.assertNotIn("raw_frame", self.values(result.records[1]))
+        self.assertEqual(result.records[1].locator["byte_length"], len(extra))
         self.assertNotIn("lat", self.values(result.records[1]))
 
     def test_bad_checksum_is_preserved_and_never_decoded_as_a_position(self):
@@ -95,7 +97,8 @@ class HoverUbxTests(unittest.TestCase):
         self.assertTrue(any(item.code == "PARSE_CHECKSUM_INVALID" and item.severity == "warning"
                             for item in result.diagnostics))
         invalid = next(record for record in result.records if record.record_kind == "ubx_invalid_frame")
-        self.assertEqual(self.values(invalid)["raw_frame"], bytes(bad))
+        self.assertNotIn("raw_frame", self.values(invalid))
+        self.assertEqual(invalid.locator["byte_length"], len(bad))
         self.assertNotIn("lat", self.values(invalid))
 
     def test_truncated_payload_has_a_diagnostic_and_does_not_succeed(self):
@@ -109,7 +112,8 @@ class HoverUbxTests(unittest.TestCase):
         result = self.parse(prefix + frame(navigation()))
         self.assertEqual(result.status, "SUCCEEDED", result.diagnostics)
         first, nav = result.records
-        self.assertEqual(self.values(first)["raw_frame"], prefix)
+        self.assertNotIn("raw_frame", self.values(first))
+        self.assertEqual(first.locator["byte_length"], len(prefix))
         self.assertEqual(nav.locator["byte_offset"], len(prefix))
 
     def test_unrecognized_nav_pvt_length_is_raw_only(self):

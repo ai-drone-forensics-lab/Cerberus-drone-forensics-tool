@@ -421,7 +421,6 @@ def decode_log(record, context):
         channel = carriers[-1].group(1) if carriers else None
         structure = {"message_kind": name, "namespace": NAMESPACE, "channel": channel}
         auxiliary = (clock_field + _namespace(context.logical_path, location)
-                     + (_aux("__parsed.log.body", body, _range(text, record.locator, match.end(), match.end() + len(body))),)
                      + _branch_fields(name, node, body, body_locator, offset)
                      + _rpc_fields(name, node, body, body_locator, offset) + _warning_fields(fields, location))
         key = f"android-{record.source_sequence}-{index}"
@@ -502,10 +501,10 @@ def decode_mmkv(record, context):
     value, prefix_length = _inner_string(raw_field.value)
     locator = {**raw_field.locator, "byte_offset": raw_field.locator["byte_offset"] + prefix_length,
                "byte_length": len(value.encode("utf-8")), "inner_length_prefix_offset": raw_field.locator["byte_offset"]}
-    fields = [replace(raw_field, field_path="__parsed.mmkv.raw_value", origin="source_value"),
-              replace(key_field, field_path="__parsed.mmkv.key", origin="source_value"),
+    fields = [replace(key_field, field_path="__parsed.mmkv.key", origin="source_value"),
               ParsedField(key, value, locator=locator, context={"source_semantics": {}, "inner_string": True})]
     if key == "KEY_LOGIN_INFO":
+        fields = [item for item in fields if item.field_path != key]
         for child in JsonReader().parse_value(value, {"fields": ["/userInfo/email"]}, lambda: None):
             for item in child.fields:
                 item = replace(item, field_path="KEY_LOGIN_INFO.userInfo.email",
