@@ -141,6 +141,8 @@ def run_analysis(
 
                 step_time.clock_stretches(recs)
                 set_relative(db, recs)
+                step_acquisition.time_conditions(acquired, recs)        # step 0, once step 1 has the times
+                set_acquisition(db, run_id, acquired)
                 identities = step_identity.identities(identifiers)
                 serials: dict[int, set[str]] = {}
                 for row in identities:

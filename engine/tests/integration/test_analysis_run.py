@@ -23,6 +23,7 @@ from cerberus_engine.analysis.acquisition import condition  # noqa: E402
 from cerberus_engine.analysis.common_db import RecordTimes  # noqa: E402
 from cerberus_engine.analysis.identity import mask  # noqa: E402
 from cerberus_engine.analysis.record_time import record_time  # noqa: E402
+from cerberus_engine.analysis.records import Rec  # noqa: E402
 
 INPUT_A, INPUT_B, INPUT_C, INPUT_D, FILE_1, FILE_2, FILE_3, FILE_4, CASE = (
     bytes([n]) * 16 for n in (1, 2, 4, 7, 3, 5, 6, 8, 9))
@@ -1483,25 +1484,36 @@ class RelativeClockTest(EngineCase):
                          {"records": 1, "until_record_id": ids["rc3"], "until_utc_s": None, "until_rel_s": 30.0})
         self.assertEqual(sorted(events), ["m0", "m2", "m3", "o0", "rc0", "rc3"])
 
-    def pair(self, *, samples=((0.5, 1000.5), (20.0, 1020.0)), device_lat=37.0, plugin=PLUGIN):
+    def pair(self, *, samples=((0.5, 1000.5), (20.0, 1020.0)), device_lat=37.0, plugin=PLUGIN, reverse=False,
+             passes=(0.0,), twin=False, ground=True):
         """An aircraft flight on a relative clock, correspondence samples of that clock and a phone flight in UTC
-        along the same path 1000 s after the aircraft's seconds."""
+        along the same path 1000 s after the aircraft's seconds. reverse flies the phone's path the other way,
+        passes starts the aircraft's path again at each of these seconds, twin adds a second aircraft input that
+        flies the path on its own clock. ground=False writes no on_ground, so the passes are one session."""
         c = self.common
         aircraft = c.run("run-aircraft", plugin=plugin)
         phone = c.run("run-android", input_ref=INPUT_B, parse_run=2, plugin=plugin)
         first, *rest = samples or ((None, None),)
         if first[0] is not None:
             self.rel(aircraft, "c0", first[0], utc_s=first[1])
-        for n in range(14):
-            self.rel(aircraft, f"g{n}", 1.0 + n, lat=37.0 + n * 0.0001, on_ground=1 if n in (0, 13) else 0, key="BOX")
+        for start in passes:
+            for n in range(14):
+                self.rel(aircraft, f"g{start:g}-{n}" if start else f"g{n}", start + 1.0 + n, lat=37.0 + n * 0.0001,
+                         on_ground=(1 if n in (0, 13) else 0) if ground else None, key="BOX")
         for n, (seconds, utc_s) in enumerate(rest, 1):
             self.rel(aircraft, f"c{n}", seconds, utc_s=utc_s)
+        if twin:
+            other = c.run("run-aircraft-2", input_ref=INPUT_C, parse_run=3, plugin=plugin)
+            for n in range(14):
+                self.rel(other, f"t{n}", 1501.0 + n, input_ref=INPUT_C, lat=37.0 + n * 0.0001,
+                         on_ground=1 if n in (0, 13) else 0, key="BOX2")
         for n in range(14):
             c.record(phone, f"p{n}", "android", input_ref=INPUT_B)
-            c.sample(phone, f"p{n}", 1001.0 + n, role="Gps", lat=device_lat + n * 0.0001, lon=127.0, key="UUID")
+            step = 13 - n if reverse else n
+            c.sample(phone, f"p{n}", 1001.0 + n, role="Gps", lat=device_lat + step * 0.0001, lon=127.0, key="UUID")
             c.behavior(phone, f"p{n}", on_ground=1 if n in (0, 13) else 0)
         self.analyse()
-        return self.rows("SELECT state, offset_s, matched, mismatched, time_relation FROM session_link")
+        return self.rows("SELECT state, offset_s, matched, mismatched, time_relation FROM session_link ORDER BY link_id")
 
     def test_a_confirmed_time_relation_lets_a_relative_session_link_and_keeps_its_utc_empty(self):
         ids_links = self.pair()
@@ -1514,44 +1526,97 @@ class RelativeClockTest(EngineCase):
         self.assertEqual(matched["boundary_order"]["diff_s"], {"takeoff": 0.0, "landing": 0.0})
         self.assertEqual(matched["position"]["median_m"], 0.0)
         relation = json.loads(relation)
-        self.assertEqual(list(relation), ["aircraft"])
+        self.assertEqual(list(relation), ["aircraft"])                   # samples relate it: no track relation
         self.assertEqual({k: v for k, v in relation["aircraft"].items() if k != "clock"},
-                         {"status": "confirmed", "utc_minus_rel_s": 1000.0, "records": [ids["c0"], ids["c1"]],
-                          "rel_range_s": [0.5, 20.0], "residual_max_s": 0.0, "tolerance_s": 1.0})
+                         {"status": "confirmed", "method": "samples", "utc_minus_rel_s": 1000.0,
+                          "records": [ids["c0"], ids["c1"]], "rel_range_s": [0.5, 20.0], "residual_max_s": 0.0,
+                          "tolerance_s": 1.0})
         self.assertEqual(self.rows("SELECT source_type, acquisition, start_utc_s, rel_start_s FROM flight_session "
                                    "ORDER BY source_type"), [("aircraft", "both", None, 1.0), ("android", "both", 1001.0, None)])
 
-    def test_without_a_relation_a_pair_that_meets_in_space_stays_pending(self):
+    def test_relative_time_only_the_tracks_relate_the_clocks_and_the_pair_links(self):
         links_ = self.pair(samples=())
         self.assertEqual(len(links_), 1)
         state, offset, matched, mismatched, relation = links_[0]
-        self.assertEqual((state, offset, json.loads(mismatched)), ("pending", None, {}))
-        self.assertEqual(json.loads(matched), {"position_area": {"near_fixes": 14, "device_fixes": 14, "within_m": 50.0}})
-        relation = json.loads(relation)["aircraft"]
-        self.assertEqual((relation["status"], relation["samples"]), ("unconfirmed", None))
-        self.assertTrue(relation["clock"].endswith("|boot_elapsed_s#0"))
+        self.assertEqual((state, offset, json.loads(mismatched)), ("linked", None, {}))
+        matched = json.loads(matched)
+        self.assertEqual(matched["time_range"], {"overlap_s": 13.0})     # on the phone's UTC, the aircraft moved
+        self.assertEqual(matched["boundary_order"]["diff_s"], {"takeoff": 0.0, "landing": 0.0})
+        self.assertEqual((matched["position"]["median_m"], "position_area" in matched), (0.0, False))
+        relation = json.loads(relation)
+        self.assertEqual((relation["aircraft"]["status"], relation["aircraft"]["samples"]), ("unconfirmed", None))
+        track = relation["track"]
+        self.assertEqual((track["status"], track["method"], track["device_clock"], track["aircraft_minus_device_s"],
+                          track["median_m"], track["pairs"]), ("confirmed", "track", "utc", -1000.0, 0.0, 13))
+        self.assertTrue(track["aircraft_clock"].endswith("|boot_elapsed_s#0"))
+        # no UTC is made for the aircraft session
+        self.assertEqual(self.rows("SELECT source_type, acquisition, start_utc_s FROM flight_session ORDER BY 1"),
+                         [("aircraft", "both", None), ("android", "both", 1001.0)])
+        acquisition = json.loads(self.rows("SELECT acquisition FROM analysis_run")[0][0])[PLUGIN]
+        self.assertEqual((acquisition["time"], acquisition["unavailable"]),
+                         ({"aircraft": "relative", "android": "utc"},
+                          {"clock_offset": "relative_time_only", "action_timing": "relative_time_only"}))
+        self.assertEqual(acquisition["time_records"]["aircraft"], {"utc": 0, "relative": 14, "none": 0})
 
-    def test_samples_that_disagree_give_no_relation(self):
+    def test_samples_that_disagree_give_no_relation_and_the_tracks_still_relate(self):
         links_ = self.pair(samples=((0.5, 1000.5), (20.0, 1030.0)))
-        state, _, matched, _, relation = links_[0]
-        self.assertEqual(state, "pending")
-        self.assertIn("position_area", json.loads(matched))
-        self.assertEqual(json.loads(relation)["aircraft"]["samples"], {"samples": 2, "spread_s": 10.0})
+        state, _, _, _, relation = links_[0]
+        relation = json.loads(relation)
+        self.assertEqual((state, relation["aircraft"]["samples"], relation["track"]["status"]),
+                         ("linked", {"samples": 2, "spread_s": 10.0}, "confirmed"))
 
     def test_one_sample_gives_no_relation(self):
         state, _, _, _, relation = self.pair(samples=((0.5, 1000.5),))[0]
-        self.assertEqual((state, json.loads(relation)["aircraft"]["samples"]), ("pending", {"samples": 1, "spread_s": 0.0}))
+        self.assertEqual(json.loads(relation)["aircraft"]["samples"], {"samples": 1, "spread_s": 0.0})
+
+    def test_tracks_that_do_not_fit_leave_the_pair_pending(self):
+        state, offset, matched, _, relation = self.pair(samples=(), reverse=True)[0]
+        self.assertEqual((state, offset), ("pending", None))
+        self.assertEqual(json.loads(matched), {"position_area": {"near_fixes": 14, "device_fixes": 14, "within_m": 50.0}})
+        self.assertEqual(json.loads(relation)["track"], {"status": "unconfirmed", "method": "track", "reason": "no_fit"})
+
+    def test_a_path_flown_twice_gives_two_fits_and_no_relation(self):
+        state, _, _, _, relation = self.pair(samples=(), passes=(0.0, 100.0), ground=False)[0]   # one key group
+        self.assertEqual((state, json.loads(relation)["track"]["reason"]), ("pending", "ambiguous"))
+
+    def test_two_aircraft_sessions_that_fit_one_phone_flight_stay_pending(self):
+        links_ = self.pair(samples=(), twin=True)
+        self.assertEqual([(state, json.loads(relation)["track"]["status"]) for state, _, _, _, relation in links_],
+                         [("pending", "confirmed"), ("pending", "confirmed")])
+        self.assertEqual(self.rows("SELECT candidate_count FROM session_link"), [(2,), (2,)])
 
     def test_a_pair_apart_in_space_without_a_relation_is_not_a_candidate(self):
         self.assertEqual(self.pair(samples=(), device_lat=38.0), [])
 
+    def test_a_session_across_a_reset_is_related_on_the_stretch_with_most_fixes(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        for n in range(14):
+            self.rel(aircraft, f"g{n}", 1.0 + n, lat=37.0 + n * 0.0001, key="BOX")
+        for n in range(6):                  # after a reset, far away: another stretch of the clock
+            self.rel(aircraft, f"r{n}", 0.5 + n, lat=37.05 + n * 0.0001, key="BOX")
+        for n in range(14):
+            c.record(phone, f"p{n}", "android", input_ref=INPUT_B)
+            c.sample(phone, f"p{n}", 1001.0 + n, role="Gps", lat=37.0 + n * 0.0001, lon=127.0, key="UUID")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT rel_clock FROM flight_session WHERE source_type = 'aircraft'"), [(None,)])
+        state, matched, relation = self.rows("SELECT state, matched, time_relation FROM session_link")[0]
+        track = json.loads(relation)["track"]
+        self.assertEqual((state, track["aircraft_minus_device_s"], track["pairs"]), ("linked", -1000.0, 13))
+        self.assertTrue(track["aircraft_clock"].endswith("#0"))
+        # the aircraft session has no span on one stretch: its track's times on the stretch give the overlap
+        self.assertEqual(json.loads(matched)["time_range"], {"overlap_s": 13.0})
+
     def test_the_result_does_not_depend_on_the_plugin_name(self):
-        first = self.pair()
+        first = self.pair(samples=())
         self.common.close()
         self.setUp()                                            # a new COMMON DB in a new folder
-        second = self.pair(plugin="another_maker_x1")
-        strip = lambda rows: [(s, o, m, x, json.loads(r)["aircraft"]["status"]) for s, o, m, x, r in rows]  # noqa: E731
+        second = self.pair(samples=(), plugin="another_maker_x1")
+        strip = lambda rows: [(s, o, m, x, json.loads(r)["track"]["aircraft_minus_device_s"])  # noqa: E731
+                              for s, o, m, x, r in rows]
         self.assertEqual(strip(first), strip(second))
+        self.assertEqual(first[0][0], "linked")
 
 
 class MissingValueTest(EngineCase):
@@ -2854,6 +2919,12 @@ class TrackOffsetTest(unittest.TestCase):
 
 
 class StepRuleTest(unittest.TestCase):
+    def test_a_record_is_read_only_on_its_own_stretch(self):
+        rec = Rec(1, "r", "aa", PLUGIN, "aircraft", "ff", 0, None, None, rel_s=3.0, rel_base="aa|clock|c|boot_elapsed_s",
+                  rel_seg=1)
+        self.assertEqual((links._own(rec, rec.rel_clock), links._own(rec, "aa|clock|c|boot_elapsed_s#0"),
+                          links._own(rec, "utc")), (3.0, None, None))
+
     def test_acquisition_condition(self):
         self.assertEqual(condition({"aircraft": True, "android": False, "ios": True}), "both")
         self.assertEqual(condition({"aircraft": True, "android": False, "ios": False}), "aircraft_only")
