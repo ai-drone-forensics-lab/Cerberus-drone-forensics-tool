@@ -17,13 +17,17 @@ used and gps_invalid is not given.
 
 norm_record holds one position per record. A source may write several positions in one record, each in its own
 time_position row and observation role: the navigation fix of a frame together with the home point or a second
-fix, say. The names of the roles are not read. When a record's time_position rows have several roles (a row
-without one counts as a role of its own), the position is taken from the rows of its main role, the role written
-in the most records of the COMMON run. The rows of the other roles are not a disagreement; they stay in the
-COMMON DB and in the trace. A frame whose main rows hold no fix takes no fix of another role: it keeps their
-height, or has no position. A record gets no position, and counts as a disagreement, when two of its roles that
-hold a position or a height are written in as many records and no other role in more, or when the rows of its
-main role carry two different positions: one of them is not chosen at random.
+fix, say. Two observation roles have a common meaning (spec 11.7): home_point, the home point the aircraft
+returns to, and secondary_control_frame_position, a second fix of the control frame. Neither is the position of
+the aircraft in the record, so their rows give no position or height, take no part in the choice below and are no
+disagreement; a record with only such rows has no position, so they are drawn in no track either. They stay in
+the COMMON DB and in the trace. The names of the other roles are not read. When the other rows of a record have
+several roles (a row without one counts as a role of its own), the position is taken from the rows of its main
+role, the role written in the most records of the COMMON run. The rows of the other roles are not a disagreement;
+they stay in the COMMON DB and in the trace. A frame whose main rows hold no fix takes no fix of another role: it
+keeps their height, or has no position. A record gets no position, and counts as a disagreement, when two of its
+roles that hold a position or a height are written in as many records and no other role in more, or when the
+rows of its main role carry two different positions: one of them is not chosen at random.
 """
 
 from collections import Counter
@@ -32,8 +36,10 @@ from dataclasses import dataclass
 
 from .common_db import PositionRow
 
-RULE_VERSION = "0.3.0"
+RULE_VERSION = "0.4.0"
 GNSS, VIO = "gnss", "vio"
+# time_position.observation_role values of a common meaning: positions other than the aircraft's own (spec 11.7)
+NOT_OWN_POSITION = ("home_point", "secondary_control_frame_position")
 VALID, ZERO_COORD, AXIS_UNKNOWN = "valid", "zero_coord", "axis_unknown"
 # COMMON height_ref values and the height_ref of the analysis DB. Any other value is unknown.
 HEIGHT_REF = {"msl": "msl", "relative": "relative", "takeoff_relative": "relative", "local": "local"}
@@ -88,6 +94,8 @@ def check(rows: tuple[PositionRow, ...], frames: dict[str, str], counts: Counter
           roles: tuple[str | None, ...] = ()) -> tuple[Position | None, bool]:
     """Position of a record from its time_position rows, and whether the rows disagree. roles are the roles of
     all its rows and counts the role_counts of its run."""
+    rows = tuple(row for row in rows if row.observation_role not in NOT_OWN_POSITION)
+    roles = tuple(role for role in roles if role not in NOT_OWN_POSITION)
     if not rows:
         return None, False
     main = _main_rows(rows, roles, counts if counts is not None else Counter())
