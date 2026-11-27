@@ -1502,11 +1502,14 @@ class RelativeClockTest(EngineCase):
                          on_ground=(1 if n in (0, 13) else 0) if ground else None, key="BOX")
         for n, (seconds, utc_s) in enumerate(rest, 1):
             self.rel(aircraft, f"c{n}", seconds, utc_s=utc_s)
-        if twin:
+        if twin:                    # twin=True: the same fixes; a number: that many metres east
             other = c.run("run-aircraft-2", input_ref=INPUT_C, parse_run=3, plugin=plugin)
+            east = 0.0 if twin is True else twin / (111_320.0 * 0.7986)
             for n in range(14):
                 self.rel(other, f"t{n}", 1501.0 + n, input_ref=INPUT_C, lat=37.0 + n * 0.0001,
                          on_ground=1 if n in (0, 13) else 0, key="BOX2")
+                self.common.db.execute("UPDATE time_position SET longitude_deg = ? WHERE source_record_id = ?",
+                                       (127.0 + east, f"t{n}"))
         for n in range(14):
             c.record(phone, f"p{n}", "android", input_ref=INPUT_B)
             step = 13 - n if reverse else n
@@ -1584,6 +1587,11 @@ class RelativeClockTest(EngineCase):
         self.assertEqual([(state, json.loads(relation)["track"]["status"]) for state, _, _, _, relation in links_],
                          [("pending", "confirmed"), ("pending", "confirmed")])
         self.assertEqual(self.rows("SELECT candidate_count FROM session_link"), [(2,), (2,)])
+
+    def test_an_aircraft_that_fits_far_worse_is_no_rival(self):
+        links_ = self.pair(samples=(), twin=0.5)                # the second aircraft flies half a metre east
+        self.assertEqual([(state, json.loads(relation)["track"]["median_m"]) for state, _, _, _, relation in links_],
+                         [("linked", 0.0), ("pending", 0.5)])
 
     def test_a_pair_apart_in_space_without_a_relation_is_not_a_candidate(self):
         self.assertEqual(self.pair(samples=(), device_lat=38.0), [])

@@ -53,14 +53,18 @@ Relative time only. A source may have no UTC at all, an aircraft that counts sec
 When a session of a pair has neither a UTC span nor a relation of samples, the pair is looked at only when the
 GNSS fixes of the two tracks meet in space (at least POSITION_MIN_PAIRS device fixes within POSITION_AGREE_M of
 an aircraft fix), and the two tracks are laid on each other over any shift (track_relation): each track is read
-on the timeline that holds most of its fixes, UTC or one clock stretch. A shift that fits, and only one, relates
-the two timelines; the pair is then compared on the device track's timeline with the aircraft's times moved by
-it, on the grounds above, and time_relation.track records the clocks, the shift, its score and fix pair count.
-Without one (too few fixes, no fit, or two fits) the pair stays pending with matched.position_area. Such a pair
+on the timeline that holds most of its fixes, UTC or one clock stretch. With no clock to go by, the two tracks
+must be the same GNSS fixes (an app writes the fixes the aircraft sends), so a shift fits only within
+TRACK_AGREE_M; a shift that fits, and that no shift far from it fits about as well, relates the two timelines.
+The pair is then compared on the device track's timeline with the aircraft's times moved by it, on the grounds
+above, and time_relation.track records the clocks, the shift, its score and fix pair count. Without one (too
+few fixes, no fit, or an ambiguous fit) the pair stays pending with matched.position_area. Such a pair
 gets no offset_s, and no UTC is made for either session. A candidate whose times are not known on the timeline
 of the other candidates of a session is not apart from them, so it keeps them pending; but a candidate whose
-track fitted at no shift is another flight and keeps nothing pending, and two device sessions that both fit an
-aircraft session's track (two logs of one recording) do not keep each other pending.
+track fitted at no shift is another flight and keeps nothing pending, and a device session that fits an aircraft
+session's track does not keep pending another one that fits it too, even ambiguously (two logs of one recording).
+Of two aircraft sessions that fit one device session, one whose median is more than TRACK_DISTINCT times the
+other's is another flight at the same place and keeps the better pair from nothing.
 """
 
 import bisect
@@ -78,9 +82,9 @@ RULE_VERSION = "0.9.0"
 RELATION_MIN_SAMPLES = 2
 RELATION_TOLERANCE_S = 1.0
 TRACK_CELL_M = 5.0          # fixes this close vote for a shift between two tracks
-TRACK_AGREE_M = TRACK_CELL_M    # median distance a track relation may have: the tracks are the same fixes
-TRACK_SAMPLE = 300          # device fixes that vote and are checked while a shift is looked for
-TRACK_CANDIDATES = 3        # best voted shifts that are checked
+TRACK_AGREE_M = 1.0         # median distance of a track relation: the two tracks are the same GNSS fixes
+TRACK_SAMPLE = 100          # device fixes that vote and score the shifts while one is looked for
+TRACK_DISTINCT = 2.0        # a fit stands apart from another fit that scores more than this many times worse
 LINKED, PENDING, UNLINKED = "linked", "pending", "unlinked"
 DEVICE_PLATFORMS = ("android", "ios")
 PAIRED_BOUNDARIES = ("motor_start", "takeoff", "landing", "motor_stop")
@@ -306,15 +310,16 @@ def track_offset(aircraft: list[Fix], device: list[Fix]) -> TrackShift | None:
 def track_relation(aircraft: list[Fix], device: list[Fix]) -> tuple[TrackShift | None, str | None, dict]:
     """The shift between two tracks on clocks with no known relation: aircraft time = device time + shift.
 
-    Every shift is possible, so candidates come first: each of up to TRACK_SAMPLE device fixes votes, once per
-    whole second, for the shifts that put an aircraft fix within TRACK_CELL_M of it. The TRACK_CANDIDATES best
-    voted shifts, at least POSITION_MIN_PAIRS votes each and more than SHIFT_RANGE_S apart, are each checked as
-    the track offset is (track_offset: SHIFT_RANGE_S around it, rising on both sides) and fit when the score is
-    within TRACK_AGREE_M: with no clock to go by, the two tracks must be the same GNSS fixes, as an app writes the
-    fixes the aircraft sends; another flight at the same place stays farther off. One fitting candidate is the
-    relation, and its score over all device fixes must stay within TRACK_AGREE_M. None, with the reason, when the
-    tracks are too short, nothing fits (with the nearest shift that was checked and its score), or two candidates
-    fit (with their shifts).
+    With no clock to go by, the two tracks must be the same GNSS fixes, as an app writes the fixes the aircraft
+    sends; another flight at the same place lies metres off. Every shift is possible: each of up to TRACK_SAMPLE
+    device fixes votes, once per whole second, for the shifts that put an aircraft fix within TRACK_CELL_M of it,
+    and every shift with at least POSITION_MIN_PAIRS votes is scored on those fixes (median distance from the
+    aircraft track at the shifted time, _shift_cost). The best is refined in steps of SHIFT_FINE_S within a second
+    and scored on all device fixes; it is the relation when that median is within TRACK_AGREE_M. A hovering
+    aircraft can make another shift fit as well: when a shift more than SHIFT_RANGE_S away also scores within
+    TRACK_AGREE_M and at most twice the best, the fixes do not tell the times apart and the relation is ambiguous.
+    None, with the reason and the scores a reader needs, when the tracks are too short, nothing fits or it is
+    ambiguous.
     """
     if len(aircraft) < POSITION_MIN_PAIRS or len(device) < POSITION_MIN_PAIRS:
         return None, "too_few_fixes", {}
@@ -329,36 +334,37 @@ def track_relation(aircraft: list[Fix], device: list[Fix]) -> tuple[TrackShift |
         i, j = math.floor(lat / cell_lat), math.floor(lon / cell_lon)
         seconds = set().union(*(grid.get((i + di, j + dj), ()) for di in (-1, 0, 1) for dj in (-1, 0, 1)))
         votes.update({second - math.floor(dt) for second in seconds})
-    centres: list[int] = []
-    for shift, count in sorted(votes.items(), key=lambda item: (-item[1], item[0])):
-        if count < POSITION_MIN_PAIRS or len(centres) == TRACK_CANDIDATES:
-            break
-        if all(abs(shift - centre) > SHIFT_RANGE_S for centre in centres):
-            centres.append(shift)
-    fits, near = [], []
-    for centre in centres:
-        fit = track_offset(aircraft, [(at + centre, lat, lon, record) for at, lat, lon, record in sample])
-        if fit is None:
-            continue
-        if fit.summary["median_m"] <= TRACK_AGREE_M:
-            fits.append((centre + fit.offset_s, fit))
-        else:
-            near.append((fit.summary["median_m"], centre + fit.offset_s))
-    if not fits:
-        closest = min(near) if near else None      # left for a reader: the nearest shift that did not fit
-        return None, "no_fit", ({} if closest is None else
-                                {"closest_median_m": closest[0], "closest_shift_s": round(closest[1], 3)})
-    if len(fits) > 1:
-        return None, "ambiguous", {"shifts_s": sorted(round(shift, 3) for shift, _ in fits)}
-    shift, fit = fits[0]
-    full = _shift_cost(aircraft, [fix[0] for fix in aircraft], device, shift)
-    if full is None or full[0] > TRACK_AGREE_M:
-        return None, "no_fit", ({} if full is None else
-                                {"closest_median_m": round(full[0], 2), "closest_shift_s": round(shift, 3)})
-    cost, records = full
-    return TrackShift(shift, records, {"aircraft_minus_device_s": round(shift, 3), "median_m": round(cost, 2),
-                                       "pairs": len(records), "rise_m": fit.summary["rise_m"],
-                                       "candidates": len(centres)}), None, {}
+    times = [fix[0] for fix in aircraft]
+    scores: dict[int, float] = {}
+    for shift, count in votes.items():
+        if count >= POSITION_MIN_PAIRS:
+            found = _shift_cost(aircraft, times, sample, float(shift))
+            if found is not None:
+                scores[shift] = found[0]
+    if not scores:
+        return None, "no_fit", {}
+    centre = min(scores, key=lambda shift: (scores[shift], abs(shift)))
+    fine = {}
+    for k in range(-round(1.0 / SHIFT_FINE_S), round(1.0 / SHIFT_FINE_S) + 1):
+        shift = round(centre + k * SHIFT_FINE_S, 2)
+        found = _shift_cost(aircraft, times, device, shift)
+        if found is not None:
+            fine[shift] = found
+    if not fine:
+        return None, "no_fit", {"closest_median_m": round(scores[centre], 2), "closest_shift_s": float(centre)}
+    best = min(fine, key=lambda shift: (fine[shift][0], abs(shift)))
+    cost, records = fine[best]
+    if cost > TRACK_AGREE_M:
+        return None, "no_fit", {"closest_median_m": round(cost, 2), "closest_shift_s": round(best, 3)}
+    others = [score for shift, score in scores.items() if abs(shift - best) > SHIFT_RANGE_S]
+    second = min(others) if others else None
+    if second is not None and second <= TRACK_AGREE_M and second <= TRACK_DISTINCT * cost:
+        return None, "ambiguous", {"best_median_m": round(cost, 2), "best_shift_s": round(best, 3),
+                                   "other_median_m": round(second, 2)}
+    return TrackShift(best, records, {"aircraft_minus_device_s": round(best, 3), "median_m": round(cost, 2),
+                                      "pairs": len(records),
+                                      "next_median_m": None if second is None else round(second, 2),
+                                      "shifts_scored": len(scores)}), None, {}
 
 
 def _span(session: Session, view: View) -> tuple[float, float] | None:
@@ -528,8 +534,13 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
         if track is not None and track.get("reason") == "no_fit":
             return True
         own = (link.time_relation or {}).get("track") or {}
-        if side == "aircraft" and own.get("status") == "confirmed" and (track or {}).get("status") == "confirmed":
+        fits = (track or {}).get("status") == "confirmed" or (track or {}).get("reason") == "ambiguous"
+        if side == "aircraft" and own.get("status") == "confirmed" and fits:
             return True     # two logs of one phone that both are the aircraft's own fixes: one flight, two records
+        if side == "device" and own.get("status") == "confirmed" and fits:
+            theirs_m = track.get("median_m", track.get("best_median_m"))
+            if theirs_m > TRACK_DISTINCT * own["median_m"]:
+                return True     # the other aircraft fits this phone's fixes far worse: another flight at the place
         mine, theirs = pairs.get(id(link)), pairs.get(id(other))
         if mine is None or theirs is None:
             return False
