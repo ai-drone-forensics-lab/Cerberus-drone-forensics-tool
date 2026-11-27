@@ -4,19 +4,25 @@ A track is the line of one source's positions in latitude, longitude and height,
 already put the time in UTC, latitude and longitude in degrees and the height in metres on its own reference;
 the engine keeps those values and gives what every screen needs to scale its axes the same way.
 
-A stream is the usable records of the session that share a kind of position (GNSS or local VIO) and an
-observation role, the role of the time_position row the record's position comes from (step 2). The track is drawn from one GNSS stream, the one with the most records (by role name when
-equal, a role-less stream last). A source may write its position in several streams, an app log, a flight file
-and a camera log for one; they are not mixed. A local (VIO) stream is never drawn: a session without a usable
-GNSS stream has no track. Every stream not drawn, the VIO ones included, is listed in bounds.other_streams with
-its kind, role and record count, GNSS ones first, so a reader sees what the track left out.
+A stream is the usable records of the session that share a kind of position (GNSS or local VIO), an
+observation role, the role of the time_position row the record's position comes from (step 2), and a timeline:
+UTC, or one relative clock (step 1) for records that have no UTC time. The track is drawn from one GNSS stream:
+a UTC stream before a relative one, then the one with the most records (by role name when equal, a role-less
+stream last). A source may write its position in several streams, an app log, a flight file and a camera log for
+one; they are not mixed, and two clocks are never mixed. A local (VIO) stream is never drawn: a session without a
+usable GNSS stream has no track. Every stream not drawn, the VIO ones included, is listed in bounds.other_streams
+with its kind, role, record count and, for a relative one, its clock, GNSS ones first, so a reader sees what the
+track left out. A track on a relative clock names it in bounds.relative_clock; its times are seconds on that clock.
 
-The records are put in UTC order and joined into line segments. A new segment starts, and break_before says why,
-where
+The records are put in order on their timeline (on a relative clock, stretch by stretch) and joined into line
+segments. A new segment starts, and break_before says why, where
 
+    reset         the relative clock was reset between the two records (a new stretch, step 1)
     time_reverse  the source wrote this record before the previous one although its time is later
-    missing       a record with a time_position row of the same observation role between the two had no usable
-                  position of that stream (not judged for a stream without an observation role)
+    missing       a record with a time_position row of the same observation role that describes a position (a
+                  coordinate, a height or a position or height basis) lies between the two without a usable
+                  position of that stream (not judged for a stream without an observation role). A row with a
+                  time alone, as a frame of another kind writes it, says nothing of the position
     gap           the two records are more than MAX_GAP_S apart
 
 Nothing is interpolated and no value is taken from another record or source.
@@ -37,7 +43,8 @@ and axis_m.alt. The rule and the numbers are the same for every aircraft.
 The takeoff point is the track record nearest in time to the takeoff of the session, the first record in the
 air after one on the ground; the landing point is the one nearest to its landing, the first record on the ground
 after the flight. A record more than TRANSITION_POINT_S away is not taken, so a session without the transition
-(no on_ground records), or without a track record that close, has no point.
+(no on_ground records), or without a track record that close, has no point. On a relative clock the transition's
+record must lie on the track's clock, and only points of its stretch are compared.
 """
 
 import bisect
@@ -46,16 +53,16 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .position import GNSS, VIO
-from .records import Rec, order_key
+from .records import UTC, Rec, order_key
 from .sessions import Session
 
-RULE_VERSION = "0.7.0"
+RULE_VERSION = "0.8.0"
 MAX_GAP_S = 5.0
 TRANSITION_POINT_S = 1.0
 EARTH_RADIUS_M = 6_371_000.0
 M_PER_DEG = math.pi * EARTH_RADIUS_M / 180.0    # metres of one degree of latitude
 KIND_ORDER = (GNSS, VIO)            # the order streams are listed in; only a GNSS stream is drawn
-MISSING, TIME_REVERSE, GAP = "missing", "time_reverse", "gap"
+MISSING, TIME_REVERSE, GAP, RESET = "missing", "time_reverse", "gap", "reset"
 UNKNOWN_HEIGHT = "unknown"
 
 
@@ -77,8 +84,17 @@ class Track:
     bounds: dict | None = None
 
 
+def timeline(rec: Rec) -> str | None:
+    """The timeline a track point is put on: UTC for a record with its own UTC time, else its relative clock (all
+    stretches of one counter; resets split the line). A media record with an end time only is no point."""
+    if rec.utc_s is not None:
+        return UTC
+    return rec.rel_base if rec.when is None else None
+
+
 def _usable(rec: Rec, kind: str) -> bool:
-    return rec.utc_s is not None and rec.position is not None and rec.position.pos_kind == kind and rec.position.usable
+    return (timeline(rec) is not None and rec.position is not None and rec.position.pos_kind == kind
+            and rec.position.usable)
 
 
 def _role(rec: Rec) -> str | None:
@@ -92,20 +108,23 @@ class Stream:
     role: str | None
     records: list[Rec]              # the usable records of that kind and role
     others: list[dict]              # the streams not drawn: pos_kind, observation_role, records
+    timeline: str | None = None     # utc, or the relative clock the stream's times are on
 
 
 def track_stream(members: list[Rec]) -> Stream:
-    """The GNSS stream a session's track is drawn from, and the streams it is preferred to."""
-    counts = Counter((rec.position.pos_kind, _role(rec)) for rec in members
+    """The GNSS stream a session's track is drawn from, and the streams it is preferred to. A stream on UTC goes
+    before one on a relative clock; streams of two clocks are two streams."""
+    counts = Counter((rec.position.pos_kind, _role(rec), timeline(rec)) for rec in members
                      if any(_usable(rec, kind) for kind in KIND_ORDER))
-    ranked = sorted(counts, key=lambda stream: (KIND_ORDER.index(stream[0]), -counts[stream],
-                                                stream[1] is None, stream[1] or ""))
+    ranked = sorted(counts, key=lambda stream: (KIND_ORDER.index(stream[0]), stream[2] != UTC, -counts[stream],
+                                                stream[1] is None, stream[1] or "", stream[2]))
     if not ranked or ranked[0][0] != GNSS:
         return Stream(None, None, [], [])
-    kind, role = ranked[0]
-    records = [rec for rec in members if _usable(rec, kind) and _role(rec) == role]
-    others = [{"pos_kind": k, "observation_role": r, "records": counts[(k, r)]} for k, r in ranked[1:]]
-    return Stream(kind, role, records, others)
+    kind, role, line = ranked[0]
+    records = [rec for rec in members if _usable(rec, kind) and _role(rec) == role and timeline(rec) == line]
+    others = [{"pos_kind": k, "observation_role": r, "records": counts[(k, r, t)],
+               **({} if t == UTC else {"relative_clock": t})} for k, r, t in ranked[1:]]
+    return Stream(kind, role, records, others, line)
 
 
 def _transition_point(samples: list[Rec], times: list[float], at: float | None) -> Rec | None:
@@ -115,6 +134,23 @@ def _transition_point(samples: list[Rec], times: list[float], at: float | None) 
     index = bisect.bisect_left(times, at)
     best = min((i for i in (index - 1, index) if 0 <= i < len(samples)), key=lambda i: (abs(times[i] - at), i))
     return samples[best] if abs(times[best] - at) <= TRANSITION_POINT_S else None
+
+
+def _relative_transition(samples: list[Rec], session: Session, kind: str, base: str, *, last: bool) -> Rec | None:
+    """The track point nearest to a transition on a relative clock: the transition's record lies on the track's
+    clock, and only points of the same stretch (no reset between them) are compared."""
+    found = [b for b in session.boundaries if b.kind == kind and b.rec.when is None and b.rec.rel_base == base]
+    if not found:
+        return None
+    pick = max if last else min
+    boundary = pick(found, key=lambda b: (_stretch_order(b.rec), b.rec.rel_s))
+    same = [rec for rec in samples if rec.rel_clock == boundary.rec.rel_clock]
+    return _transition_point(same, [rec.rel_s for rec in same], boundary.rec.rel_s)
+
+
+def _stretch_order(rec: Rec) -> tuple:
+    """Stretches of one clock in a track: the clock's shared stretch first, then each file's later ones."""
+    return rec.rel_seg != 0, rec.file_ref if rec.rel_seg else "", rec.rel_seg
 
 
 def _heights(samples: list[Rec]) -> tuple[str | None, list[float]]:
@@ -135,9 +171,11 @@ def build_track(session: Session) -> Track:
         return track
     chosen = set(map(id, stream.records))
     track.pos_kind = stream.kind
-    series = sorted((rec for rec in session.members if rec.utc_s is not None and (
+    line = stream.timeline
+    series = sorted((rec for rec in session.members if timeline(rec) == line and (
                          id(rec) in chosen or (stream.role is not None and stream.role in rec.roles))),
-                    key=lambda rec: (rec.utc_s, rec.file_ref, order_key(rec)))
+                    key=lambda rec: ((False, "", 0) if line == UTC else _stretch_order(rec), rec.at, rec.file_ref,
+                                     order_key(rec)))
 
     previous: Rec | None = None
     lost = False
@@ -148,11 +186,13 @@ def build_track(session: Session) -> Track:
             continue
         reason = None
         if previous is not None:
-            if rec.file_ref == previous.file_ref and order_key(rec) < order_key(previous):
+            if line != UTC and rec.rel_clock != previous.rel_clock:
+                reason = RESET
+            elif rec.file_ref == previous.file_ref and order_key(rec) < order_key(previous):
                 reason = TIME_REVERSE
             elif lost:
                 reason = MISSING
-            elif rec.utc_s - previous.utc_s > MAX_GAP_S:
+            elif rec.at - previous.at > MAX_GAP_S:
                 reason = GAP
             if reason is not None:
                 segment += 1
@@ -160,12 +200,16 @@ def build_track(session: Session) -> Track:
         previous, lost = rec, False
 
     samples = [point.rec for point in track.points]
-    times = [rec.utc_s for rec in samples]
-    takeoff, landing = session.boundary("takeoff"), session.boundary("landing", last=True)
-    if takeoff is not None:
-        track.takeoff = _transition_point(samples, times, takeoff.rec.when)
-    if landing is not None:
-        track.landing = _transition_point(samples, times, landing.rec.when)
+    if line == UTC:
+        times = [rec.utc_s for rec in samples]
+        takeoff, landing = session.boundary("takeoff"), session.boundary("landing", last=True)
+        if takeoff is not None:
+            track.takeoff = _transition_point(samples, times, takeoff.rec.when)
+        if landing is not None:
+            track.landing = _transition_point(samples, times, landing.rec.when)
+    else:
+        track.takeoff = _relative_transition(samples, session, "takeoff", line, last=False)
+        track.landing = _relative_transition(samples, session, "landing", line, last=True)
 
     lats = [rec.position.lat for rec in samples]
     lons = [rec.position.lon for rec in samples]
@@ -181,4 +225,6 @@ def build_track(session: Session) -> Track:
                    "alt": None if alt is None else alt[1] - alt[0]},
         "observation_role": stream.role, "other_streams": stream.others,
     }
+    if line != UTC:
+        track.bounds["relative_clock"] = line      # the track's times are seconds on this clock, not UTC
     return track

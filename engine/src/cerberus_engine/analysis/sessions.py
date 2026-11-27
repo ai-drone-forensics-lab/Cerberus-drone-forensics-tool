@@ -28,14 +28,22 @@ aircraft_only or device_only by its source here, and links.py makes it both for 
 
 Records are put in a session by their key when the key group is part of it, by their time when it falls inside
 the session, and, without a time, by their place between the first and last record of a flight in the same file.
+
+Times. A run or a key group has a span on one timeline: UTC when its records have UTC times, else one relative clock
+stretch (step 1) when they all lie on it. Two of them overlap when their spans on the same timeline overlap; when
+they share no timeline, when they cover the same stretch of one file in source order (a key group by the records
+it has in that file). So a key group and the runs of its own file are one session although no UTC time is known.
+A session without a UTC span keeps the span of its relative clock stretch (rel_clock, rel_start_s, rel_end_s), and
+its duration is measured there; no UTC time is made of it. Records without a UTC time are placed by their seconds
+in the span of a session on their own clock stretch.
 """
 
 import bisect
 from dataclasses import dataclass, field
 
-from .records import Rec, order_key
+from .records import UTC, Rec, order_key, time_key
 
-RULE_VERSION = "0.4.0"
+RULE_VERSION = "0.5.0"
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 ON_GROUND, MOTOR_STATE = "on_ground", "motor_state"
 TRANSITIONS = {ON_GROUND: ("takeoff", "landing"), MOTOR_STATE: ("motor_start", "motor_stop")}
@@ -75,6 +83,18 @@ class Run:
     def orders(self) -> tuple[tuple, tuple]:
         return order_key(self.first), order_key(self.after or self.last)
 
+    @property
+    def span(self) -> tuple[str, float, float] | None:
+        """(timeline, start, end) when the first record and the end of the run lie on one timeline."""
+        end = self.after or self.last
+        if self.first.line is None or end.line != self.first.line:
+            return None
+        return self.first.line, self.first.at, end.at
+
+    @property
+    def file_orders(self) -> dict[str, tuple[tuple, tuple]]:
+        return {self.first.file_ref: self.orders}
+
 
 @dataclass(slots=True, eq=False)
 class KeyGroup:
@@ -84,17 +104,29 @@ class KeyGroup:
     last: Rec = field(init=False)
     lo: float | None = field(init=False)
     hi: float | None = field(init=False)
-    file_ref: None = None       # a key may span files, so a group without a time overlaps nothing
+    span: tuple[str, float, float] | None = field(init=False)
+    file_orders: dict[str, tuple[tuple, tuple]] = field(init=False)
 
     def __post_init__(self) -> None:
+        # UTC times place a group; without them, one relative clock stretch does, when all its timed records lie on it
         timed = [rec for rec in self.records if rec.when is not None]
+        key = lambda rec: (rec.when, order_key(rec))       # noqa: E731
+        lines = {rec.line for rec in self.records if rec.line is not None}
+        if not timed and len(lines) == 1:
+            timed, key = [rec for rec in self.records if rec.line is not None], time_key
         if timed:
-            self.first = min(timed, key=lambda rec: (rec.when, order_key(rec)))
-            self.last = max(timed, key=lambda rec: (rec.when, order_key(rec)))
-            self.lo, self.hi = self.first.when, self.last.when
+            self.first = min(timed, key=key)
+            self.last = max(timed, key=key)
+            self.span = (self.first.line, self.first.at, self.last.at)
         else:
             ordered = sorted(self.records, key=order_key)
-            self.first, self.last, self.lo, self.hi = ordered[0], ordered[-1], None, None
+            self.first, self.last, self.span = ordered[0], ordered[-1], None
+        utc = self.span is not None and self.span[0] == UTC
+        self.lo, self.hi = (self.span[1], self.span[2]) if utc else (None, None)
+        self.file_orders = {}
+        for rec in self.records:
+            low, high = self.file_orders.get(rec.file_ref, (order_key(rec), order_key(rec)))
+            self.file_orders[rec.file_ref] = (min(low, order_key(rec)), max(high, order_key(rec)))
 
 
 @dataclass(slots=True)
@@ -106,8 +138,12 @@ class Boundary:
 
     def as_json(self) -> dict:
         entry = {"kind": self.kind, "utc_s": self.rec.when, "record_id": self.rec.record_id}
+        if self.rec.when is None and self.rec.rel_clock is not None:
+            entry["rel_s"], entry["rel_clock"] = self.rec.rel_s, self.rec.rel_clock
         if self.prev is not None:
             entry["prev_record_id"], entry["prev_utc_s"] = self.prev.record_id, self.prev.when
+            if self.prev.when is None and self.prev.rel_clock is not None:
+                entry["prev_rel_s"] = self.prev.rel_s
         if self.state is not None:
             entry["state"] = self.state
         return entry
@@ -130,6 +166,9 @@ class Session:
     model: str | None = None
     acquisition: str | None = None      # by the source; both once linked (links.py)
     session_id: int | None = None
+    line: str | None = None             # utc, or the relative clock stretch of a session without a UTC span
+    rel_lo: float | None = None         # the span on that stretch
+    rel_hi: float | None = None
 
     @property
     def start_utc_s(self) -> float | None:
@@ -140,8 +179,22 @@ class Session:
         return None if self.end is None else self.end.rec.when
 
     @property
+    def rel_clock(self) -> str | None:
+        return self.line if self.line not in (None, UTC) else None
+
+    @property
+    def rel_start_s(self) -> float | None:
+        return self.start.rec.at if self.rel_clock and self.start.rec.line == self.rel_clock else None
+
+    @property
+    def rel_end_s(self) -> float | None:
+        return self.end.rec.at if self.rel_clock and self.end.rec.line == self.rel_clock else None
+
+    @property
     def duration_s(self) -> float | None:
         start, end = self.start_utc_s, self.end_utc_s
+        if start is None or end is None:
+            start, end = self.rel_start_s, self.rel_end_s
         return end - start if start is not None and end is not None and end >= start else None
 
     @property
@@ -154,6 +207,13 @@ class Session:
         if not found:
             return None
         return max(found, key=lambda b: b.rec.when) if last else min(found, key=lambda b: b.rec.when)
+
+    def boundary_on(self, kind: str, line: str, *, last: bool = False) -> Boundary | None:
+        """The first (or last) boundary of a kind whose record lies on a timeline."""
+        found = [b for b in self.boundaries if b.kind == kind and b.rec.line == line]
+        if not found:
+            return None
+        return max(found, key=lambda b: b.rec.at) if last else min(found, key=lambda b: b.rec.at)
 
 
 def find_runs(readings: list[Reading]) -> list[Run]:
@@ -179,12 +239,17 @@ def find_runs(readings: list[Reading]) -> list[Run]:
 
 
 def _overlap(a, b) -> bool:
-    """Two pieces of evidence cover the same time, or the same stretch of one file when a time is missing."""
-    if None not in (a.lo, a.hi, b.lo, b.hi):
-        return a.lo <= b.hi and b.lo <= a.hi
-    if a.file_ref is None or a.file_ref != b.file_ref:
-        return False
-    return a.orders[0] <= b.orders[1] and b.orders[0] <= a.orders[1]
+    """Two pieces of evidence cover the same time on one timeline, or, without a shared timeline, the same stretch
+    of one file in source order."""
+    span_a, span_b = a.span, b.span
+    if span_a is not None and span_b is not None and span_a[0] == span_b[0]:
+        return span_a[1] <= span_b[2] and span_b[1] <= span_a[2]
+    orders_b = b.file_orders
+    for file_ref, (low, high) in a.file_orders.items():
+        other = orders_b.get(file_ref)
+        if other is not None and low <= other[1] and other[0] <= high:
+            return True
+    return False
 
 
 def _joined(items: list) -> list[list]:
@@ -210,14 +275,30 @@ def _finish(session: Session) -> None:
     for group in session.groups:
         session.boundaries.append(Boundary("key_start", group.first))
         session.boundaries.append(Boundary("key_end", group.last))
-    session.boundaries.sort(key=lambda b: (b.rec.when is None, b.rec.when or 0.0, order_key(b.rec)))
     known = [(item.lo, item.hi) for item in (*session.runs, *session.groups)
              if item.lo is not None and item.hi is not None]
     if known:
         session.lo, session.hi = min(lo for lo, _ in known), max(hi for _, hi in known)
+        session.line = UTC
+    else:
+        # without a UTC span, the span of one relative clock stretch, when every timed item lies on it
+        spans = [item.span for item in (*session.runs, *session.groups) if item.span is not None]
+        if spans and len({line for line, _, _ in spans}) == 1:
+            session.line = spans[0][0]
+            session.rel_lo, session.rel_hi = min(lo for _, lo, _ in spans), max(hi for _, _, hi in spans)
+    line = session.line
+
+    def placed(b: Boundary) -> tuple[bool, float, tuple]:
+        """Whether the boundary has a time on the session's timeline (UTC when it has none), the time, the order."""
+        if line is None or line == UTC:
+            return b.rec.when is not None, b.rec.when or 0.0, order_key(b.rec)
+        on = b.rec.line == line
+        return on, b.rec.at if on else 0.0, order_key(b.rec)
+
+    session.boundaries.sort(key=lambda b: (not placed(b)[0], *placed(b)[1:]))
     # The earliest and the latest boundary, of whatever kind. A boundary with a time goes before one without.
-    session.start = min(session.boundaries, key=lambda b: (b.rec.when is None, b.rec.when or 0.0, order_key(b.rec)))
-    session.end = max(session.boundaries, key=lambda b: (b.rec.when is not None, b.rec.when or 0.0, order_key(b.rec)))
+    session.start = min(session.boundaries, key=lambda b: (not placed(b)[0], *placed(b)[1:]))
+    session.end = max(session.boundaries, key=placed)
 
 
 def build_sessions(recs: list[Rec], readings: list[Reading]) -> list[Session]:
@@ -276,6 +357,9 @@ def _place(recs: list[Rec], sessions: list[Session]) -> None:
             index = bisect.bisect_right(starts, rec.when) - 1
             if index >= 0 and rec.when <= spans[index].hi:
                 session = spans[index]
+        if session is None and rec.when is None and rec.rel_clock is not None:
+            session = next((s for s in sessions if s.rel_clock == rec.rel_clock
+                            and s.rel_lo <= rec.rel_s <= s.rel_hi), None)
         if session is None and rec.when is None:
             key = order_key(rec)
             for candidate in sessions:

@@ -25,9 +25,9 @@ from . import track as step_track
 from .common_db import CommonDb, RecordSamples
 from .records import Rec
 from .store import (add_events_and_actions, add_identities, add_link, add_record, add_session, begin_run, finish_run,
-                    open_analysis_db, set_acquisition, set_members)
+                    open_analysis_db, set_acquisition, set_members, set_relative)
 
-ENGINE_VERSION = "0.3.0"
+ENGINE_VERSION = "0.4.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
@@ -56,6 +56,7 @@ class RunSummary:
     events: dict = field(default_factory=dict)          # events by event_type
     actions: dict = field(default_factory=dict)         # actions by link_state
     verdicts: dict = field(default_factory=dict)        # "request/execute" verdict pairs of the actions
+    time_relative: int = 0                              # records with seconds on a relative clock
 
 
 def run_analysis(
@@ -96,7 +97,7 @@ def run_analysis(
                     role_records = step_position.role_counts(sample.row_roles for sample in samples.values())
                     frames, keys = common.position_frames(run), common.session_keys(run)
                     models, ground, motor = common.aircraft_models(run), common.ground_states(run), common.motor_states(run)
-                    clocks = common.record_clocks(run)
+                    clocks, relative = common.record_clocks(run), common.record_rel_times(run)
                     for name, bound in common.time_clocks(run).values():
                         if bound is not None:   # names of one Evidence input
                             follows, low, high = bound
@@ -119,6 +120,9 @@ def run_analysis(
                                   sample.roles, sample.elapsed, position, keys.get(source_id), models.get(source_id))
                         if source_id in clocks:
                             rec.clock = f"{run.source_input_ref}:{clocks[source_id]}"
+                        rel = step_time.record_rel(relative.get(source_id))
+                        if rel is not None:
+                            rec.rel_base, rec.rel_s = rel
                         recs.append(rec)
                         by_source[source_id] = rec
                         confirmed += when.time_status == step_time.CONFIRMED
@@ -135,6 +139,8 @@ def run_analysis(
                     state_readings.extend(states)
                     input_readings.extend(inputs)
 
+                step_time.clock_stretches(recs)
+                set_relative(db, recs)
                 identities = step_identity.identities(identifiers)
                 serials: dict[int, set[str]] = {}
                 for row in identities:
@@ -147,7 +153,7 @@ def run_analysis(
                 masks = {row.id_hash: row.id_masked for row in identities if row.id_kind == "aircraft"}
 
                 sessions = step_sessions.build_sessions(recs, readings)
-                links = step_links.build_links(sessions, serials, own_serials, masks)
+                links = step_links.build_links(sessions, serials, own_serials, masks, recs)
                 track_points = 0
                 tracks: dict[int, step_track.Track] = {}
                 for session in sessions:
@@ -174,6 +180,7 @@ def run_analysis(
                 raise
             return RunSummary(
                 run_id, "done", len(runs), len(recs), confirmed, ambiguous, acquired,
+                time_relative=sum(1 for rec in recs if rec.rel_base is not None),
                 positions=dict(Counter(rec.position.pos_status for rec in recs
                                        if rec.position is not None and rec.position.pos_status is not None)),
                 position_ambiguous=position_ambiguous,

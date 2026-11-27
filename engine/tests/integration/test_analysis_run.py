@@ -34,6 +34,7 @@ BASES = {   # (basis_kind, variant) -> unit, time_basis, coordinate_frame
     ("time", "CAMSET"): ("s", "UTC", None),         # a camera clock the app set to its own clock in whole seconds
     ("time", "APPA"): ("s", "UTC", None), ("time", "APPB"): ("s", "UTC", None),   # two log files of one phone
     ("time", "CAMBAD"): ("s", "UTC", None),         # a clock whose bounds are given the wrong way round
+    ("time", "BOOTA"): ("s", "relative", None), ("time", "BOOTB"): ("s", "relative", None),   # two named counters
     ("position", "WGS84"): ("deg", None, "WGS84"), ("position", "NEU"): ("m", None, "NEU"),
     ("position", "NEU2"): ("m", None, "NEU"), ("height", "takeoff"): ("m", None, None),
     ("position", "GNSS_NATIVE"): ("deg", None, "GNSS_NATIVE"), ("position", "SOURCE_LOCAL"): ("m", None, "SOURCE_LOCAL"),
@@ -43,6 +44,7 @@ UNCERTAINTY = {   # value_basis.uncertainty_json of a variant (spec 4.3)
     ("time", "CAMSET"): '{"clock":{"follows":"UTC","offset_min_s":-1.0,"offset_max_s":0.0}}',
     ("time", "APPA"): '{"clock":{"id":"phone"}}', ("time", "APPB"): '{"clock":{"id":"phone"}}',
     ("time", "CAMBAD"): '{"clock":{"follows":"UTC","offset_min_s":0.0,"offset_max_s":-1.0}}',
+    ("time", "BOOTA"): '{"clock":{"id":"boot-1"}}', ("time", "BOOTB"): '{"clock":{"id":"boot-2"}}',
 }
 
 
@@ -99,13 +101,16 @@ class CommonFixture:
         return basis_id
 
     def sample(self, run_id, record_id, utc_s=None, occurrence=0, *, role=None, lat=None, lon=None, x=None, y=None,
-               height=None, height_ref=None, status=None, key=None, elapsed=None, frame=None):
-        """One time_position row. elapsed is (column, seconds); frame names the position basis."""
+               height=None, height_ref=None, status=None, key=None, elapsed=None, frame=None, clock=None):
+        """One time_position row. elapsed is (column, seconds); frame names the position basis; clock names the
+        time basis variant of a row without a UTC time (relative by default)."""
         columns = {"boot_elapsed_s": None, "log_elapsed_s": None, "flight_elapsed_s": None}
-        if elapsed is not None:
-            columns[elapsed[0]] = elapsed[1]
+        if elapsed is not None:     # one (column, seconds) pair, or a tuple of them
+            for column, seconds in (elapsed if isinstance(elapsed[0], tuple) else (elapsed,)):
+                columns[column] = seconds
         timed = utc_s is not None or elapsed is not None
-        time_basis = self._basis(run_id, "time", "UTC" if utc_s is not None else "relative") if timed else None
+        variant = "UTC" if utc_s is not None else (clock or "relative")
+        time_basis = self._basis(run_id, "time", variant) if timed else None
         placed = lat is not None or x is not None or y is not None
         pos_basis = self._basis(run_id, "position", frame or ("WGS84" if lat is not None else "NEU")) if placed else None
         height_basis = self._basis(run_id, "height", "takeoff") if height is not None else None
@@ -239,7 +244,7 @@ class AnalysisRunTest(EngineCase):
                         "length(common_db_sha256), previous_analysis_run_id FROM analysis_run")
         self.assertEqual(len(run), 1)
         status, finished, scope, acquisition, version, rules, sha_length, previous = run[0]
-        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.3.0", 64, None))
+        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.4.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
         self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
@@ -330,7 +335,7 @@ class AnalysisRunTest(EngineCase):
             ("untimed", None, None, "unconfirmed", None),
         ])
         self.assertEqual((summary.time_confirmed, summary.time_ambiguous), (6, 1))
-        self.assertEqual(json.loads(self.rows("SELECT rule_versions FROM analysis_run")[0][0])["record_time"], "0.3.0")
+        self.assertEqual(json.loads(self.rows("SELECT rule_versions FROM analysis_run")[0][0])["record_time"], "0.4.0")
 
     def test_a_behavior_or_control_key_puts_a_record_in_its_session(self):
         c = self.common
@@ -376,6 +381,28 @@ class AnalysisRunTest(EngineCase):
             run_analysis(self.common.path, newer)
         self.assertEqual(raised.exception.code, "UNSUPPORTED_VERSION")
 
+    def test_an_analysis_db_of_schema_2_is_upgraded_and_keeps_its_rows(self):
+        db = sqlite3.connect(self.analysis, isolation_level=None)
+        for script in sorted((REPO / "database/analysis/migrations").glob("000[12]_*.sql")):
+            db.executescript(script.read_text(encoding="utf-8"))
+        db.execute("INSERT INTO analysis_run (started_utc_s, status, scope, engine_version, rule_versions, "
+                   "common_db_sha256) VALUES (1.0, 'done', '{}', '0.3.0', '{}', ?)", ("b" * 64,))
+        db.execute("INSERT INTO norm_record (analysis_run_id, source_record_id, utc_s, time_status) "
+                   "VALUES (1, 'old', 5.0, 'confirmed')")
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+        db.close()
+        run = self.common.run("run-aircraft")
+        self.common.sample(run, self.common.record(run, "b1", "aircraft"), elapsed=("boot_elapsed_s", 3.0))
+
+        second = self.analyse(previous_run_id=1)
+
+        self.assertEqual(self.rows("PRAGMA user_version"), [(3,)])
+        self.assertEqual(self.rows("SELECT analysis_run_id, source_record_id, utc_s, rel_s, rel_clock FROM norm_record "
+                                   "ORDER BY record_id"),
+                         [(1, "old", 5.0, None, None),
+                          (second.analysis_run_id, "b1", None, 3.0,
+                           f"{INPUT_A.hex()}|file|{FILE_1.hex()}|relative|boot_elapsed_s#0")])
+
     def test_a_later_run_does_not_touch_the_rows_of_an_earlier_one(self):
         c = self.common
         run = c.run("run-aircraft")
@@ -393,6 +420,19 @@ class AnalysisRunTest(EngineCase):
 
 
 class PositionTest(EngineCase):
+    def test_records_whose_rows_hold_a_time_alone_count_for_the_main_role(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        new = lambda name: c.record(run, name, "aircraft")  # noqa: E731
+        for n in range(2):
+            c.sample(run, new(f"a{n}"), 100.0 + n, role="A", lat=37.0, lon=127.0)
+        c.sample(run, new("m"), 103.0, role="A", lat=37.5, lon=127.0)
+        c.sample(run, "m", 103.0, 1, role="B", lat=38.0, lon=127.0)
+        for n in range(3):                                  # role B rows with a time alone: B has four records
+            c.sample(run, new(f"b{n}"), 110.0 + n, role="B")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT lat FROM norm_record WHERE source_record_id = 'm'"), [(38.0,)])
+
     def test_position_kind_status_and_height_reference(self):
         c = self.common
         run = c.run("run-android")
@@ -524,8 +564,9 @@ class PositionTest(EngineCase):
             if n in (1, 3):
                 c.sample(run, f"f{n}", 100.0 + n, 1 - first, role="home_point", key="K", lat=36.0, lon=126.0)
         c.sample(run, new("home"), 102.5, role="home_point", key="K", lat=36.0, lon=126.0)  # alone: no break
-        lost = new("lost")                                  # a frame with a time only: the line breaks there
-        c.sample(run, lost, 104.5, role="state_sample", key="K")
+        c.sample(run, new("other"), 101.5, role="state_sample", key="K")    # a frame of another kind, a time only
+        lost = new("lost")                                  # a frame with a height and no fix: the line breaks there
+        c.sample(run, lost, 104.5, role="state_sample", key="K", height=12.0, height_ref="takeoff_relative")
         c.sample(run, lost, 104.5, 1, role="home_point", key="K", lat=36.0, lon=126.0)
 
         self.analyse()
@@ -692,16 +733,21 @@ class SessionTest(EngineCase):
         self.assertEqual([row[1:10] for row in sessions], [
             (None, "ATOM 2", 100.0, 110.0, 10.0, "log_elapsed_s=0.0", "log_elapsed_s=10.0", "confirmed", "aircraft_only"),
             ("flight0143", "ATOM 2", 200.0, 210.0, 10.0, None, None, "confirmed", "aircraft_only"),
-            ("B", "ATOM 2", None, None, None, "boot_elapsed_s=5.0", "boot_elapsed_s=9.0", "unconfirmed", "aircraft_only"),
+            ("B", "ATOM 2", None, None, 4.0, "boot_elapsed_s=5.0", "boot_elapsed_s=9.0", "unconfirmed", "aircraft_only"),
         ])
         self.assertEqual([[b["kind"] for b in json.loads(row[10])] for row in sessions],
                          [["key_start", "key_start", "key_end", "key_end"], ["key_start", "key_end"],
                           ["key_start", "key_end"]])
-        self.assertEqual(json.loads(sessions[2][10]), [{"kind": "key_start", "utc_s": None, "record_id": ids["b1"]},
-                                                       {"kind": "key_end", "utc_s": None, "record_id": ids["b2"]}])
+        clock = self.rows("SELECT rel_clock FROM flight_session WHERE group_key = 'B'")[0][0]
+        self.assertEqual(json.loads(sessions[2][10]),
+                         [{"kind": "key_start", "utc_s": None, "record_id": ids["b1"], "rel_s": 5.0, "rel_clock": clock},
+                          {"kind": "key_end", "utc_s": None, "record_id": ids["b2"], "rel_s": 9.0, "rel_clock": clock}])
         video, keyed, boot = (row[0] for row in sessions)
+        # x2 counts 7.0 after b2's 9.0 in source order: the clock was reset, so its 7.0 is not inside B's 5.0 to 9.0
         self.assertEqual(self.members(), {"v1": video, "v2": video, "v3": video, "k1": keyed, "k2": keyed, "k3": keyed,
                                           "b1": boot, "b2": boot, "x1": None, "x2": None})
+        self.assertEqual(self.rows("SELECT rel_clock FROM norm_record WHERE source_record_id = 'x2'"),
+                         [(f"{clock[:-2]}#{FILE_4.hex()}:1",)])
 
     def test_sessions_of_two_inputs_are_not_merged(self):
         c = self.common
@@ -722,14 +768,20 @@ class SessionTest(EngineCase):
 
         self.analyse()
 
-        sessions = self.rows("SELECT session_id, start_utc_s, end_utc_s, duration_s, start_raw, end_raw, time_status "
-                             "FROM flight_session ORDER BY start_raw")
-        self.assertEqual([row[1:] for row in sessions],
-                         [(None, None, None, "boot_elapsed_s=2.0", "boot_elapsed_s=4.0", "unconfirmed"),
-                          (None, None, None, "boot_elapsed_s=6.0", "boot_elapsed_s=7.0", "unconfirmed")])
+        sessions = self.rows("SELECT session_id, start_utc_s, end_utc_s, duration_s, start_raw, end_raw, time_status, "
+                             "rel_start_s, rel_end_s, rel_clock FROM flight_session ORDER BY start_raw")
+        # no UTC is made; the span and the duration are seconds on the one clock stretch of the file
+        self.assertEqual([row[1:9] for row in sessions],
+                         [(None, None, 2.0, "boot_elapsed_s=2.0", "boot_elapsed_s=4.0", "unconfirmed", 2.0, 4.0),
+                          (None, None, 1.0, "boot_elapsed_s=6.0", "boot_elapsed_s=7.0", "unconfirmed", 6.0, 7.0)])
+        clock = sessions[0][9]
+        self.assertTrue(clock.startswith(INPUT_A.hex()) and clock.endswith("|boot_elapsed_s#0"), clock)
+        self.assertEqual(sessions[1][9], clock)
         first, second = sessions[0][0], sessions[1][0]
         self.assertEqual(self.members(), {"b0": None, "b1": first, "b2": first, "b3": first, "b4": None, "b5": second,
                                           "b6": second})
+        self.assertEqual(self.rows("SELECT count(*), count(rel_s), count(utc_s), min(rel_s), max(rel_s), "
+                                   "count(DISTINCT rel_clock) FROM norm_record"), [(7, 7, 0, 1.0, 7.0, 1)])
 
 
 class LinkTest(EngineCase):
@@ -1268,6 +1320,238 @@ class TrackTest(EngineCase):
         self.analyse()
         self.assertEqual(self.rows("SELECT track_pos_kind, lon_scale, bounds FROM flight_session"), [(None, None, None)])
         self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE segment_no IS NOT NULL"), [(0,)])
+
+
+class RelativeClockTest(EngineCase):
+    """Seconds on a relative clock: kept apart from UTC and compared only on one clock stretch."""
+
+    def rel(self, run, name, seconds, *, platform="aircraft", input_ref=INPUT_A, file_ref=FILE_1, clock=None,
+            lat=None, key=None, on_ground=None, utc_s=None):
+        """A record with seconds on a relative clock, optionally a GNSS fix, an on_ground value and a UTC time on
+        another row of the record (a correspondence sample)."""
+        c = self.common
+        c.record(run, name, platform, input_ref=input_ref, file_ref=file_ref)
+        c.sample(run, name, role="Gps" if lat is not None else "State", lat=lat, lon=None if lat is None else 127.0,
+                 key=key, elapsed=("boot_elapsed_s", seconds), clock=clock)
+        if utc_s is not None:
+            c.sample(run, name, utc_s, occurrence=1, role="Clock")
+        if on_ground is not None:
+            c.behavior(run, name, on_ground=on_ground)
+
+    def test_a_track_on_a_relative_clock_breaks_where_the_clock_resets(self):
+        run = self.common.run("run-aircraft")
+        for name, seconds, lat, ground in (("r0", 1.0, 37.0, 1), ("r1", 2.0, 37.001, 0), ("r2", 3.0, 37.002, 0),
+                                           ("r3", 0.5, 37.003, 0), ("r4", 1.5, 37.004, 0), ("r5", 2.5, 37.005, 1)):
+            self.rel(run, name, seconds, lat=lat, on_ground=ground)
+
+        summary = self.analyse()
+
+        ids = self.record_ids()
+        self.assertEqual(self.rows("SELECT count(utc_s), count(end_utc_s), count(rel_s) FROM norm_record"), [(0, 0, 6)])
+        self.assertEqual(summary.time_relative, 6)
+        self.assertEqual(self.rows("SELECT source_record_id, segment_no, break_before FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY record_id"),
+                         [("r1", 0, None), ("r2", 0, None), ("r3", 1, "reset"), ("r4", 1, None), ("r5", 1, None)])
+        kind, takeoff, landing, start, end, bounds, clock, duration = self.rows(
+            "SELECT track_pos_kind, takeoff_record_id, landing_record_id, start_utc_s, end_utc_s, bounds, rel_clock, "
+            "duration_s FROM flight_session")[0]
+        # takeoff and landing are found on the stretch of their own record: r1 on the first, r5 after the reset
+        self.assertEqual((kind, takeoff, landing, start, end), ("gnss", ids["r1"], ids["r5"], None, None))
+        base = json.loads(bounds)["relative_clock"]
+        self.assertTrue(base.startswith(INPUT_A.hex()) and base.endswith("|boot_elapsed_s"), base)
+        # the session crosses the reset, so it has no span on one stretch and no duration
+        self.assertEqual((clock, duration), (None, None))
+        clocks = dict(self.rows("SELECT source_record_id, rel_clock FROM norm_record"))
+        self.assertEqual({clocks[name] for name in ("r0", "r1", "r2")}, {f"{base}#0"})
+        self.assertEqual({clocks[name] for name in ("r3", "r4", "r5")}, {f"{base}#{FILE_1.hex()}:1"})
+        self.assertEqual(summary.track_points, 5)
+
+    def test_equal_seconds_of_two_files_or_two_inputs_are_one_clock_only_where_common_names_one(self):
+        c = self.common
+        one = c.run("run-one")
+        two = c.run("run-two", input_ref=INPUT_B, parse_run=2)
+        for file_ref, key, lat in ((FILE_1, "F1", 37.0), (FILE_2, "F2", 38.0)):
+            for n in range(4):
+                self.rel(one, f"{key}-{n}", 1.0 + n, file_ref=file_ref, key=key, lat=lat + n * 0.001)
+        for n in range(4):
+            self.rel(two, f"B-{n}", 1.0 + n, input_ref=INPUT_B, key="F1", lat=39.0 + n * 0.001)
+        # clock.id names one clock in two files of one input: their seconds compare and the key groups overlap
+        for file_ref, key, seconds in ((FILE_3, "G3", (10.0, 12.0)), (FILE_4, "G4", (11.0, 13.0))):
+            for n, value in enumerate(seconds):
+                self.rel(one, f"{key}-{n}", value, file_ref=file_ref, key=key, clock="BOOTA", lat=36.0 + n * 0.001)
+
+        summary = self.analyse()
+
+        sessions = self.rows("SELECT session_id, group_key, rel_clock, rel_start_s, rel_end_s, duration_s, start_utc_s "
+                             "FROM flight_session")
+        self.assertEqual(len(sessions), 4)
+        by_clock = {row[2]: row for row in sessions}
+        self.assertEqual(len(by_clock), 4)                      # F1, F2 and B's F1 are three clocks
+        shared = f"{INPUT_A.hex()}|clock|boot-1|boot_elapsed_s#0"
+        self.assertEqual(by_clock[shared][1:], (None, shared, 10.0, 13.0, 3.0, None))
+        for session_id, key, clock, low, high, duration, start in sessions:
+            if clock != shared:
+                self.assertEqual((low, high, duration, start), (1.0, 4.0, 3.0, None))
+            self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE session_id = ?", session_id), [(4,)])
+        self.assertEqual(summary.track_points, 16)
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE break_before IS NOT NULL"), [(0,)])
+
+    def test_a_key_group_and_the_runs_of_its_file_are_one_session_without_utc(self):
+        run = self.common.run("run-aircraft")
+        for name, seconds, ground in (("k0", 1.0, 1), ("k1", 2.0, 0), ("k2", 3.0, 0), ("k3", 4.0, 1)):
+            self.rel(run, name, seconds, key="BOX1", on_ground=ground)
+        self.common.sample(run, self.common.record(run, "k4", "aircraft"), key="BOX1")      # no time at all
+
+        self.analyse()
+
+        rows = self.rows("SELECT session_id, group_key, rel_start_s, rel_end_s, duration_s, boundary FROM flight_session")
+        self.assertEqual([row[1:5] for row in rows], [("BOX1", 1.0, 4.0, 3.0)])
+        self.assertEqual([b["kind"] for b in json.loads(rows[0][5])], ["key_start", "takeoff", "landing", "key_end"])
+        self.assertEqual(set(self.members().values()), {rows[0][0]})
+
+    def test_a_key_group_on_another_counter_joins_the_runs_of_its_file_by_source_order(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, seconds, ground in (("s0", 1.0, 1), ("s1", 2.0, 0), ("s2", 3.0, 0), ("s3", 4.0, 1)):
+            self.rel(run, name, seconds, on_ground=ground)                                  # the boot counter
+            c.record(run, f"k{name}", "aircraft")
+            c.sample(run, f"k{name}", key="BOX1", elapsed=("log_elapsed_s", 100.0 + seconds))  # another counter
+
+        self.analyse()
+
+        # one session; its pieces lie on two clocks, so it has no span on one clock and no duration
+        self.assertEqual(self.rows("SELECT group_key, rel_clock, rel_start_s, duration_s FROM flight_session"),
+                         [("BOX1", None, None, None)])
+
+    def test_a_record_is_placed_by_its_seconds_on_the_clock_of_a_session(self):
+        run = self.common.run("run-aircraft")
+        for n, seconds in enumerate((1.0, 4.0)):
+            self.rel(run, f"k{n}", seconds, key="K", clock="BOOTA")
+        self.rel(run, "in", 2.5, file_ref=FILE_2, clock="BOOTA")           # clock.id: the same clock in another file
+        self.rel(run, "out", 5.0, file_ref=FILE_2, clock="BOOTA")
+        self.rel(run, "other", 2.5, file_ref=FILE_3, clock="BOOTB")        # the same seconds on another clock
+        self.analyse()
+        session = self.rows("SELECT session_id FROM flight_session")[0][0]
+        self.assertEqual(self.members(), {"k0": session, "k1": session, "in": session, "out": None, "other": None})
+
+    def test_a_record_with_two_relative_values_gets_none(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        self.rel(run, "one", 1.0)
+        c.record(run, "two_clocks", "aircraft")
+        c.sample(run, "two_clocks", elapsed=("boot_elapsed_s", 2.0), clock="BOOTA")
+        c.sample(run, "two_clocks", occurrence=1, elapsed=("boot_elapsed_s", 2.0), clock="BOOTB")
+        c.record(run, "two_columns", "aircraft")                           # a row does not say which one its basis reads
+        c.sample(run, "two_columns", elapsed=(("boot_elapsed_s", 2.0), ("log_elapsed_s", 3.0)))
+        self.analyse()
+        self.assertEqual(self.rows("SELECT source_record_id, rel_s FROM norm_record ORDER BY record_id"),
+                         [("one", 1.0), ("two_clocks", None), ("two_columns", None)])
+
+    def test_a_key_group_over_two_clocks_has_no_span(self):
+        run = self.common.run("run-aircraft")
+        for file_ref in (FILE_1, FILE_2):
+            for seconds in (1.0, 2.0):
+                self.rel(run, f"{file_ref.hex()[:2]}-{seconds}", seconds, file_ref=file_ref, key="M")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT group_key, rel_clock, rel_start_s, rel_end_s, duration_s FROM flight_session"),
+                         [("M", None, None, None, None)])
+
+    def test_states_and_control_input_follow_one_relative_clock(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, seconds, value in (("m0", 1.0, "A"), ("m1", 2.0, "A"), ("m2", 3.0, "B"), ("m3", 9.0, "B")):
+            self.rel(run, name, seconds)
+            c.behavior(run, name, flight_mode=value)
+        self.rel(run, "o0", 2.5, file_ref=FILE_2)               # the same counter name in another file: another clock
+        c.behavior(run, "o0", flight_mode="B")
+        for name, seconds in (("rc0", 10.0), ("rc1", 11.0), ("rc2", 12.0), ("rc3", 30.0)):
+            self.rel(run, name, seconds, file_ref=FILE_3)
+            c.control(run, name, event_role="control_input", role="Rc", stick=(1.0, 0.0, 0.0, 0.0))
+
+        self.analyse()
+
+        ids = self.record_ids()
+        events = {name: (kind, value, prev) for name, kind, value, prev in self.rows(
+            """SELECT n.source_record_id, e.event_type, e.value, p.source_record_id FROM event e
+               JOIN norm_record n ON n.record_id = e.record_id LEFT JOIN norm_record p ON p.record_id = e.prev_record_id""")}
+        self.assertEqual({name: events[name] for name in ("m0", "m2", "m3", "o0")},
+                         {"m0": ("state_change", "A", None), "m2": ("state_change", "B", "m1"),
+                          "m3": ("state_change", "B", None), "o0": ("state_change", "B", None)})
+        self.assertEqual(json.loads(events["rc0"][1]),
+                         {"records": 3, "until_record_id": ids["rc2"], "until_utc_s": None, "until_rel_s": 12.0})
+        self.assertEqual(json.loads(events["rc3"][1]),
+                         {"records": 1, "until_record_id": ids["rc3"], "until_utc_s": None, "until_rel_s": 30.0})
+        self.assertEqual(sorted(events), ["m0", "m2", "m3", "o0", "rc0", "rc3"])
+
+    def pair(self, *, samples=((0.5, 1000.5), (20.0, 1020.0)), device_lat=37.0, plugin=PLUGIN):
+        """An aircraft flight on a relative clock, correspondence samples of that clock and a phone flight in UTC
+        along the same path 1000 s after the aircraft's seconds."""
+        c = self.common
+        aircraft = c.run("run-aircraft", plugin=plugin)
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2, plugin=plugin)
+        first, *rest = samples or ((None, None),)
+        if first[0] is not None:
+            self.rel(aircraft, "c0", first[0], utc_s=first[1])
+        for n in range(14):
+            self.rel(aircraft, f"g{n}", 1.0 + n, lat=37.0 + n * 0.0001, on_ground=1 if n in (0, 13) else 0, key="BOX")
+        for n, (seconds, utc_s) in enumerate(rest, 1):
+            self.rel(aircraft, f"c{n}", seconds, utc_s=utc_s)
+        for n in range(14):
+            c.record(phone, f"p{n}", "android", input_ref=INPUT_B)
+            c.sample(phone, f"p{n}", 1001.0 + n, role="Gps", lat=device_lat + n * 0.0001, lon=127.0, key="UUID")
+            c.behavior(phone, f"p{n}", on_ground=1 if n in (0, 13) else 0)
+        self.analyse()
+        return self.rows("SELECT state, offset_s, matched, mismatched, time_relation FROM session_link")
+
+    def test_a_confirmed_time_relation_lets_a_relative_session_link_and_keeps_its_utc_empty(self):
+        ids_links = self.pair()
+        ids = self.record_ids()
+        self.assertEqual(len(ids_links), 1)
+        state, offset, matched, mismatched, relation = ids_links[0]
+        self.assertEqual((state, offset, json.loads(mismatched)), ("linked", None, {}))
+        matched = json.loads(matched)
+        self.assertEqual(matched["time_range"], {"overlap_s": 13.0})     # key groups g0..g13 and p0..p13
+        self.assertEqual(matched["boundary_order"]["diff_s"], {"takeoff": 0.0, "landing": 0.0})
+        self.assertEqual(matched["position"]["median_m"], 0.0)
+        relation = json.loads(relation)
+        self.assertEqual(list(relation), ["aircraft"])
+        self.assertEqual({k: v for k, v in relation["aircraft"].items() if k != "clock"},
+                         {"status": "confirmed", "utc_minus_rel_s": 1000.0, "records": [ids["c0"], ids["c1"]],
+                          "rel_range_s": [0.5, 20.0], "residual_max_s": 0.0, "tolerance_s": 1.0})
+        self.assertEqual(self.rows("SELECT source_type, acquisition, start_utc_s, rel_start_s FROM flight_session "
+                                   "ORDER BY source_type"), [("aircraft", "both", None, 1.0), ("android", "both", 1001.0, None)])
+
+    def test_without_a_relation_a_pair_that_meets_in_space_stays_pending(self):
+        links_ = self.pair(samples=())
+        self.assertEqual(len(links_), 1)
+        state, offset, matched, mismatched, relation = links_[0]
+        self.assertEqual((state, offset, json.loads(mismatched)), ("pending", None, {}))
+        self.assertEqual(json.loads(matched), {"position_area": {"near_fixes": 14, "device_fixes": 14, "within_m": 50.0}})
+        relation = json.loads(relation)["aircraft"]
+        self.assertEqual((relation["status"], relation["samples"]), ("unconfirmed", None))
+        self.assertTrue(relation["clock"].endswith("|boot_elapsed_s#0"))
+
+    def test_samples_that_disagree_give_no_relation(self):
+        links_ = self.pair(samples=((0.5, 1000.5), (20.0, 1030.0)))
+        state, _, matched, _, relation = links_[0]
+        self.assertEqual(state, "pending")
+        self.assertIn("position_area", json.loads(matched))
+        self.assertEqual(json.loads(relation)["aircraft"]["samples"], {"samples": 2, "spread_s": 10.0})
+
+    def test_one_sample_gives_no_relation(self):
+        state, _, _, _, relation = self.pair(samples=((0.5, 1000.5),))[0]
+        self.assertEqual((state, json.loads(relation)["aircraft"]["samples"]), ("pending", {"samples": 1, "spread_s": 0.0}))
+
+    def test_a_pair_apart_in_space_without_a_relation_is_not_a_candidate(self):
+        self.assertEqual(self.pair(samples=(), device_lat=38.0), [])
+
+    def test_the_result_does_not_depend_on_the_plugin_name(self):
+        first = self.pair()
+        self.common.close()
+        self.setUp()                                            # a new COMMON DB in a new folder
+        second = self.pair(plugin="another_maker_x1")
+        strip = lambda rows: [(s, o, m, x, json.loads(r)["aircraft"]["status"]) for s, o, m, x, r in rows]  # noqa: E731
+        self.assertEqual(strip(first), strip(second))
 
 
 class MissingValueTest(EngineCase):

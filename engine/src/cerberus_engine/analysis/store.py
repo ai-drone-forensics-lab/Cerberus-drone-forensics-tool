@@ -15,7 +15,7 @@ from .sessions import Session
 from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
@@ -100,20 +100,29 @@ def add_record(
     return cursor.lastrowid
 
 
+def set_relative(db: sqlite3.Connection, recs: list) -> None:
+    """Seconds on a relative clock and the clock stretch (step 1) of the records that have them. The UTC columns
+    are not touched: a relative second is never written as UTC."""
+    db.executemany("UPDATE norm_record SET rel_s = ?, rel_clock = ? WHERE record_id = ?",
+                   ((rec.rel_s, rec.rel_clock, rec.record_id) for rec in recs if rec.rel_base is not None))
+
+
 def add_session(db: sqlite3.Connection, run_id: int, session: Session, track: Track) -> int:
     """One flight_session row with its track summary. The row is complete: its triggers refuse later changes of
     the run and the source."""
     cursor = db.execute(
         """INSERT INTO flight_session (analysis_run_id, model, source_type, acquisition, group_key, start_utc_s,
                                        end_utc_s, start_raw, end_raw, duration_s, boundary, time_status,
-                                       track_pos_kind, takeoff_record_id, landing_record_id, lon_scale, bounds)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                       track_pos_kind, takeoff_record_id, landing_record_id, lon_scale, bounds,
+                                       rel_clock, rel_start_s, rel_end_s)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (run_id, session.model, session.platform, session.acquisition, session.group_key, session.start_utc_s,
          session.end_utc_s, session.start.rec.raw_time, session.end.rec.raw_time, session.duration_s,
          _json([boundary.as_json() for boundary in session.boundaries]), session.time_status, track.pos_kind,
          None if track.takeoff is None else track.takeoff.record_id,
          None if track.landing is None else track.landing.record_id, track.lon_scale,
-         None if track.bounds is None else _json(track.bounds)),
+         None if track.bounds is None else _json(track.bounds),
+         session.rel_clock, session.rel_start_s, session.rel_end_s),
     )
     session.session_id = cursor.lastrowid
     return session.session_id
@@ -130,10 +139,11 @@ def set_members(db: sqlite3.Connection, session: Session, track: Track) -> None:
 def add_link(db: sqlite3.Connection, link: Link) -> int:
     cursor = db.execute(
         """INSERT INTO session_link (aircraft_session_id, device_session_id, state, matched, mismatched,
-                                     candidate_count, offset_s, offset_records)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                     candidate_count, offset_s, offset_records, time_relation)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (link.aircraft.session_id, link.device.session_id, link.state, _json(link.matched), _json(link.mismatched),
-         link.candidate_count, link.offset_s, None if link.offset_records is None else _json(link.offset_records)),
+         link.candidate_count, link.offset_s, None if link.offset_records is None else _json(link.offset_records),
+         None if link.time_relation is None else _json(link.time_relation)),
     )
     link.link_id = cursor.lastrowid
     return link.link_id

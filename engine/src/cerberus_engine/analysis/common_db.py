@@ -82,7 +82,7 @@ class PositionRow:
 class RecordSamples:
     """What the time_position rows of one source record say besides its UTC time."""
 
-    roles: tuple[str, ...] = ()                 # observation roles of the rows
+    roles: tuple[str, ...] = ()                 # observation roles of the rows that describe a position
     positions: tuple[PositionRow, ...] = ()     # distinct rows that carry a position or a height, with their role
     elapsed: tuple[str, float] | None = None    # first elapsed time of the record: column name and seconds
     row_roles: tuple[str | None, ...] = ()      # roles of all its rows, None for a row without one
@@ -231,7 +231,9 @@ class CommonDb:
             yield SourceRecord(*row)
 
     def record_samples(self, run: CommonRun) -> dict[str, RecordSamples]:
-        """Roles, positions and elapsed times of the time_position rows of a run, by source record."""
+        """Roles, positions and elapsed times of the time_position rows of a run, by source record. roles are the
+        roles of the rows that describe a position: they hold a coordinate, a height or a position or height basis,
+        whether or not the position is usable. A row with a time alone describes none (track.py, missing)."""
         roles: dict[str, list[str]] = {}
         row_roles: dict[str, list[str | None]] = {}
         positions: dict[str, list[PositionRow]] = {}
@@ -244,7 +246,8 @@ class CommonDb:
             (run.common_run_id,),
         ):
             record_id, role = row[0], row[1]
-            if role is not None and role not in roles.setdefault(record_id, []):
+            describes = any(value is not None for value in (*row[2:7], row[8], row[9]))
+            if describes and role is not None and role not in roles.setdefault(record_id, []):
                 roles[record_id].append(role)
             if role not in row_roles.setdefault(record_id, []):
                 row_roles[record_id].append(role)
@@ -260,7 +263,7 @@ class CommonDb:
         return {
             record_id: RecordSamples(tuple(roles.get(record_id, ())), tuple(positions.get(record_id, ())),
                                      elapsed.get(record_id), tuple(row_roles.get(record_id, ())))
-            for record_id in roles.keys() | positions.keys() | elapsed.keys()
+            for record_id in roles.keys() | row_roles.keys() | positions.keys() | elapsed.keys()
         }
 
     def position_frames(self, run: CommonRun) -> dict[str, str]:
@@ -396,6 +399,39 @@ class CommonDb:
             )
             for record_id in samples.keys() | starts.keys() | ends.keys()
         }
+
+    def record_rel_times(self, run: CommonRun) -> dict[str, tuple[tuple[str, float], ...]]:
+        """Seconds on a relative clock of the time_position rows of a run, by source record (step 1): each distinct
+        (clock, seconds). A row counts when it has no UTC time, its time basis reads a relative clock
+        (value_basis.time_basis 'relative', spec 4.3) and it holds exactly one of the elapsed columns; a row with two
+        does not say which of them its basis describes. The clock is named by what COMMON states, within the Evidence
+        input: clock.id of the basis, else its reference_key, else its basis_key and the file; the elapsed column is
+        part of the name, so two counters are never one clock because they share a reference."""
+        found: dict[str, set[tuple[str, float]]] = {}
+        for record_id, file_ref, boot, log, flight, key, reference, text in self._db.execute(
+            """SELECT t.source_record_id, lower(hex(s.source_file_ref)), t.boot_elapsed_s, t.log_elapsed_s,
+                      t.flight_elapsed_s, v.basis_key, v.reference_key, v.uncertainty_json
+               FROM time_position t
+               JOIN value_basis v ON v.basis_id = t.time_basis_id AND v.common_run_id = t.common_run_id
+               JOIN source_record s ON s.source_record_id = t.source_record_id
+               WHERE t.common_run_id = ? AND t.sample_time_utc_s IS NULL AND v.time_basis = 'relative'""",
+            (run.common_run_id,),
+        ):
+            values = [(column, value) for column, value in (("boot_elapsed_s", boot), ("log_elapsed_s", log),
+                                                            ("flight_elapsed_s", flight)) if value is not None]
+            if len(values) != 1:
+                continue
+            column, value = values[0]
+            clock = _json_object(text).get("clock")
+            clock_id = clock.get("id") if isinstance(clock, dict) else None
+            if isinstance(clock_id, str) and clock_id:
+                name = f"{run.source_input_ref}|clock|{clock_id}|{column}"
+            elif reference:
+                name = f"{run.source_input_ref}|reference|{reference}|{column}"
+            else:
+                name = f"{run.source_input_ref}|file|{file_ref}|{key}|{column}"
+            found.setdefault(record_id, set()).add((name, float(value)))
+        return {record_id: tuple(sorted(entries)) for record_id, entries in found.items()}
 
     def time_clocks(self, run: CommonRun) -> dict[str, tuple[str, tuple[str, float, float] | None]]:
         """The clock each time basis of a run reads (spec 4.3, value_basis.uncertainty_json.clock): basis_key ->
