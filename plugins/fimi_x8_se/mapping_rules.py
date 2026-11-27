@@ -2,12 +2,15 @@
 
 from dataclasses import dataclass
 
+from .profile_ids import PROFILE_PREFIX
 from .record_layouts import INSTALL_CACHE
 
 
-PROFILE_PREFIX = "fimi.x8_se_2022_v2"
-MAPPING_VERSION = "fimi.mapping.v1"
+LEGACY_MAPPING_VERSION = "fimi.mapping.v1"
+MAPPING_VERSION = "fimi.mapping.v2"
+MAPPING_VERSIONS = frozenset((LEGACY_MAPPING_VERSION, MAPPING_VERSION))
 HOME_INFO = "playback / 0C:06 / HomeInfo"
+FC_POSITION = "playback / 0C:02 / FcSportState"
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,7 @@ _HOME_POSITION = (
     _field("home_lat", "float64", "raw_latitude", role="home_point.raw_latitude"),
     _field("home_lon", "float64", "raw_longitude", role="home_point.raw_longitude"),
 )
+_APP_SAMPLE_TIME = _field("경과시간", "int32", "raw_sample_time", role="state_sample.raw_sample_time")
 _BOX = {
     "BOX / 0x0A / 431B": (
         *_BOX_TIME,
@@ -129,8 +133,9 @@ def _playback(platform):
             _field(task_mode, byte_type, "flight_mode"),
             _field("ctrlType", byte_type, "raw_position_status"),
         ),
-        "playback / 0C:02 / FcSportState": (
+        FC_POSITION: (
             elapsed,
+            _APP_SAMPLE_TIME,
             _field("latitude", "float64", "raw_latitude"),
             _field("longitude", "float64", "raw_longitude"),
             _field("height", "float32", "raw_altitude"),
@@ -253,6 +258,17 @@ RULES = {
 for _platform in ("android", "ios"):
     for _format in ("playback", "setting", "additional_log"):
         RULES[f"{_platform}.{_format}_encrypted"] = RULES[f"{_platform}.{_format}"]
+
+
+_LEGACY_RULES = {
+    profile: {**layouts, FC_POSITION: tuple(rule for rule in layouts[FC_POSITION] if rule is not _APP_SAMPLE_TIME)}
+    if FC_POSITION in layouts else layouts for profile, layouts in RULES.items()
+}
+_RULES_BY_VERSION = {MAPPING_VERSION: RULES, LEGACY_MAPPING_VERSION: _LEGACY_RULES}
+
+
+def profile_rules(profile, version):
+    return _RULES_BY_VERSION.get(version, _LEGACY_RULES).get(profile, {})
 
 
 RECORD_KINDS = {

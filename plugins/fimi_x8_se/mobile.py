@@ -14,6 +14,7 @@ from .mobile_frames import (
     MODULE, _field, _range, _record_context, _selected_json, _source_path,
     decode_additional_logs, decode_playback, decode_settings,
 )
+from .profile_ids import PLUGIN_ID, PROFILE_PREFIX
 from .record_layouts import INSTALL_CACHE
 from .reader_source import DecoderReaderSource
 from .sd_media import _jpeg_geometry, _meta
@@ -171,8 +172,8 @@ def decode_install_cache(decoder):
 
 def _make_profile(platform, name, artifact, definition, *, format_versions=(None,)):
     return PluginSpec(
-        plugin_id=f"fimi_x8_se.{platform}.{name}", plugin_version="0.1.0",
-        profile_key=f"fimi.x8_se_2022_v2.{platform}.{name}", profile_version="1",
+        plugin_id=PLUGIN_ID, plugin_version="0.1.0",
+        profile_key=f"{PROFILE_PREFIX}.{platform}.{name}", profile_version="1",
         parser_ruleset_version="fimi-x8-se-2022-v2-mobile-v3", output_contract_version=_CONTRACT,
         extractions=(definition,),
         detection_bindings=tuple(DetectionBinding(artifact, version, _MODEL, "FIMI") for version in format_versions),

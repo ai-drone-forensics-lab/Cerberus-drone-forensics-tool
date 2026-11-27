@@ -24,15 +24,16 @@ from uuid import uuid4
 
 from .mapping import SCHEMA_VERSION, _component, _condition, _layout_evidence_matches, _valid_type, _value_kind
 from .mapping_rules import (
-    BOX_TIME_ROWS, FC_BAROMETRIC, FC_LOG_ROWS, FC_VELOCITY, FC_YAW, HOME_INFO, INSTALL_CACHE, PROFILE_PREFIX,
-    RECORD_KINDS, RULES,
+    BOX_TIME_ROWS, FC_BAROMETRIC, FC_LOG_ROWS, FC_POSITION, FC_VELOCITY, FC_YAW, HOME_INFO, INSTALL_CACHE,
+    PROFILE_PREFIX, RECORD_KINDS, RULES, profile_rules,
 )
 from .physical_evidence import BOX_GROUND_STATES, index_physical_evidence
 
 
-VERSION = "fimi-x8-se-2022-v2-normalization-11"
-COMPACT_CLOCK_VERSIONS = frozenset((VERSION, "fimi-x8-se-2022-v2-normalization-9",
-                                    "fimi-x8-se-2022-v2-normalization-10"))
+VERSION = "fimi-x8-se-2022-v2-normalization-12"
+SCOPED_SPATIAL_VERSIONS = frozenset((VERSION, "fimi-x8-se-2022-v2-normalization-11"))
+COMPACT_CLOCK_VERSIONS = SCOPED_SPATIAL_VERSIONS | {"fimi-x8-se-2022-v2-normalization-9",
+                                                  "fimi-x8-se-2022-v2-normalization-10"}
 PREVIOUS_VERSIONS = COMPACT_CLOCK_VERSIONS - {VERSION} | {"fimi-x8-se-2022-v2-normalization-8"}
 SCHEMA = SCHEMA_VERSION
 BOX_POSITION = "BOX / 0x0A / 431B"
@@ -40,7 +41,6 @@ BOX_ATTITUDE = "BOX / 0x32 / 519B"
 MEDIA = "촬영물 / 파일"
 SETTING = "setting / JSON 객체"
 FC_HEART = "playback / 0C:01 / FcHeart"
-FC_POSITION = "playback / 0C:02 / FcSportState"
 FC_HOME = HOME_INFO
 HOME_POINT = "home_point"
 NATIVE_TRACK_ROWS = frozenset((BOX_POSITION, BOX_ATTITUDE, FC_POSITION, FC_YAW, FC_VELOCITY))
@@ -1206,6 +1206,11 @@ def _convert(row, observation, anchors, proofs):
         if common == "raw_sample_time" and structure == FC_HEART and paths == (boot_field,):
             return [_unavailable("sample_time_utc_s", "FIMI_FC_UTC_UNCONFIRMED",
                                  rule="fc_relative_only")], None
+        if common == "raw_sample_time" and structure == FC_POSITION and paths == ("경과시간",):
+            # Its paired position and verified app clock are resolved together.
+            return [_unavailable("sample_time_utc_s", "APP_ANCHOR_ELAPSED_UNCONFIRMED", unit="s",
+                                 time_basis="UTC", rule="app_position_sample_time",
+                                 context={"clock_role": "app_record"})], None
         if common == "raw_log_elapsed" and structure in PLAYBACK_ROWS and paths == ("경과시간",):
             result = _elapsed(row, observation, "app_log", 1000, (-2**31, 2**31 - 1))
             return [result], _app_time(row, result, observation, anchors)
@@ -1420,10 +1425,41 @@ def _set_bases(result, bases, links):
         link = {"time": "time_basis_ref", "position": "pos_basis_ref", "height": "height_basis_ref"}[
             result.basis["kind"]
         ]
-        if links[link] is None:
+        if links[link] is None or (result.column == "sample_time_utc_s" and result.time_basis == "UTC"):
             links[link] = ref
         return [ref]
     return []
+
+
+def _bind_app_position_sample_time(grouped, sample, observation):
+    coordinates = ("latitude_deg", "longitude_deg")
+    if any(column not in grouped or grouped[column][0].value is None for column in coordinates):
+        sample.reason = "FIMI_APP_POSITION_PAIR_UNAVAILABLE"
+        return
+    elapsed = grouped.get("log_elapsed_s")
+    if elapsed is None or elapsed[1]["source_fields"] != observation["source_fields"]:
+        return
+    clock = elapsed[0]
+    context = clock.context
+    if clock.value is None or context.get("app_record_time_status") != "confirmed":
+        sample.reason = context.get("app_record_time_reason_code") or clock.reason or sample.reason
+        return
+
+    proof = context["app_record_time_evidence"]
+    sample.basis = _app_position_time_basis(proof)
+    sample.context["app_anchor_key"] = proof["key"]
+    sample.value, sample.status, sample.reason = context["app_record_time_utc_s"], "valid", None
+
+
+def _app_position_time_basis(proof):
+    # The relay is in another Common run. Keep its reference as basis evidence.
+    definition = {key: value for key, value in proof["definition"].items() if key != "evidence_refs"}
+    definition.update(
+        evidence_refs=[proof["anchor_record_ref"]],
+        app_anchor_key=proof["key"],
+        manifest_path=f"/fimi_timing/app_record_anchors/{proof['key']}",
+    )
+    return _basis("time", "s", definition, time_basis="UTC", reference_key=proof["key"])
 
 
 def _record_result(row, grouped, table, role, occurrence, result_id, prefix, bases, issues):
@@ -1449,6 +1485,12 @@ def _record_result(row, grouped, table, role, occurrence, result_id, prefix, bas
                 value.reason = ("SOURCE_SEMANTICS_CONFLICT" if conflicting_frames
                                 else "FIMI_PAIRED_COORDINATE_UNAVAILABLE")
 
+    sample_time = grouped.get("sample_time_utc_s")
+    app_position_sample = sample_time is not None and sample_time[0].rule == "app_position_sample_time"
+    if app_position_sample:
+        _bind_app_position_sample_time(grouped, *sample_time[:2])
+    app_utc_stored = app_position_sample and sample_time[0].value is not None
+
     for column, (result, observation, index) in grouped.items():
         rule = f"fimi.normalize.{result.rule}"
         if result.direct:
@@ -1470,7 +1512,7 @@ def _record_result(row, grouped, table, role, occurrence, result_id, prefix, bas
         }
         if result.reason:
             _issue(row, prefix, issues, result.reason, observation, result_id=result_id, rule_id=rule)
-        if result.context.get("app_record_time_status") == "confirmed":
+        if result.context.get("app_record_time_status") == "confirmed" and not app_utc_stored:
             _issue(row, prefix, issues, "APP_RECORD_UTC_NO_FINAL_STORAGE_ROLE", observation,
                    severity="info", rule_id="fimi.normalize.app_clock_anchor")
     if not values:
@@ -1515,7 +1557,7 @@ def _normalize(row, ordinal, run_id, config_hash, anchors, physical_evidence=Non
     snapshots = _snapshot_fields(row)
     grouped = {}
     profile = row["profile_id"].removeprefix(f"{PROFILE_PREFIX}.")
-    mapped_rows = RULES[profile] if _profile_confirmed(row) else {}
+    mapped_rows = profile_rules(profile, row["mapping_version"]) if _profile_confirmed(row) else {}
     structure = ref["structure"].get("record_structure")
     reviewed_ground = row["platform"] in MOBILE and structure == FC_HEART and BOX_GROUND_STATES.keys() & proofs.keys()
     verified_layout = (isinstance(structure, str) and structure in mapped_rows
@@ -1543,7 +1585,8 @@ def _normalize(row, ordinal, run_id, config_hash, anchors, physical_evidence=Non
                                           for field in observation["source_fields"])
         if (not failure and verified_layout and not _valid_observation_layout(
             layout_rules, observation, require_role=structure == FC_HOME or home_fields
-            or structure == FC_YAW and common in GEO_FIELDS,
+            or structure == FC_YAW and common in GEO_FIELDS
+            or structure == FC_POSITION and common == "raw_sample_time",
         )):
             failure = "FIMI_OBSERVATION_PROFILE_MISMATCH"
         if not failure and verified_layout and ref["record_kind"] != RECORD_KINDS[structure]:

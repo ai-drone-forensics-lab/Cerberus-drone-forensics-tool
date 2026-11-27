@@ -17,7 +17,7 @@ from cerberus_engine.persistence.common_database import COMMON_SCHEMA_VERSION, o
 from cerberus_engine.workspaces.workspace import local_path, write_json
 
 from plugins.fimi_x8_se.common_projection import LEGACY_NORMALIZATION_VERSION, _confirmed_clock_context, project_results
-from plugins.fimi_x8_se.mapping_rules import BOX_TIME_ROWS, FC_LOG_ROWS, MAPPING_VERSION, PROFILE_PREFIX
+from plugins.fimi_x8_se.mapping_rules import BOX_TIME_ROWS, FC_LOG_ROWS, MAPPING_VERSION, MAPPING_VERSIONS, PROFILE_PREFIX
 from plugins.fimi_x8_se.normalization import (
     COMPACT_CLOCK_VERSIONS, FC_HEART, MEDIA, PREVIOUS_VERSIONS, RELAY, SETTING, VERSION as NORMALIZATION_VERSION,
     _bad_constant, _compact_clock_proof, _field_entries, _finite_json_number, _number, _object, _validate,
@@ -257,7 +257,8 @@ def _timing_metadata(row, anchors, published):
             if column not in _TIMING_COLUMNS:
                 continue
             source_context = quality["context"]
-            context = _take(source_context, ("origin", "source_divisor", "elapsed_seconds"))
+            context = _take(source_context, ("origin", "source_divisor", "elapsed_seconds",
+                                             "clock_role", "app_anchor_key"))
             if column == "log_elapsed_s":
                 _save_app_clock(context, source_context, anchors, row, published)
             fimi = source_context.get("fimi")
@@ -883,8 +884,8 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
                         or final["run_id"] != manifest["normalization_run_id"]
                         or final["status"] not in {"completed", "partial", "failed"}):
                     raise ValueError("Final JSONL does not match its confirmed execution.")
-                if (row["mapping_version"] != MAPPING_VERSION
-                        or final["version"] not in _NORMALIZATION_VERSIONS):
+                if (row["mapping_version"] not in MAPPING_VERSIONS or final["version"] not in _NORMALIZATION_VERSIONS
+                        or row["mapping_version"] == MAPPING_VERSION and final["version"] != NORMALIZATION_VERSION):
                     raise ValueError("Final JSONL uses an unsupported FIMI mapping or normalization version.")
                 versions = (row["mapping_version"], final["version"], final["config_hash"])
                 if rule_versions is None:

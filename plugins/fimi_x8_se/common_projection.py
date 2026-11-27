@@ -5,10 +5,12 @@ from hashlib import sha256
 from math import isfinite
 
 from .mapping import _condition, _layout_evidence_matches
-from .mapping_rules import MAPPING_VERSION, PROFILE_PREFIX, RECORD_KINDS, RULES
+from .mapping_rules import FC_POSITION, MAPPING_VERSION, MAPPING_VERSIONS, PROFILE_PREFIX, RECORD_KINDS, profile_rules
 from .normalization import (
-    BOX_ATTITUDE, BOX_POSITION, FC_HOME, GEO_FIELDS, HOME_POINT, LINKS, NATIVE_HEIGHT_ROWS, NATIVE_TRACK_ROWS, VERSION,
-    _basis, _box_file_session_key, _box_ground_speed, _check_observation, _group, _height, _identity, _number,
+    BOX_ATTITUDE, BOX_POSITION, FC_HOME, GEO_FIELDS, HOME_POINT, LINKS, NATIVE_HEIGHT_ROWS, NATIVE_TRACK_ROWS,
+    SCOPED_SPATIAL_VERSIONS, VERSION,
+    _anchor_group, _app_position_time_basis, _basis, _box_file_session_key, _box_ground_speed, _check_observation,
+    _group, _height, _identity, _number, _within,
     _original_order_known, _position, _profile_confirmed, _reference, _snapshot_fields, _source_location,
     _valid_observation_layout,
 )
@@ -175,9 +177,8 @@ def _normalized_group(row, result):
     return None
 
 
-def _position_group(row, quality, column):
-    common = f"raw_{column.removesuffix('_deg')}"
-    for source in quality[column]["source_refs"]:
+def _source_observation(row, refs, common):
+    for source in refs:
         pointer = source.get("path")
         if (source.get("record_id") != row["record_ref"]["record_id"] or source.get("run_id") != row["run_id"]
                 or not isinstance(pointer, str) or not pointer.startswith("/observations/")):
@@ -187,8 +188,13 @@ def _position_group(row, quality, column):
             continue
         item = row["observations"][int(index)]
         if item["common_field"] == common and item["observation_id"] == source.get("observation_id"):
-            return _group(item)
+            return item
     return None
+
+
+def _position_group(row, quality, column):
+    item = _source_observation(row, quality[column]["source_refs"], f"raw_{column.removesuffix('_deg')}")
+    return _group(item) if item is not None else None
 
 
 def _confirmed_clock_context(context):
@@ -280,7 +286,9 @@ def _source_only_basis(row, result, definition, layouts):
     ref = row["record_ref"]
     structure = ref["structure"].get("record_structure")
     source = _identity(ref["locator"])
-    return (isinstance(scope, dict) and row["normalization"]["version"] == VERSION and structure in layouts
+    version = row["normalization"]["version"]
+    return (isinstance(scope, dict) and version in SCOPED_SPATIAL_VERSIONS
+            and (row["mapping_version"] != MAPPING_VERSION or version == VERSION) and structure in layouts
             and _original_order_known(row) and definition.get("source_only") is True and source is not None
             and source == (scope.get("source_input_ref"), scope.get("source_file_ref"))
             and (row["profile_id"], row["profile_revision"], structure, result["observation_role"])
@@ -345,7 +353,65 @@ def _project_spatial(row, result, definitions):
 
 def _projected_results(row, results):
     definitions = {basis["basis_ref"]: basis for basis in row["normalization"]["bases"]}
-    return [projected for item in results if (projected := _project_spatial(row, item, definitions)) is not None]
+    projected = []
+    for item in results:
+        result = _project_spatial(row, item, definitions)
+        if result is not None:
+            _verify_app_position_time(row, result, definitions)
+            projected.append(result)
+    return projected
+
+
+def _verify_app_position_time(row, result, definitions):
+    values, quality = result["values"], result["quality"]
+    utc = values.get("sample_time_utc_s")
+    if result["table"] != "time_position" or utc is None:
+        return
+    sample = quality["sample_time_utc_s"]
+    context = sample["context"]
+    normal_version = row["normalization"]["version"]
+    if normal_version != VERSION and sample["rule_id"] != "fimi.normalize.app_position_sample_time":
+        return
+
+    error = "A FIMI app sample UTC must match its position and verified recording clock."
+    if (normal_version != VERSION or row["mapping_version"] != MAPPING_VERSION
+            or row["platform"] not in ("android", "ios") or not _profile_confirmed(row)
+            or row["record_ref"]["structure"].get("record_structure") != FC_POSITION
+            or result["observation_role"] != "state_sample"
+            or any(values.get(column) is None for column in _POSITION_COLUMNS)
+            or sample["status"] != "valid" or sample["time_basis"] != "UTC"
+            or sample["unit"] != "s" or _number(utc) is None):
+        raise ValueError(error)
+
+    log_quality = quality.get("log_elapsed_s", {})
+    log = log_quality.get("context", {})
+    proof = log.get("app_record_time_evidence")
+    basis_ref = result["links"]["time_basis_ref"]
+    if (log.get("app_record_time_status") != "confirmed" or log.get("app_record_time_utc_s") != utc
+            or context.get("clock_role") != "app_record"
+            or context.get("app_anchor_key") != proof["key"] or sample["basis_refs"] != [basis_ref]
+            or basis_ref is None or definitions.get(basis_ref) != _app_position_time_basis(proof)):
+        raise ValueError(error)
+
+    mapped_clock = _source_observation(row, sample["source_refs"], "raw_sample_time")
+    log_clock = _source_observation(row, log_quality["source_refs"], "raw_log_elapsed")
+    clock_group = _anchor_group(row)
+    if (mapped_clock is None or log_clock is None or mapped_clock["role"] != "state_sample.raw_sample_time"
+            or log_clock["role"] != "state_sample.raw_log_elapsed"
+            or mapped_clock["source_fields"] != log_clock["source_fields"]
+            or tuple(item["field_path"] for item in mapped_clock["source_fields"]) != ("경과시간",)
+            or clock_group is None):
+        raise ValueError(error)
+
+    source, = mapped_clock["source_fields"]
+    raw_ms = source.get("value")
+    definition = proof["definition"]
+    scope = dict(zip(("app_evidence_scope", "platform", "recording_label"), clock_group, strict=True))
+    origin_ms = _number(definition.get("A_ms"))
+    if (source.get("value_encoding") != "native" or type(raw_ms) is not int or not 0 <= raw_ms < 2**31
+            or not _within(row, source) or definition.get("scope") != scope or origin_ms is None
+            or values.get("log_elapsed_s") != raw_ms / 1000 or utc != (origin_ms + raw_ms) / 1000):
+        raise ValueError(error)
 
 
 def _append_column(result, column, value, quality, basis):
@@ -404,7 +470,8 @@ def _project_direct(row):
     profile_id = row["profile_id"].removeprefix(f"{PROFILE_PREFIX}.")
     ref = row["record_ref"]
     layout = ref["structure"].get("record_structure")
-    rules = RULES[profile_id].get(layout, ())
+    mapping_version = row["mapping_version"]
+    rules = profile_rules(profile_id, mapping_version).get(layout, ())
     if not rules or ref["record_kind"] != RECORD_KINDS[layout]:
         return {}
     inputs = _snapshot_fields(row)
@@ -423,7 +490,7 @@ def _project_direct(row):
         candidates = relevant.get((common, observation["role"]), ())
         if not candidates or observation["presence"] != "present" or counts[observation["observation_id"]] != 1:
             continue
-        rule_id = f"{MAPPING_VERSION}.{profile_id}.{row_revision}.{common}"
+        rule_id = f"{mapping_version}.{profile_id}.{row_revision}.{common}"
         if (observation["mapping_rule_id"] != rule_id or _check_observation(observation, inputs)
                 or not any(observation["mapping_condition_id"] == f"{rule_id}.{rule.condition or 'verified_structure'}"
                            and _valid_observation_layout((rule,), observation)
@@ -444,7 +511,7 @@ def project_results(row: dict) -> list[dict]:
     """Combine verified source observations with normalized results."""
     normalization = row["normalization"]
     records = normalization["records"] if normalization["status"] != "failed" else ()
-    legacy = normalization["version"] == LEGACY_NORMALIZATION_VERSION
+    legacy = normalization["version"] == LEGACY_NORMALIZATION_VERSION and row["mapping_version"] != MAPPING_VERSION
     results = []
     for item in records:
         result = _project_normalized(item, legacy)
@@ -453,7 +520,7 @@ def project_results(row: dict) -> list[dict]:
             if box_key is not None:
                 result["links"]["session_key"] = box_key
             results.append(result)
-    if (not row["observations"] or row["mapping_version"] != MAPPING_VERSION
+    if (not row["observations"] or row["mapping_version"] not in MAPPING_VERSIONS
             or row["mapping_status"] not in ("mapped", "partial")
             or row["parsed_snapshot"]["parse_status"] not in ("ok", "partial")
             or not _profile_confirmed(row) or not _original_order_known(row)
@@ -486,7 +553,7 @@ def project_results(row: dict) -> list[dict]:
                 basis = _direct_basis(row, kind) if kind else None
                 quality = _quality(row, index, observation, status, unit, basis)
                 _append_column(result, column, value, quality, basis)
-            if table == "behavior" and normalization["version"] != VERSION:
+            if table == "behavior" and normalization["version"] not in SCOPED_SPATIAL_VERSIONS:
                 _box_horizontal_speed(row, result, columns)
             if table == "control":
                 _control_role(result)

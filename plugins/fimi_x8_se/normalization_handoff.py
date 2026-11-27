@@ -8,7 +8,7 @@ import re
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
-from .mapping_rules import MAPPING_VERSION, PROFILE_PREFIX
+from .mapping_rules import MAPPING_VERSIONS, PROFILE_PREFIX
 from .normalization import _bad_constant, _cancel_if_requested, _finite_json_number, _object, normalize_jsonl
 from .session_links import MobileSessionLinks
 
@@ -168,15 +168,20 @@ class _MappingHandoff:
         spans = iter(self.spans)
         span = next(spans)
         count = 0
+        mapping_version = None
         for row, line in records:
             if count == span.start + span.count:
                 span = next(spans, None)
             if (span is None or row["record_seq"] != count or not line.endswith("\n")
-                    or row["run_id"] != self.run_id or row["mapping_version"] != MAPPING_VERSION
+                    or row["run_id"] != self.run_id or row["mapping_version"] not in MAPPING_VERSIONS
                     or row["normalization"] is not None
                     or (row["profile_id"], row["profile_revision"], row["parser_version"])
                     != (span.profile, span.revision, span.parser_version)):
                 raise ValueError("A mapped record does not match its confirmed parser range.")
+            if mapping_version is None:
+                mapping_version = row["mapping_version"]
+            elif row["mapping_version"] != mapping_version:
+                raise ValueError("The mapping version changed within the same artifact.")
             if self.sessions is not None:
                 self.sessions.observe(row, span.run_id)
             count += 1
