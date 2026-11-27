@@ -162,7 +162,8 @@ def run_analysis(
 
                 events += step_events.state_events(state_readings, events) + step_events.input_events(input_readings)
                 events.sort(key=lambda e: (e.utc_s is None, e.utc_s or 0.0, e.rec.record_id))
-                actions = step_actions.build_actions(events, sessions, tracks, links, clock_bounds)
+                conditions = {plugin: group["condition"] for plugin, group in acquired.items()}
+                actions = step_actions.build_actions(events, sessions, tracks, links, clock_bounds, conditions)
                 add_events_and_actions(db, events, actions)
 
                 finish_run(db, run_id, "done")

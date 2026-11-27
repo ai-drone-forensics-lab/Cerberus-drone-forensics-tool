@@ -89,6 +89,20 @@ An action without a request (execute, capture) is undetermined at both stages: a
 show that nobody asked. confirmed_facts lists the events of each stage and the stretches of control input
 during the execution; missing_links lists the stages that are missing and why.
 
+Acquisition (step 0, step 3). What an action shows is bounded by the sides its session has: both for a session of a
+linked pair, else the session's own side (aircraft_only, device_only), or none when its platform is not confirmed.
+
+    both            as above
+    aircraft_only   a request the aircraft recorded is what it received (step receive). Who sent it is not on record,
+                    so both stages are undetermined and the request stage is missing: device_not_acquired when the
+                    plugin has no device records, no_linked_device_session when the session is not linked to one.
+                    The chain, its course and the aircraft's own steps are kept.
+    device_only     a state change, an action or a capture the device recorded is what it received of the aircraft
+                    (step status_report). The verdicts keep to what the device received, its replies and status
+                    reports; the aircraft's own execution stage is missing (aircraft_not_acquired, or
+                    no_linked_aircraft_session), and what is missing of the status reports is given as status_report.
+    none            both stages are undetermined; the request stage is missing (platform_unconfirmed).
+
 Course (step 7). The execution starts at the first state change or action of the chain that holds as in step 5
 (found by request_id, function or order, or by time and accepted; the action itself for an execute chain, the media
 start for a capture). A request chain without one has no execution: accepting a request does not show that it was
@@ -114,6 +128,8 @@ without a record, also when it has no record there at all.
 import json
 from dataclasses import dataclass, field
 
+from .acquisition import (AIRCRAFT_NOT_ACQUIRED, AIRCRAFT_ONLY, BOTH, DEVICE_NOT_ACQUIRED, DEVICE_ONLY,
+                          PLATFORM_UNCONFIRMED)
 from .events import CAPTURE, EXECUTE, INPUT, REPLY, REQUEST, STATE, STATE_GAP_S, Event, shared
 from .links import LINKED as LINK_LINKED
 from .links import Link, distance_m
@@ -121,7 +137,9 @@ from .records import Rec, order_key
 from .sessions import Session
 from .track import MAX_GAP_S, Track
 
-RULE_VERSION = "0.6.0"
+RULE_VERSION = "0.7.0"
+NO_LINKED_DEVICE, NO_LINKED_AIRCRAFT = "no_linked_device_session", "no_linked_aircraft_session"
+STATUS_REPORT = "status_report"
 EVENT_ATTACH_S = 5.0
 REPLY_WINDOW_S = 5.0
 STEP_WINDOW_S = 5.0
@@ -569,6 +587,38 @@ def _judge(action: Action) -> None:
         action.missing.append({"step": "execute", "reason": "time_only" if executed else "no_execution_record"})
 
 
+def _step(event: Event, anchor: Event, acquisition: str | None) -> str:
+    """The step of an event in its action, by the sides of the action's session."""
+    if event.kind == REQUEST:
+        return "request" if event is anchor and acquisition != AIRCRAFT_ONLY else "receive"
+    if acquisition == DEVICE_ONLY and event.kind in (STATE, EXECUTE, CAPTURE):
+        return STATUS_REPORT            # what the device received of the aircraft
+    return STEP_OF[event.kind]
+
+
+def _limit(action: Action, condition: str | None) -> None:
+    """Step 5 within the sides the session has (step 0); condition is that of the session's plugin."""
+    acquisition = action.session.acquisition
+    if acquisition == BOTH:
+        return
+    if acquisition == DEVICE_ONLY:
+        for item in action.missing:
+            if item["step"] == "execute":
+                item["step"] = STATUS_REPORT
+        action.missing.append({"step": "execute",
+                               "reason": AIRCRAFT_NOT_ACQUIRED if condition == DEVICE_ONLY else NO_LINKED_AIRCRAFT})
+        return
+    # aircraft records alone, or records of no confirmed side: who sent a request is not on record
+    action.request_verdict = action.execute_verdict = UNDETERMINED
+    if acquisition == AIRCRAFT_ONLY:
+        reason = DEVICE_NOT_ACQUIRED if condition == AIRCRAFT_ONLY else NO_LINKED_DEVICE
+        dropped = ("request", "receive")        # the aircraft's request is the receive stage
+    else:
+        reason, dropped = PLATFORM_UNCONFIRMED, ("request",)
+    action.missing = [{"step": "request", "reason": reason}] + [
+        item for item in action.missing if item["step"] not in dropped]
+
+
 def _ends(action: Action, events_of: dict[int, list[Event]], track: Track | None) -> None:
     """Step 7: the execution span, how it ends, and the movement in it. Times are on the action's clock."""
     session = action.session
@@ -720,10 +770,12 @@ def _join_captures(actions: list[Action], links: list[Link]) -> list[Action]:
 
 
 def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int, Track],
-                  links: list[Link], bounds: dict | None = None) -> list[Action]:
+                  links: list[Link], bounds: dict | None = None, conditions: dict | None = None) -> list[Action]:
     """Chains, verdicts and courses of every session. tracks maps id(session) to its track; bounds maps a clock to
-    the clock it follows and the bounds of its offset (common_db.time_clocks)."""
+    the clock it follows and the bounds of its offset (common_db.time_clocks); conditions maps a plugin to its
+    acquisition condition (step 0)."""
     bounds = bounds or {}
+    conditions = conditions or {}
     _session_of(events, sessions)
     events_of: dict[int, list[Event]] = {}
     for event in events:
@@ -752,12 +804,13 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
                       key=lambda e: (action.at(e) is None, action.at(e) or 0.0, e.rec.file_ref, order_key(e.rec)))
         action.events = [anchor, *rest]
         for number, event in enumerate(action.events):
-            event.step = "receive" if event.kind == REQUEST and event is not anchor else STEP_OF[event.kind]
+            event.step = _step(event, anchor, action.session.acquisition)
             event.step_no = number
         action.missing, action.inputs = [], []
         action.exec_from = action.exec_to = action.end_kind = action.movement = action.position_gap = None
         action.link_state = _link_state(action)
         _judge(action)
+        _limit(action, conditions.get(action.session.plugin_id))
         _ends(action, events_of, tracks.get(id(action.session)))
         if action.exec_from is not None:
             for side in (action.session, action.other):
