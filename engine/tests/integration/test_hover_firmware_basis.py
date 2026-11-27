@@ -15,9 +15,9 @@ from cerberus_engine.normalization.conversions import ConversionError
 from cerberus_engine.normalization.routing import CommonRecordRouter
 from plugins.hover_x1_pro.mapping import map_record
 from plugins.hover_x1_pro.normalization import rules_for
-from plugins.hover_x1_pro.project_basis import build_hover_normalization_config
-from plugins.hover_x1_pro.source_definitions import verify_source_bytes
-from plugins.hover_x1_pro.firmware_basis import (HASHES, bind_mapper, bind_source,
+from plugins.hover_x1_pro.normalization.project_basis import build_hover_normalization_config
+from plugins.hover_x1_pro.normalization.source_definitions import verify_source_bytes
+from plugins.hover_x1_pro.normalization.firmware_basis import (HASHES, bind_mapper, bind_source,
     bind_media_source, build_firmware_config, local_position_to_ne, prepare_firmware)
 
 
@@ -30,7 +30,7 @@ class HoverFirmwareBasisTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.definition = prepare_firmware({name: (blob, hashes[name]) for name, blob in self.blobs.items()})
         self.version = b"deb version: 8.0.503\n[captain2]: 002b445bb build\n[ffc]: 192605056 build\n"
-        patcher = patch("plugins.hover_x1_pro.firmware_basis.VERSION_HASH", hashlib.sha256(self.version).hexdigest())
+        patcher = patch("plugins.hover_x1_pro.normalization.firmware_basis.VERSION_HASH", hashlib.sha256(self.version).hexdigest())
         patcher.start()
         self.addCleanup(patcher.stop)
 

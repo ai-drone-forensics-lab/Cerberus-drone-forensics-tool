@@ -15,7 +15,7 @@ from cerberus_engine.normalization.routing import CommonRecordRouter
 from cerberus_engine.parsing.models import ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.ubx import checksum, get_profiles
+from plugins.hover_x1_pro.parsing.ubx import checksum, get_profiles
 from plugins.hover_x1_pro.mapping import map_record
 from plugins.hover_x1_pro.normalization import rules_for
 

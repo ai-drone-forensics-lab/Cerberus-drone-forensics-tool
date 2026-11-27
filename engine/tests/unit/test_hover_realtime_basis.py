@@ -10,10 +10,10 @@ from cerberus_engine.mapping.models import MappingSource
 from cerberus_engine.mapping.records import RecordMapper
 from cerberus_engine.normalization.runtime import Normalizer
 from cerberus_engine.parsing.models import ParsedRecord, ParseExecution
-from plugins.hover_x1_pro.common import field
+from plugins.hover_x1_pro.parsing.common import field
 from plugins.hover_x1_pro.mapping import map_record
 from plugins.hover_x1_pro.normalization import rules_for
-from plugins.hover_x1_pro.realtime_basis import (
+from plugins.hover_x1_pro.normalization.realtime_basis import (
     RealtimeClockDefinition, build_packet_clock_overrides, build_sample_overrides, build_realtime_config,
     prepare_realtime_clock, prepare_realtime_sample,
 )
@@ -22,7 +22,7 @@ from plugins.hover_x1_pro.realtime_basis import (
 def producer(sample=False):
     blob = b"synthetic reviewed producer"
     digest = hashlib.sha256(blob).hexdigest()
-    with patch("plugins.hover_x1_pro.realtime_basis." + ("_CAPTAIN" if sample else "_BINARY"), digest):
+    with patch("plugins.hover_x1_pro.normalization.realtime_basis." + ("_CAPTAIN" if sample else "_BINARY"), digest):
         return (prepare_realtime_sample if sample else prepare_realtime_clock)(blob, registered_sha256=digest)
 
 
@@ -66,7 +66,7 @@ def mapped_rows(version="ZZ_IMG_H141A_V8.4.15", *, platform="ios", sample_count=
 class HoverRealtimeBasisTests(unittest.TestCase):
     def test_gps_and_source_local_values_are_kept_in_separate_compatible_rows(self):
         from cerberus_engine.normalization.routing import CommonRecordRouter
-        from plugins.hover_x1_pro.project_basis import build_hover_normalization_config
+        from plugins.hover_x1_pro.normalization.project_basis import build_hover_normalization_config
         pairs = mapped_rows(positions=True)
         config = build_hover_normalization_config(pairs, packet_definition=producer(), sample_definition=producer(True))
         router = CommonRecordRouter(rules_for, run_id=uuid4(), version="test", config=config)

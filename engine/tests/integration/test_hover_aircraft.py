@@ -17,7 +17,7 @@ from cerberus_engine.parsing.models import ParsedField, ParsingTarget, ReadRecor
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
 from cerberus_engine.plugin_runtime.decoder import DecoderContext
-from plugins.hover_x1_pro.aircraft import EOF_NUL_POLICY, MEDIA_COLUMNS, SIDECAR_KEYS, ULOG_FIELDS, _aircraft_log, get_profiles
+from plugins.hover_x1_pro.parsing.aircraft import EOF_NUL_POLICY, MEDIA_COLUMNS, SIDECAR_KEYS, ULOG_FIELDS, _aircraft_log, get_profiles
 
 
 def ulog_message(kind, payload):
@@ -287,7 +287,7 @@ captain_trajectory_settings {
                                     ("gesture_return_enable", "present", 1)])
         script = '''import json
 from cerberus_engine.parsing.models import ParsedField, ReadRecord
-from plugins.hover_x1_pro.aircraft import _config
+from plugins.hover_x1_pro.parsing.aircraft import _config
 text = %r
 locator = {"kind": "text", "byte_offset": 0, "byte_length": len(text.encode()),
            "line_start": 1, "line_end": text.count("\\n") + 1}

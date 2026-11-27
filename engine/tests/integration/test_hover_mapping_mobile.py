@@ -19,7 +19,7 @@ from cerberus_engine.mapping.validation import validate_record
 from cerberus_engine.parsing.models import MISSING, ParsedField, ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.mapping_mobile import ANDROID_DISPOSITIONS, IOS_DISPOSITIONS, map_mobile
+from plugins.hover_x1_pro.mapping.mobile import ANDROID_DISPOSITIONS, IOS_DISPOSITIONS, map_mobile
 from plugins.hover_x1_pro.plugin import get_plugins
 
 

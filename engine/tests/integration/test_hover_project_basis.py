@@ -9,9 +9,9 @@ from test_hover_mapping_aircraft import record, raw
 from cerberus_engine.mapping.models import MappingSource
 from cerberus_engine.mapping.records import RecordMapper
 from cerberus_engine.normalization.routing import CommonRecordRouter
-from plugins.hover_x1_pro.mapping_aircraft import map_aircraft
+from plugins.hover_x1_pro.mapping.aircraft import map_aircraft
 from plugins.hover_x1_pro.normalization import rules_for
-from plugins.hover_x1_pro.project_basis import build_gps_reference_config, build_hover_normalization_config
+from plugins.hover_x1_pro.normalization.project_basis import build_gps_reference_config, build_hover_normalization_config
 
 
 class HoverProjectBasisTests(unittest.TestCase):

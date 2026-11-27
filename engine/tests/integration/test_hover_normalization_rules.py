@@ -18,9 +18,9 @@ from cerberus_engine.parsing.errors import freeze
 from cerberus_engine.parsing.models import ParsedRecord, ParseExecution, ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.common import field
+from plugins.hover_x1_pro.parsing.common import field
 from plugins.hover_x1_pro.mapping import map_record
-from plugins.hover_x1_pro.mapping_aircraft import COMMON_FIELDS, FOLLOW_SETTING
+from plugins.hover_x1_pro.mapping.aircraft import COMMON_FIELDS, FOLLOW_SETTING
 from plugins.hover_x1_pro.normalization import FIELD_COVERAGE, NORMALIZATION_VERSION, rules_for
 from plugins.hover_x1_pro.plugin import get_plugins
 

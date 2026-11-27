@@ -15,7 +15,7 @@ from cerberus_engine.normalization.context import native
 from cerberus_engine.normalization.validation import validate_normalized_record
 from cerberus_engine.persistence.common import CommonStore
 from plugins.hover_x1_pro.normalization import rules_for
-from plugins.hover_x1_pro.pipeline import run_prepared_pipeline
+from plugins.hover_x1_pro.loading.pipeline import run_prepared_pipeline
 
 
 MIGRATION = Path(__file__).resolve().parents[3] / "database/common/migrations/0001_init.sql"

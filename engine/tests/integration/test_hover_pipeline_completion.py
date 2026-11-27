@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 
 import test_hover_mapping_pipeline as fixture_module
-from plugins.hover_x1_pro.pipeline import run_prepared_pipeline
+from plugins.hover_x1_pro.loading.pipeline import run_prepared_pipeline
 from plugins.hover_x1_pro.plugin import get_pipeline
 
 

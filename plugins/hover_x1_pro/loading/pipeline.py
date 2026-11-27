@@ -14,10 +14,10 @@ def run_prepared_pipeline(prepared, output_dir, *, platform, migration_path, reg
     from cerberus_engine.normalization.bundle import normalize_bundle
     from cerberus_engine.persistence.common import CommonStore
     from cerberus_engine.plugin_runtime import PluginRegistry
-    from .mapping import MAPPING_VERSION, PARSER_BUNDLE_VERSION, map_record
-    from .normalization import NORMALIZATION_VERSION, rules_for
-    from .plugin import get_plugins
-    from .project_basis import build_hover_normalization_config
+    from ..mapping import MAPPING_VERSION, PARSER_BUNDLE_VERSION, map_record
+    from ..normalization import NORMALIZATION_VERSION, rules_for
+    from ..plugin import get_plugins
+    from ..normalization.project_basis import build_hover_normalization_config
 
     if platform not in {"aircraft", "android", "ios"}:
         raise ValueError("A HOVER acquisition platform is required")

@@ -3,7 +3,7 @@
 import unittest
 
 from cerberus_engine.parsing.errors import ParserError
-from plugins.hover_x1_pro.common import parse_message, parse_proto, walk_nodes
+from plugins.hover_x1_pro.parsing.common import parse_message, parse_proto, walk_nodes
 
 
 class HoverSyntaxTests(unittest.TestCase):

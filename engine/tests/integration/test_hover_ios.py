@@ -14,7 +14,7 @@ from uuid import uuid4
 from cerberus_engine.parsing.models import ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.ios import get_profiles
+from plugins.hover_x1_pro.parsing.ios import get_profiles
 
 
 class HoverIosTests(unittest.TestCase):

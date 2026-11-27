@@ -20,7 +20,7 @@ from cerberus_engine.plugin_runtime import PluginRegistry
 from plugins.hover_x1_pro.mapping import MAPPING_VERSION, PARSER_BUNDLE_VERSION
 from plugins.hover_x1_pro.normalization import NORMALIZATION_VERSION, rules_for
 from plugins.hover_x1_pro.plugin import get_plugins
-from plugins.hover_x1_pro.source_definitions import (SourceDefinitionRequest, bind_hover_mapper,
+from plugins.hover_x1_pro.normalization.source_definitions import (SourceDefinitionRequest, bind_hover_mapper,
     build_normalization_config, prepare_hover_definitions, verify_source_bytes, _reviewed_producer)
 
 import test_hover_aircraft as aircraft_fixtures
@@ -39,7 +39,7 @@ class HoverSourceDefinitionTests(unittest.TestCase):
         self.registry = PluginRegistry()
         for specification in get_plugins():
             self.registry.register(specification)
-        self.review_lookup = patch("plugins.hover_x1_pro.source_definitions._reviewed_producer", side_effect=self.fixture_review)
+        self.review_lookup = patch("plugins.hover_x1_pro.normalization.source_definitions._reviewed_producer", side_effect=self.fixture_review)
         self.review_lookup.start()
         self.addCleanup(self.review_lookup.stop)
 

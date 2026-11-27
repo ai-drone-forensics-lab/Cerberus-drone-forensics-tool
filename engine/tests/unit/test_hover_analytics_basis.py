@@ -14,10 +14,10 @@ from cerberus_engine.mapping.records import RecordMapper
 from cerberus_engine.normalization.context import NormalizationContext
 from cerberus_engine.normalization.runtime import Normalizer
 from cerberus_engine.parsing.models import ParsedRecord, ParseExecution
-from plugins.hover_x1_pro.analytics_basis import (
+from plugins.hover_x1_pro.normalization.analytics_basis import (
     AnalyticsBasisDefinition, build_analytics_overrides, polygon_membership, prepare_analytics_basis,
 )
-from plugins.hover_x1_pro.common import field
+from plugins.hover_x1_pro.parsing.common import field
 from plugins.hover_x1_pro.mapping import map_record
 from plugins.hover_x1_pro.normalization import rules_for
 
@@ -29,7 +29,7 @@ _DATA_HASH = hashlib.sha256(b"synthetic analytics source").hexdigest()
 def definition(*, polygon=_POLYGON):
     blobs = (b"synthetic main", b"synthetic HCommon", json.dumps(polygon).encode())
     hashes = tuple(hashlib.sha256(value).hexdigest() for value in blobs)
-    with patch("plugins.hover_x1_pro.analytics_basis._supported_fingerprints", return_value=True):
+    with patch("plugins.hover_x1_pro.normalization.analytics_basis._supported_fingerprints", return_value=True):
         return prepare_analytics_basis(*blobs, main_sha256=hashes[0], hcommon_sha256=hashes[1],
                                        polygon_sha256=hashes[2], app_version="3.9.1")
 

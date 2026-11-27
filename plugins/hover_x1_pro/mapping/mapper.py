@@ -1,8 +1,8 @@
 """HOVER common-item mapping, independent of parsing and normalization."""
 
 from cerberus_engine.mapping.models import MappingResult
-from .mapping_aircraft import map_aircraft
-from .mapping_mobile import map_mobile
+from .aircraft import map_aircraft
+from .mobile import map_mobile
 
 
 MAPPING_VERSION = "hover-common-v2"

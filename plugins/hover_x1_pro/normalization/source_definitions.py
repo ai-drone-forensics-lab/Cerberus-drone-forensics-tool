@@ -16,7 +16,7 @@ from cerberus_engine.normalization.validation import validate_mapped_input_recor
 from cerberus_engine.parsing.errors import freeze
 from cerberus_engine.parsing.models import ParsingTarget
 
-from .mapping import map_record
+from ..mapping import map_record
 
 
 _VERIFIED = object()
