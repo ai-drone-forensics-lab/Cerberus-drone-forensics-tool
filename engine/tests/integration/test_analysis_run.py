@@ -1521,16 +1521,18 @@ class EventActionTest(EngineCase):
         self.assertEqual(cmd["steps"], [("req1", "request", None, "request"), ("rep1", "receive", "request_id", "response")])
         self.assertEqual((cmd["link_state"], cmd["link_keys"]), ("linked", {"request_id": "L1"}))
         self.assertEqual((cmd["request_verdict"], cmd["execute_verdict"]), ("user_request", "undetermined"))
-        self.assertEqual(cmd["missing_links"], [{"reason": "no_execution_record", "step": "execute"}])
+        self.assertEqual(cmd["missing_links"], [{"reason": "no_execution_record", "step": "status_report"},
+                                             {"reason": "aircraft_not_acquired", "step": "execute"}])
         self.assertIsNone(cmd["exec_from_utc_s"])
         self.assertEqual(go["steps"][1], ("rep2", "receive", "function", "response"))
         self.assertEqual(go["link_keys"], {"parameters": {"mode": 6}})
         self.assertEqual(ai["steps"], [("req3", "request", None, "request"), ("rep3", "receive", "order", "approve"),
-                                       ("st", "state_change", "time", "state_change")])
+                                       ("st", "status_report", "time", "state_change")])
         self.assertEqual(ai["link_state"], "pending")
         self.assertEqual((ai["request_verdict"], ai["execute_verdict"]), ("user_request", "undetermined"))
-        self.assertEqual(ai["missing_links"], [{"reason": "time_only", "step": "execute"}])
-        state = ai["confirmed_facts"]["state_change"][0]
+        self.assertEqual(ai["missing_links"], [{"reason": "time_only", "step": "status_report"},
+                                            {"reason": "aircraft_not_acquired", "step": "execute"}])
+        state = ai["confirmed_facts"]["status_report"][0]
         self.assertEqual((state["accepted"], state["time_ground"]), (False, {"same_clock": False, "sole_request": True}))
         # a state change found by time and not accepted opens no execution
         self.assertEqual((ai["exec_from_utc_s"], ai["exec_to_utc_s"], ai["end_kind"], ai["movement"],
@@ -1548,7 +1550,7 @@ class EventActionTest(EngineCase):
         self.ctl(run, "cs2", 120.0, event_role="command_state", state='{"code":0,"now":"idle"}', role="Ai")
         self.analyse()
         ai = next(a for a in self.actions() if a["function_name"] == "ai")
-        self.assertEqual(ai["steps"][2], ("cs1", "state_change", "function", "state_change"))
+        self.assertEqual(ai["steps"][2], ("cs1", "status_report", "function", "state_change"))
         self.assertEqual((ai["link_state"], ai["request_verdict"], ai["execute_verdict"]),
                          ("linked", "user_request", "user_request"))
         # the next value of the stream that started the execution ends it
@@ -1567,16 +1569,16 @@ class EventActionTest(EngineCase):
         self.analyse()
         by_name = {a["function_name"]: a for a in self.actions()}
         a, c = by_name["a"], by_name["c"]
-        self.assertEqual(a["steps"][2], ("st1", "state_change", "time", "state_change"))
+        self.assertEqual(a["steps"][2], ("st1", "status_report", "time", "state_change"))
         self.assertEqual((a["link_state"], a["request_verdict"], a["execute_verdict"], a["missing_links"]),
-                         ("linked", "user_request", "user_request", None))
-        fact = a["confirmed_facts"]["state_change"][0]
+                         ("linked", "user_request", "user_request", [{"reason": "aircraft_not_acquired", "step": "execute"}]))
+        fact = a["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["accepted"], fact["time_ground"]), (True, {"same_clock": True, "sole_request": True}))
         # the accepted state change starts the execution; nothing ends it but the track
         self.assertEqual((a["exec_from_utc_s"], a["exec_to_utc_s"], a["end_kind"]), (111.0, 200.0, "position_end"))
         self.assertEqual((a["movement"]["points"], a["position_gap"]), (1, 1))
         self.assertEqual((c["link_state"], c["execute_verdict"]), ("pending", "undetermined"))
-        self.assertEqual(c["confirmed_facts"]["state_change"][0]["time_ground"],
+        self.assertEqual(c["confirmed_facts"]["status_report"][0]["time_ground"],
                          {"same_clock": True, "sole_request": False})
 
     def test_a_request_with_its_execution_in_the_stream_does_not_compete_for_a_later_change(self):
@@ -1599,12 +1601,12 @@ class EventActionTest(EngineCase):
         by_name = {a["function_name"]: a for a in self.actions()}
         for command, step in (("stop", "idle"), ("go", "shot"), ("stop2", "gimbal")):
             action = by_name[command]
-            fact = action["confirmed_facts"]["state_change"][0]
+            fact = action["confirmed_facts"]["status_report"][0]
             self.assertEqual((action["steps"][2][0], action["execute_verdict"], fact["accepted"], fact["time_ground"]),
                              (step, "user_request", True, {"same_clock": True, "sole_request": True}), command)
         for command in ("go2", "stop3", "go3"):
             action = by_name[command]
-            self.assertEqual((action["execute_verdict"], action["confirmed_facts"]["state_change"][0]["time_ground"]),
+            self.assertEqual((action["execute_verdict"], action["confirmed_facts"]["status_report"][0]["time_ground"]),
                              ("undetermined", {"same_clock": True, "sole_request": False}), command)
 
     def pair(self, *, boundaries):
@@ -1687,11 +1689,11 @@ class EventActionTest(EngineCase):
         self.analyse()
         by_anchor = {a["steps"][0][0]: a for a in self.actions()}
         q, q2 = by_anchor["q"], by_anchor["q2"]
-        fact = q["confirmed_facts"]["state_change"][0]
+        fact = q["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["matched_by"], fact["accepted"], fact["time_ground"]["clock_bound"]),
                          ("time", True, {"earliest_s": 110.3, "latest_s": 111.3, "inside": True}))
         self.assertEqual((q["link_state"], q["execute_verdict"]), ("linked", "user_request"))
-        self.assertEqual(q2["confirmed_facts"]["state_change"][0]["accepted"], False)
+        self.assertEqual(q2["confirmed_facts"]["status_report"][0]["accepted"], False)
         self.assertEqual((q2["link_state"], q2["execute_verdict"]), ("pending", "undetermined"))
 
     def test_bases_that_name_one_clock_compare_and_bounds_given_the_wrong_way_are_not_read(self):
@@ -1706,9 +1708,9 @@ class EventActionTest(EngineCase):
         self.common.behavior(run, "bad", utc_s=150.3, flight_mode="M", role="Cam2", clock="CAMBAD")
         self.analyse()
         by_anchor = {a["steps"][0][0]: a for a in self.actions()}
-        fact = by_anchor["q"]["confirmed_facts"]["state_change"][0]
+        fact = by_anchor["q"]["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["accepted"], fact["time_ground"]), (True, {"same_clock": True, "sole_request": True}))
-        fact = by_anchor["q2"]["confirmed_facts"]["state_change"][0]
+        fact = by_anchor["q2"]["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["accepted"], fact["time_ground"]), (False, {"same_clock": False, "sole_request": True}))
 
     def test_an_execution_that_starts_before_the_capture_or_two_that_want_it_are_not_joined(self):
@@ -1808,12 +1810,13 @@ class EventActionTest(EngineCase):
         self.analyse()
         by_name = {a["function_name"]: a for a in self.actions()}
         fly, cam = by_name["fly"], by_name["cam"]
-        self.assertEqual(fly["steps"][1], ("did", "execute", "time", "start"))
+        self.assertEqual(fly["steps"][1], ("did", "status_report", "time", "start"))
         self.assertEqual((fly["request_verdict"], fly["execute_verdict"]), ("user_request", "user_request"))
-        self.assertEqual(fly["missing_links"], [{"reason": "no_reply", "step": "receive"}])
+        self.assertEqual(fly["missing_links"], [{"reason": "no_reply", "step": "receive"}, {"reason": "aircraft_not_acquired", "step": "execute"}])
         self.assertEqual((cam["request_verdict"], cam["execute_verdict"]), ("undetermined", "undetermined"))
         self.assertEqual(cam["missing_links"], [{"reason": "no_reply", "step": "receive"},
-                                                {"reason": "time_only", "step": "execute"}])
+                                                {"reason": "time_only", "step": "status_report"},
+                                                {"reason": "aircraft_not_acquired", "step": "execute"}])
 
     def test_a_one_word_parameter_names_the_action_and_a_reply_taken_by_a_later_request_is_no_candidate(self):
         run = self.common.run("run-a")
@@ -1831,7 +1834,7 @@ class EventActionTest(EngineCase):
         by_first = {a["steps"][0][0]: a for a in self.actions()}
         fly, rec1 = by_first["fly"], by_first["rec1"]
         # TAKEOFF names the action: function, although rec0 lies within 5 s before it
-        self.assertEqual(fly["steps"][1], ("did", "execute", "function", "start"))
+        self.assertEqual(fly["steps"][1], ("did", "status_report", "function", "start"))
         self.assertEqual(fly["link_keys"], {"parameter_value": "TAKEOFF"})
         self.assertIsNone(fly["candidates"])        # rec1-ok came after rec1, which took it
         self.assertEqual((fly["request_verdict"], fly["execute_verdict"]), ("user_request", "user_request"))
@@ -1839,7 +1842,7 @@ class EventActionTest(EngineCase):
         # rec0's own reply comes before rec1; the reply of rec1 in the same 5 s does not hold it back
         self.assertEqual(by_first["rec0"]["steps"][1:], [("rec0-ok", "receive", "order", "response")])
         # "1" is a number: it does not name the state value 1
-        self.assertEqual(rec1["steps"][2], ("one", "state_change", "time", "state_change"))
+        self.assertEqual(rec1["steps"][2], ("one", "status_report", "time", "state_change"))
 
     def test_a_state_naming_the_function_of_the_request_is_its_execution(self):
         run = self.common.run("run-a")
@@ -1855,7 +1858,7 @@ class EventActionTest(EngineCase):
         steps = {s[0]: s for s in rec["steps"]}
         # the state that names "rec" is found by function although "fly" lies within 5 s before it; the flight state
         # would be found by time only and not accepted, so the shown execution does not take it
-        self.assertEqual(steps["beat"], ("beat", "state_change", "function", "state_change"))
+        self.assertEqual(steps["beat"], ("beat", "status_report", "function", "state_change"))
         self.assertNotIn("air", steps)
         self.assertEqual((rec["link_state"], rec["execute_verdict"]), ("linked", "user_request"))
 
@@ -1878,11 +1881,11 @@ class EventActionTest(EngineCase):
         start, stop, again = by_anchor["start"], by_anchor["stop"], by_anchor["again"]
         self.assertEqual((start["exec_from_utc_s"], start["exec_to_utc_s"], start["end_kind"]),
                          (110.5, 150.5, "function_end"))
-        self.assertEqual(again["steps"][1], ("b39", "state_change", "function", "state_change"))
+        self.assertEqual(again["steps"][1], ("b39", "status_report", "function", "state_change"))
         self.assertEqual((again["exec_from_utc_s"], again["exec_to_utc_s"], again["execute_verdict"]),
                          (153.0, 170.0, "user_request"))
-        self.assertEqual((stop["execute_verdict"], stop["missing_links"][-1]),
-                         ("undetermined", {"reason": "no_execution_record", "step": "execute"}))
+        self.assertEqual((stop["execute_verdict"], stop["missing_links"][-2:]),
+                         ("undetermined", [{"reason": "no_execution_record", "step": "status_report"}, {"reason": "aircraft_not_acquired", "step": "execute"}]))
 
     def test_a_state_ends_at_its_last_record_when_the_next_value_comes_after_a_silence(self):
         run = self.common.run("run-a")
@@ -1974,7 +1977,7 @@ class EventActionTest(EngineCase):
         self.assertEqual(len(a["candidates"][0]["event_ids"]), 2)
         self.assertEqual(a["missing_links"][0], {"reason": "candidates", "step": "receive"})
         self.assertEqual((b["request_verdict"], b["execute_verdict"]), ("user_request", "undetermined"))
-        self.assertEqual(b["missing_links"], [{"reason": "rejected", "step": "execute"}])
+        self.assertEqual(b["missing_links"], [{"reason": "rejected", "step": "status_report"}, {"reason": "aircraft_not_acquired", "step": "execute"}])
         self.assertIsNone(self.rows("SELECT candidates FROM action WHERE function_name = 'b'")[0][0])
 
     def test_a_reported_action_has_its_own_chain_and_course(self):
@@ -1989,11 +1992,12 @@ class EventActionTest(EngineCase):
         self.assertIsNone(self.members()["takeoff"])
         by_name = {a["function_name"]: a for a in self.actions()}
         takeoff, land = by_name["TAKEOFF"], by_name["LAND"]
-        self.assertEqual(takeoff["steps"], [("takeoff", "execute", None, "start")])
+        self.assertEqual(takeoff["steps"], [("takeoff", "status_report", None, "start")])
         self.assertEqual((takeoff["link_state"], takeoff["request_verdict"], takeoff["execute_verdict"]),
                          ("unlinked", "undetermined", "undetermined"))
         self.assertEqual(takeoff["missing_links"], [{"reason": "no_request_record", "step": "request"},
-                                                    {"reason": "no_common_column", "step": "internal_reason"}])
+                                                    {"reason": "no_common_column", "step": "internal_reason"},
+                                                    {"reason": "aircraft_not_acquired", "step": "execute"}])
         self.assertEqual((takeoff["exec_from_utc_s"], takeoff["exec_to_utc_s"], takeoff["end_kind"]),
                          (98.0, 130.0, "function_end"))
         movement = takeoff["movement"]
@@ -2080,6 +2084,121 @@ class EventActionTest(EngineCase):
         with Tracer(self.analysis, self.common.path, []) as tracer:
             records = tracer.records_of("action", action_id)
         self.assertEqual(len(records), 1)
+
+    def acquired(self):
+        return json.loads(self.rows("SELECT acquisition FROM analysis_run")[0][0])[PLUGIN]
+
+    def asked(self, run, names, utc_s, platform, *, input_ref=INPUT_A):
+        """A request, its reply 0.1 s later, and a state naming it 0.5 s later that ends 10 s later."""
+        request, reply, state, state2 = names
+        self.ctl(run, request, utc_s, platform, input_ref, event_role="request", command="go", params='{"cmd":7}')
+        self.ctl(run, reply, utc_s + 0.1, platform, input_ref, event_role="response", result="1")
+        self.ctl(run, state, utc_s + 0.5, platform, input_ref, event_role="command_state", state='{"cmd":7}', role="Fc")
+        self.ctl(run, state2, utc_s + 10.0, platform, input_ref, event_role="command_state", state='{"cmd":0}',
+                 role="Fc")
+
+    def test_aircraft_records_alone_do_not_show_who_sent_a_request(self):
+        run = self.common.run("run-air")
+        self.keyed(run, "s0", 100.0, "F", platform="aircraft")
+        self.keyed(run, "s1", 200.0, "F", platform="aircraft")
+        self.asked(run, ("got", "ok", "st", "st2"), 110.0, "aircraft")
+        self.common.media(run, self.common.record(run, "video", "aircraft"), 130.0, 140.0, media_type="video")
+        self.ctl(run, "got2", 150.0, "aircraft", event_role="request", command="look")      # no reply, no step
+        self.analyse()
+        acquired = self.acquired()
+        self.assertEqual(acquired["condition"], "aircraft_only")
+        self.assertEqual(acquired["unavailable"], {"session_link": "device_not_acquired",
+                                                   "clock_offset": "device_not_acquired",
+                                                   "request_stage": "device_not_acquired"})
+        self.assertEqual(self.rows("SELECT count(*) FROM session_link"), [(0,)])
+        by_first = {a["steps"][0][0]: a for a in self.actions()}
+        go, video = by_first["got"], by_first["video"]
+        # the request the aircraft recorded is what it received; the chain and its course stay
+        self.assertEqual(go["steps"], [("got", "receive", None, "request"), ("ok", "receive", "order", "approve"),
+                                       ("st", "state_change", "function", "state_change")])
+        self.assertEqual((go["link_state"], go["request_verdict"], go["execute_verdict"]),
+                         ("linked", "undetermined", "undetermined"))
+        self.assertEqual(go["missing_links"], [{"reason": "device_not_acquired", "step": "request"}])
+        self.assertEqual((go["exec_from_utc_s"], go["exec_to_utc_s"], go["end_kind"]), (110.5, 120.0, "function_end"))
+        self.assertEqual(go["acquisition"], "aircraft_only")
+        self.assertEqual(video["steps"], [("video", "execute", None, "capture")])
+        self.assertEqual(video["missing_links"], [{"reason": "device_not_acquired", "step": "request"},
+                                                  {"reason": "no_common_column", "step": "internal_reason"}])
+        # the request the aircraft recorded is the receive stage: no reply leaves no receive item
+        self.assertEqual(by_first["got2"]["missing_links"], [{"reason": "device_not_acquired", "step": "request"},
+                                                             {"reason": "no_execution_record", "step": "execute"}])
+
+    def test_device_records_alone_are_judged_up_to_what_the_device_received(self):
+        run = self.common.run("run-dev")
+        self.keyed(run, "s0", 100.0, "F")
+        self.keyed(run, "s1", 200.0, "F")
+        self.asked(run, ("send", "ok", "st", "st2"), 110.0, "android")
+        self.ctl(run, "land", 150.0, event_role="action", action="LAND", role="Fly")
+        self.common.media(run, self.common.record(run, "clip", "android"), 160.0, 170.0, media_type="video")
+        self.analyse()
+        acquired = self.acquired()
+        self.assertEqual(acquired["condition"], "device_only")
+        self.assertEqual(acquired["unavailable"], {"session_link": "aircraft_not_acquired",
+                                                   "clock_offset": "aircraft_not_acquired",
+                                                   "aircraft_execution": "aircraft_not_acquired"})
+        by_first = {a["steps"][0][0]: a for a in self.actions()}
+        go, land, clip = by_first["send"], by_first["land"], by_first["clip"]
+        # what the device recorded of the aircraft is a status report; the aircraft's own execution is missing
+        self.assertEqual(go["steps"], [("send", "request", None, "request"), ("ok", "receive", "order", "approve"),
+                                       ("st", "status_report", "function", "state_change")])
+        self.assertEqual((go["request_verdict"], go["execute_verdict"]), ("user_request", "user_request"))
+        self.assertEqual(go["missing_links"], [{"reason": "aircraft_not_acquired", "step": "execute"}])
+        self.assertEqual(sorted(go["confirmed_facts"]), ["receive", "request", "status_report"])
+        self.assertEqual((go["exec_from_utc_s"], go["exec_to_utc_s"], go["end_kind"]), (110.5, 120.0, "function_end"))
+        self.assertEqual(land["steps"], [("land", "status_report", None, "start")])
+        self.assertEqual(land["missing_links"], [{"reason": "no_request_record", "step": "request"},
+                                                 {"reason": "no_common_column", "step": "internal_reason"},
+                                                 {"reason": "aircraft_not_acquired", "step": "execute"}])
+        self.assertEqual(clip["steps"], [("clip", "status_report", None, "capture")])
+
+    def test_a_session_without_a_linked_session_of_the_other_side_names_that_link_as_missing(self):
+        aircraft, device = self.common.run("run-air"), self.common.run("run-dev", input_ref=INPUT_B, parse_run=2)
+        for name, utc_s in (("a0", 100.0), ("a1", 200.0)):
+            self.keyed(aircraft, name, utc_s, "A", platform="aircraft")
+        for name, utc_s in (("d0", 1000.0), ("d1", 1100.0)):        # another flight: no pair
+            self.keyed(device, name, utc_s, "D", input_ref=INPUT_B)
+        self.asked(aircraft, ("got", "ok", "st", "st2"), 110.0, "aircraft")
+        self.asked(device, ("send", "ok2", "dst", "dst2"), 1010.0, "android", input_ref=INPUT_B)
+        self.analyse()
+        self.assertEqual((self.acquired()["condition"], self.acquired()["unavailable"]), ("both", {}))
+        self.assertEqual(self.rows("SELECT count(*) FROM session_link"), [(0,)])
+        by_first = {a["steps"][0][0]: a for a in self.actions()}
+        got, send = by_first["got"], by_first["send"]
+        self.assertEqual((got["acquisition"], got["request_verdict"], got["execute_verdict"], got["missing_links"]),
+                         ("aircraft_only", "undetermined", "undetermined",
+                          [{"reason": "no_linked_device_session", "step": "request"}]))
+        self.assertEqual((send["acquisition"], send["execute_verdict"], send["missing_links"], send["steps"][2][1]),
+                         ("device_only", "user_request", [{"reason": "no_linked_aircraft_session", "step": "execute"}],
+                          "status_report"))
+
+    def test_records_of_no_confirmed_platform_leave_both_stages_undetermined(self):
+        run = self.common.run("run-x")
+        self.keyed(run, "s0", 100.0, "F", platform=None)
+        self.keyed(run, "s1", 200.0, "F", platform=None)
+        self.ctl(run, "q", 110.0, None, event_role="request", command="go")
+        self.ctl(run, "ok", 110.1, None, event_role="response", result="1")
+        self.ctl(run, "q2", 150.0, None, event_role="request", command="look")
+        self.analyse()
+        acquired = self.acquired()
+        self.assertIsNone(acquired["condition"])
+        self.assertEqual(acquired["unavailable"], dict.fromkeys(
+            ("session_link", "clock_offset", "request_stage", "aircraft_execution"), "platform_unconfirmed"))
+        by_first = {a["steps"][0][0]: a for a in self.actions()}
+        go = by_first["q"]
+        # which side recorded the request is unknown: a missing reply is still named
+        self.assertEqual(by_first["q2"]["missing_links"], [{"reason": "platform_unconfirmed", "step": "request"},
+                                                           {"reason": "no_reply", "step": "receive"},
+                                                           {"reason": "no_execution_record", "step": "execute"}])
+        self.assertEqual(go["steps"], [("q", "request", None, "request"), ("ok", "receive", "order", "approve")])
+        self.assertEqual((go["acquisition"], go["request_verdict"], go["execute_verdict"]),
+                         (None, "undetermined", "undetermined"))
+        self.assertEqual(go["missing_links"], [{"reason": "platform_unconfirmed", "step": "request"},
+                                               {"reason": "no_execution_record", "step": "execute"}])
 
 
 CONTAINER = bytes([10]) * 16
