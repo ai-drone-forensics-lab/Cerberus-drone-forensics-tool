@@ -1,8 +1,7 @@
 """Build evidence inventories and manage working copies."""
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -12,17 +11,21 @@ from itertools import count
 import lzma
 from pathlib import Path, PureWindowsPath
 import os
+import re
 import stat
 import tarfile
 from typing import Any, BinaryIO
 import zipfile
 import zlib
 
+from ..workspaces.workspace import local_path
 from . import ileapp_file_seeker
 from .archive_recovery import ZipRecovery, open_recovered_zip_member, open_xz, scan_zip_recovery
-from .cpio_reader import CpioFormatError, cpio_identification, open_cpio_member, scan_cpio
+from .cpio_reader import CpioFormatError, CpioMember, cpio_identification, open_cpio_member, scan_cpio
+from .entry_identity import image_child_index
 from .format_probe import (
-    _PROBE_BYTES, XZ_MAGIC, ZIP_END_SIGNATURE, ZIP_RECORD_SIGNATURES, plausible_zip_header, probe_file_format,
+    ARTIFACT_PREFIX_BYTES, EXTENDED_ARTIFACT_PREFIX_BYTES, _PROBE_BYTES, ZIP_END_SIGNATURE, ZIP_RECORD_SIGNATURES,
+    plausible_zip_header, probe_file_format, secondary_archive_header,
 )
 from .limits import WorkspaceBudget, check_entry_limit
 
@@ -36,6 +39,8 @@ _WINDOWS_RESERVED = {
     *(f"{prefix}{suffix}" for prefix in ("COM", "LPT") for suffix in "123456789¹²³"),
 }
 _GZIP_MAGIC = b"\x1f\x8b"
+ZIP_PACKAGE_POLICY = "structure_v2"
+_ZIP_FIXED_FOOTER_POLICY = "structure"
 _OPAQUE_ZIP_SUFFIXES = (
     ".docx", ".docm", ".dotx", ".dotm", ".xlsx", ".xlsm", ".xlsb", ".xltx", ".xltm",
     ".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",
@@ -73,9 +78,28 @@ class EvidenceEntry:
     error: str | None = None
     original_metadata: dict[str, Any] = field(default_factory=dict)
     archive_header: bytes = field(default=b"", repr=False, compare=False)
+    zip_end_possible: bool = field(default=True, repr=False, compare=False)
     format_check: dict[str, Any] | None = field(default=None, repr=False, compare=False)
     path_collision: str | None = field(default=None, repr=False, compare=False)
     read_error: Exception | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryTar:
+    path: Path
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class StageSelection:
+    size_bytes: int | None
+    sha256: str | None
+    expand_archive: bool
+    cached_tar: RecoveryTar | None = None
+
+
+StageEntry = Callable[[int, EvidenceEntry | None, str, str, int | None, int | None], StageSelection | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +138,7 @@ class _Archive:
     error: Exception | None = None
     notice: _ArchiveNotice | None = None
     zip_recovery: ZipRecovery | None = None
+    cpio_members: tuple[CpioMember, ...] | None = None
 
 
 class EvidenceReadError(OSError):
@@ -143,17 +168,23 @@ def iter_entries(
     *,
     report_issue: Callable[[EvidenceReadError], None] | None = None,
     preserve_unreadable_partitions: bool = False,
+    retry_fat_by_path: bool = True,
     expand_standalone_gzip: bool = True,
     inspect_opaque_input: bool = False,
     recover_archives: bool = False,
     expand_cpio: bool = False,
     retained_windows_failures: frozenset[str] = frozenset(),
     budget: WorkspaceBudget | None = None,
+    stage_entry: StageEntry | None = None,
+    zip_package_policy: object = ZIP_PACKAGE_POLICY,
+    prefer_archive_headers: bool = True,
 ) -> Iterator[EvidenceEntry]:
     """List evidence and copy regular files into the workspace."""
     reader = _Reader(
-        workspace, report_issue, budget or WorkspaceBudget(workspace), expand_standalone_gzip,
-        retained_windows_failures, recover_archives, expand_cpio,
+        workspace, report_issue, budget or WorkspaceBudget(workspace), stage_entry,
+        zip_package_policy=zip_package_policy, expand_standalone_gzip=expand_standalone_gzip,
+        retained_windows_failures=retained_windows_failures, recover_archives=recover_archives,
+        prefer_archive_headers=prefer_archive_headers, expand_cpio=expand_cpio,
     )
     if input_format == "fs":
         if workspace.resolve().is_relative_to(source.resolve()):
@@ -177,7 +208,10 @@ def iter_entries(
     if root.status != "ready":
         reader.issue(root, "read_input", root.read_error or root.error or "Unable to read input.")
     elif input_format == "img":
-        yield from reader.walk_image(source, root, preserve_unreadable_partitions=preserve_unreadable_partitions)
+        yield from reader.walk_image(
+            source, root, preserve_unreadable_partitions=preserve_unreadable_partitions,
+            retry_fat_by_path=retry_fat_by_path,
+        )
     elif archive is not None:
         yield from reader.expand_archive(archive, depth=1)
 
@@ -185,15 +219,20 @@ def iter_entries(
 class _Reader:
     def __init__(
         self, workspace: Path, report_issue: Callable[[EvidenceReadError], None] | None, budget: WorkspaceBudget,
-        expand_standalone_gzip: bool, retained_windows_failures: frozenset[str], recover_archives: bool,
+        stage_entry: StageEntry | None, *, zip_package_policy: object, expand_standalone_gzip: bool,
+        retained_windows_failures: frozenset[str], recover_archives: bool, prefer_archive_headers: bool,
         expand_cpio: bool,
     ):
         self.workspace = workspace
         self.budget = budget
         self.report_issue = report_issue
+        self.stage_entry = stage_entry
+        self.zip_package_policy = zip_package_policy
+        self.expand_for_recovery: dict[int, StageSelection] = {}
         self.expand_standalone_gzip = expand_standalone_gzip
         self.retained_windows_failures = retained_windows_failures
         self.recover_archives = recover_archives
+        self.prefer_archive_headers = prefer_archive_headers
         self.expand_cpio = expand_cpio
         self.sequence = count()
         self.claimed: set[tuple[str, ...]] = set()
@@ -258,6 +297,12 @@ class _Reader:
         digest = None
         read_error = error if isinstance(error, Exception) else None
         sample: tuple[bytes, int] | None = None
+        expected = None
+        if self.stage_entry is not None:
+            expected = self.stage_entry(
+                sequence, parent, original_path, kind, metadata.get("archive_member_index"),
+                image_child_index(metadata.get("original_metadata")),
+            )
         if error is not None:
             status = "failed"
         elif kind in {"link", "symlink", "hardlink", "reparse_point"}:
@@ -267,32 +312,54 @@ class _Reader:
         elif kind not in {"file", "directory"}:
             status = "unsupported"
             error = "This entry is neither a regular file nor a directory."
+        elif kind == "file" and self.stage_entry is not None and expected is None:
+            status = "not_staged"
         else:
             status = "ready"
             try:
                 if kind == "directory":
-                    if destination is not None:
+                    if destination is not None and (self.stage_entry is None or expected is not None):
                         destination.mkdir(parents=True, exist_ok=True)
                 elif opener is None:
                     raise OSError("No binary stream is available for this regular file.")
                 else:
-                    prefix = bytearray()
+                    if expected is not None and size is not None and size != expected.size_bytes:
+                        raise OSError("The original file size differs from its registration.")
+                    staged_size = expected.size_bytes if expected is not None else size
+                    prefix = bytearray() if expected is None or expected.expand_archive else None
                     size, digest = ileapp_file_seeker.stage_stream(
-                        opener, destination, size, budget=self.budget, sample=prefix, sample_limit=_PROBE_BYTES,
+                        opener, destination, staged_size, budget=self.budget, sample=prefix, sample_limit=_PROBE_BYTES,
                     )
-                    sample = (bytes(prefix), size)
-                if destination is not None:
+                    if expected is not None:
+                        if (size, digest) != (expected.size_bytes, expected.sha256):
+                            raise OSError("The original file does not match its registered SHA-256 and size.")
+                        if expected.expand_archive:
+                            self.expand_for_recovery[sequence] = expected
+                    if prefix is not None:
+                        sample = (bytes(prefix), size)
+                if destination is not None and (self.stage_entry is None or expected is not None):
                     work_path = destination.relative_to(self.workspace).as_posix()
             except _FILE_ERRORS as exc:
                 status = "failed"
                 error = read_error = exc
         format_check = None
         archive_header = b""
+        zip_end_possible = True
         if sample is not None and status == "ready":
             format_check = probe_file_format(
                 destination or format_path, entry_type=kind, access_state=status, sha256=digest, sample=sample,
             )
+            format_check["scope"]["secondary_archive_header"] = (
+                "cpio" if format_check["format"] == "cpio" else secondary_archive_header(sample[0])
+            )
+            format_check["artifact_prefix_sha256"] = hashlib.sha256(sample[0][:ARTIFACT_PREFIX_BYTES]).hexdigest()
+            if len(sample[0]) > ARTIFACT_PREFIX_BYTES:
+                format_check["artifact_extended_prefix_sha256"] = hashlib.sha256(
+                    sample[0][:EXTENDED_ARTIFACT_PREFIX_BYTES],
+                ).hexdigest()
             archive_header = sample[0][:tarfile.BLOCKSIZE]
+            # A complete sample can rule out a ZIP footer without reopening the file.
+            zip_end_possible = len(sample[0]) != sample[1] or ZIP_END_SIGNATURE in sample[0]
         path_collision = None
         if destination is not None and self.path_collisions:
             path = destination
@@ -304,7 +371,8 @@ class _Reader:
         return EvidenceEntry(
             sequence, parent.sequence if parent else None, original_path, kind, status,
             size=size, sha256=digest, work_relative_path=work_path, error=str(error) if error is not None else None,
-            archive_header=archive_header, format_check=format_check, path_collision=path_collision,
+            archive_header=archive_header, zip_end_possible=zip_end_possible, format_check=format_check,
+            path_collision=path_collision,
             read_error=read_error, **metadata,
         )
 
@@ -322,7 +390,7 @@ class _Reader:
             original_metadata["special_file_type"] = special_type
         error = None
         if item.kind == "file" and name in self.retained_windows_failures:
-            # The historical inventory contains no hash to verify these bytes on restore.
+            # These older entries have no registered hash for replay.
             error = OSError("Source changed before it could be read.")
         return self.entry(
             name, parent, item.kind, destination,
@@ -365,6 +433,9 @@ class _Reader:
     ) -> tuple[EvidenceEntry, _Archive | None]:
         if entry.status != "ready" or entry.kind != "file" or entry.work_relative_path is None:
             return entry, None
+        selection = self.expand_for_recovery.get(entry.sequence)
+        if self.stage_entry is not None and selection is None:
+            return entry, None
         source = self.workspace / entry.work_relative_path
         try:
             if archive_format is None or (
@@ -372,9 +443,9 @@ class _Reader:
             ):
                 candidate = _archive_candidate(
                     source, entry.original_path, entry.archive_header,
-                    legacy_empty_tar=not self.expand_standalone_gzip,
-                    recover_archives=self.recover_archives,
-                    expand_cpio=self.expand_cpio,
+                    legacy_empty_tar=not self.expand_standalone_gzip, zip_package_policy=self.zip_package_policy,
+                    recover_archives=self.recover_archives, prefer_archive_headers=self.prefer_archive_headers,
+                    expand_cpio=self.expand_cpio, zip_end_possible=entry.zip_end_possible,
                 )
                 if archive_format is None:
                     if candidate.notice is not None:
@@ -386,9 +457,7 @@ class _Reader:
                         return entry, _Archive(entry, source, archive_format, error=candidate.error)
                 elif candidate.format == "partial_zip":
                     archive_format = candidate.format
-            if archive_format in (None, "file"):
-                return entry, None
-            if archive_format == "gzip" and not self.expand_standalone_gzip:
+            if archive_format in (None, "file") or (archive_format == "gzip" and not self.expand_standalone_gzip):
                 return entry, None
             if depth > _MAX_ARCHIVE_DEPTH:
                 raise OSError(f"Nested archive depth exceeds {_MAX_ARCHIVE_DEPTH}.")
@@ -408,12 +477,18 @@ class _Reader:
                 }
                 entry = replace(entry, original_metadata={**entry.original_metadata, "archive_recovery_result": result})
                 return entry, _Archive(entry, source, archive_format, zip_recovery=recovery)
+            if archive_format == "cpio":
+                members = scan_cpio(source)
+                entry = replace(entry, original_metadata={**entry.original_metadata, "cpio_member_count": len(members)})
+                return entry, _Archive(entry, source, archive_format, cpio_members=members)
             if archive_format != "tar.gz":
                 return entry, _Archive(entry, source, archive_format)
 
             contents = self.claim(source.parent, f"{source.name}.contents")
             tar_copy = self.claim(contents, ".cerberus-work") / "source.tar"
-            size, sha256 = ileapp_file_seeker.stage_tar_gz(source, tar_copy, self.budget)
+            cache = selection.cached_tar if selection is not None else None
+            snapshot = self.stage_cached_tar(cache, tar_copy) if cache is not None else None
+            size, sha256 = snapshot if snapshot is not None else ileapp_file_seeker.stage_tar_gz(source, tar_copy, self.budget)
             locator = {
                 "work_relative_path": tar_copy.relative_to(self.workspace).as_posix(),
                 "size_bytes": size,
@@ -423,6 +498,31 @@ class _Reader:
             return entry, _Archive(entry, source, archive_format, contents, tar_copy)
         except _FILE_ERRORS as exc:
             return entry, _Archive(entry, source, archive_format, error=exc)
+
+    def stage_cached_tar(self, cache: RecoveryTar, destination: Path) -> tuple[int, str] | None:
+        try:
+            source = local_path(cache.path, must_exist=True)
+            before = source.lstat()
+            if _local_kind(before) != "file" or before.st_size != cache.size_bytes:
+                return None
+            @contextmanager
+            def verified_cache() -> Iterator[BinaryIO]:
+                with _open_local(source, before) as stream:
+                    # Check the cache before charging the copy to the budget.
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != cache.sha256:
+                        raise OSError("The active work TAR does not match its registered SHA-256.")
+                    stream.seek(0)
+                    yield stream
+
+            snapshot = ileapp_file_seeker.stage_stream(
+                verified_cache, destination, cache.size_bytes, budget=self.budget,
+            )
+        except (OSError, ValueError):
+            return None
+        if snapshot != (cache.size_bytes, cache.sha256):
+            destination.unlink()
+            return None
+        return snapshot
 
     def expand_archive(self, archive: _Archive, depth: int) -> Iterator[EvidenceEntry]:
         container = archive.entry
@@ -459,8 +559,8 @@ class _Reader:
                 members = self.walk_gzip(source, container, resolve_member_path)
             elif archive.format == "xz":
                 members = self.walk_xz(source, container, resolve_member_path)
-            elif archive.format == "cpio":
-                members = self.walk_cpio(source, container, resolve_member_path)
+            elif archive.cpio_members is not None:
+                members = self.walk_cpio(source, container, resolve_member_path, archive.cpio_members)
             elif archive.zip_recovery is not None:
                 members = self.walk_partial_zip(source, container, resolve_member_path, archive.zip_recovery)
             else:
@@ -599,7 +699,7 @@ class _Reader:
                 except ValueError:
                     modified_at = None
                 link_target = None
-                if kind == "symlink" and not encrypted and member.file_size <= 65536:
+                if self.stage_entry is None and kind == "symlink" and not encrypted and member.file_size <= 65536:
                     try:
                         with opener() as stream:
                             link_target = os.fsdecode(stream.read(65537))
@@ -623,8 +723,9 @@ class _Reader:
 
     def walk_cpio(
         self, source: Path, container: EvidenceEntry, resolve_path: Callable[[str, str], Path],
+        members: tuple[CpioMember, ...],
     ) -> Iterator[EvidenceEntry]:
-        for member in scan_cpio(source):
+        for member in members:
             metadata = {
                 "archive_format": "cpio", "cpio_format": "newc", "container_sha256": container.sha256,
                 "cpio_header_offset": member.header_offset, "cpio_data_offset": member.data_offset,
@@ -689,7 +790,7 @@ class _Reader:
                 raise scan_error
 
     def walk_image(
-        self, source: Path, root: EvidenceEntry, *, preserve_unreadable_partitions: bool,
+        self, source: Path, root: EvidenceEntry, *, preserve_unreadable_partitions: bool, retry_fat_by_path: bool,
     ) -> Iterator[EvidenceEntry]:
         from .image_reader import iter_image_entries, resolve_image_links
 
@@ -705,7 +806,10 @@ class _Reader:
             ):
                 raise OSError("Disk image changed after hashing.")
             members, scan_error = _list_readable(
-                iter_image_entries(source, preserve_unreadable_partitions=preserve_unreadable_partitions),
+                iter_image_entries(
+                    source, preserve_unreadable_partitions=preserve_unreadable_partitions,
+                    retry_fat_by_path=retry_fat_by_path,
+                ),
             )
             if self.recover_archives:
                 members = resolve_image_links(members, scan_complete=scan_error is None)
@@ -713,14 +817,19 @@ class _Reader:
                 raise OSError("Disk image changed while its filesystem was being listed.")
             contents.mkdir()
             for member in members:
+                resolve_member = resolve_path
                 if member.parent_directory_id is not None:
                     parent = directory_instances.get(member.parent_directory_id)
                     if parent is None:
-                        raise OSError(f"Image directory was not enumerated before its child: {member.logical_path}")
+                        raise OSError("An image entry has no enumerated parent directory.")
+                    if parent.work_relative_path:
+                        parent_work = self.workspace / parent.work_relative_path
+                        name = member.locator.get("original_name") or member.logical_path.rsplit("/", 1)[-1]
+                        resolve_member = lambda _path, _kind: self.claim(parent_work, name)
                 else:
                     parent = directories.get(member.parent_logical_path or "", root)
                 entry = self.archive_entry(
-                    member.logical_path, parent, member.entry_type, resolve_path,
+                    member.logical_path, parent, member.entry_type, resolve_member,
                     opener=member.open_binary, size=member.size_bytes,
                     modified_at=member.modified_at, link_target=member.link_target,
                     error=member.error, original_metadata=member.locator,
@@ -828,18 +937,22 @@ def _member_parts(name: str) -> tuple[str, ...]:
 
 def _archive_candidate(
     source: Path, original_name: str, header: bytes, *, probe_embedded_zip: bool = False,
-    legacy_empty_tar: bool = False, recover_archives: bool = False, expand_cpio: bool = False,
+    legacy_empty_tar: bool = False, recover_archives: bool = False, zip_package_policy: object = ZIP_PACKAGE_POLICY,
+    prefer_archive_headers: bool = True, expand_cpio: bool = False, zip_end_possible: bool = True,
 ) -> _ArchiveCandidate:
     name = original_name.casefold()
     zip_suffix = name.endswith(".zip")
+    # Unversioned and PR14 registrations used package suffixes for nested ZIPs.
+    structure_policy = zip_package_policy in (ZIP_PACKAGE_POLICY, _ZIP_FIXED_FOOTER_POLICY)
     zip_signature = header.startswith(ZIP_RECORD_SIGNATURES)
-    if zip_signature or (probe_embedded_zip and header and zipfile.is_zipfile(source)):
-        if name.endswith(_OPAQUE_ZIP_SUFFIXES):
+    if zip_signature or (probe_embedded_zip and zip_end_possible and header and zipfile.is_zipfile(source)):
+        if not structure_policy and name.endswith(_OPAQUE_ZIP_SUFFIXES):
             return _ArchiveCandidate("file")
         return _zip_candidate(
             source, zip_suffix=zip_suffix, plausible=not zip_signature or plausible_zip_header(header),
             cfnetwork_download=_is_cfnetwork_download(name),
             recover_download=recover_archives and header.startswith(ZIP_RECORD_SIGNATURES[0]),
+            legacy_package_markers=not structure_policy,
         )
     if expand_cpio and (cpio_variant := cpio_identification(header)):
         if cpio_variant == "newc":
@@ -850,6 +963,9 @@ def _archive_candidate(
     tar_header = header[:tarfile.BLOCKSIZE]
     if _has_tar_header(tar_header):
         return _ArchiveCandidate("tar")
+    archive_header = secondary_archive_header(header)
+    if prefer_archive_headers and archive_header is not None:
+        return _secondary_archive_candidate(archive_header, recover_archives)
     if name.endswith((".tar.gz", ".tgz")):
         return _ArchiveCandidate("tar.gz")
     if header.startswith(_GZIP_MAGIC):
@@ -863,43 +979,45 @@ def _archive_candidate(
         return _ArchiveCandidate("gzip")
     if name.endswith(".tar"):
         return _ArchiveCandidate("tar")
+    if not probe_embedded_zip and structure_policy and zip_end_possible and _zip_after_preamble(
+        source, name, header, fixed_footer_only=zip_package_policy == _ZIP_FIXED_FOOTER_POLICY,
+    ):
+        return _zip_candidate(source, zip_suffix=zip_suffix, plausible=True)
     if name.endswith(".gz"):
         return _ArchiveCandidate(notice=_ArchiveNotice(
             "ARCHIVE_EXTENSION_MISMATCH", "The .gz suffix does not match a GZIP signature.",
             "PARSE_INVALID_HEADER",
         ))
-    if name.endswith(".xz") or header.startswith(XZ_MAGIC):
-        if recover_archives:
-            if header.startswith(XZ_MAGIC):
-                return _ArchiveCandidate("xz")
-            return _ArchiveCandidate(notice=_ArchiveNotice(
-                "ARCHIVE_EXTENSION_MISMATCH", "The .xz suffix does not match an XZ signature.", "PARSE_INVALID_HEADER",
-            ))
-        return _ArchiveCandidate(notice=_ArchiveNotice(
-            "ARCHIVE_FORMAT_UNSUPPORTED", "XZ expansion is unsupported.", "UNSUPPORTED_FORMAT",
-        ))
-    if zip_suffix:
-        return _zip_candidate(source, zip_suffix=True, plausible=False)
+    if zip_suffix and archive_header != "xz":
+        return _zip_candidate(source, zip_suffix=True, plausible=False, legacy_package_markers=not structure_policy)
+    if archive_header is not None:
+        return _secondary_archive_candidate(archive_header, recover_archives)
     if expand_cpio and name.endswith(".cpio"):
         return _ArchiveCandidate(notice=_ArchiveNotice(
             "ARCHIVE_EXTENSION_MISMATCH", "The .cpio suffix does not match a recognized CPIO signature.",
             "PARSE_INVALID_HEADER",
         ))
-    if (
-        name.endswith((".bz2", ".7z", ".rar"))
-        or header.startswith((b"BZh", b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07"))
-    ):
+    if name.endswith((".xz", ".bz2", ".7z", ".rar")):
         return _ArchiveCandidate(notice=_ArchiveNotice(
-            "ARCHIVE_FORMAT_UNSUPPORTED", "The identified archive format is unsupported.", "UNSUPPORTED_FORMAT",
+            "ARCHIVE_EXTENSION_MISMATCH", "The archive suffix does not match a recognized archive header.",
+            "PARSE_INVALID_HEADER",
         ))
     return _ArchiveCandidate()
 
 
+def _secondary_archive_candidate(archive_format: str, recover_archives: bool) -> _ArchiveCandidate:
+    if archive_format == "xz" and recover_archives:
+        return _ArchiveCandidate("xz")
+    detail = "XZ expansion is unsupported." if archive_format == "xz" else "The identified archive format is unsupported."
+    return _ArchiveCandidate(notice=_ArchiveNotice("ARCHIVE_FORMAT_UNSUPPORTED", detail, "UNSUPPORTED_FORMAT"))
+
+
 def _zip_candidate(
-    source: Path, *, zip_suffix: bool, plausible: bool, cfnetwork_download: bool = False, recover_download: bool = False,
+    source: Path, *, zip_suffix: bool, plausible: bool, cfnetwork_download: bool = False,
+    recover_download: bool = False, legacy_package_markers: bool = False,
 ) -> _ArchiveCandidate:
     try:
-        if _structured_zip(source):
+        if _structured_zip(source, legacy=legacy_package_markers):
             return _ArchiveCandidate("file")
     except NotImplementedError as error:
         return _ArchiveCandidate("zip", error=error)
@@ -985,6 +1103,17 @@ def _validate_gzip_header(header: bytes) -> None:
         raise gzip.BadGzipFile("GZIP header contains nonzero reserved flags.")
 
 
+def _zip_after_preamble(source: Path, name: str, header: bytes, *, fixed_footer_only: bool) -> bool:
+    if len(header) < 22:
+        return False
+    if not fixed_footer_only or name.endswith(_OPAQUE_ZIP_SUFFIXES) or header.startswith(b"MZ"):
+        return zipfile.is_zipfile(source)
+    # Replay the fixed footer check used by older inventories.
+    with source.open("rb") as stream:
+        stream.seek(-22, os.SEEK_END)
+        return stream.read(4) == b"PK\x05\x06" and zipfile.is_zipfile(stream)
+
+
 def _has_tar_header(header: bytes) -> bool:
     if len(header) != tarfile.BLOCKSIZE or not any(header):
         return False
@@ -995,7 +1124,7 @@ def _has_tar_header(header: bytes) -> bool:
     return True
 
 
-def _structured_zip(source: Path) -> bool:
+def _structured_zip(source: Path, *, legacy: bool = False) -> bool:
     with ileapp_file_seeker.open_zip(source) as archive:
         names = set(archive.namelist())
         if "[Content_Types].xml" in names and names.intersection(
@@ -1009,6 +1138,8 @@ def _structured_zip(source: Path) -> bool:
             for name in names
         ):
             return True
+        if not legacy and _additional_package_markers(archive, names):
+            return True
         if "mimetype" in names and archive.getinfo("mimetype").file_size <= 256:
             try:
                 with archive.open("mimetype") as stream:
@@ -1020,6 +1151,37 @@ def _structured_zip(source: Path) -> bool:
                 b"application/vnd.oasis.opendocument."
             )
     return False
+
+
+def _additional_package_markers(archive: zipfile.ZipFile, names: set[str]) -> bool:
+    if {"BundleConfig.pb", "base/manifest/AndroidManifest.xml"} <= names:
+        return True
+    if "[Content_Types].xml" in names and any(name.casefold() == "extension.vsixmanifest" for name in names):
+        return True
+    if names.intersection(("WEB-INF/web.xml", "META-INF/application.xml")):
+        return True
+    if "AndroidManifest.xml" in names:
+        manifest = archive.getinfo("AndroidManifest.xml")
+        marker = _zip_member_prefix(archive, manifest, 8)
+        if (manifest.file_size > 8 and len(marker) == 8 and marker.startswith(b"\x03\x00\x08\x00")
+                and int.from_bytes(marker[4:8], "little") == manifest.file_size):
+            return True
+
+    kml = [name for name in names if "/" not in name and name.casefold().endswith(".kml")]
+    if len(kml) != 1:
+        return False
+    marker = _zip_member_prefix(archive, archive.getinfo(kml[0]), 1024)
+    return re.search(rb"<(?:[A-Za-z_][\w.-]*:)?kml[\s>]", marker) is not None and any(
+        namespace in marker for namespace in (b"http://www.opengis.net/kml/2.2", b"http://earth.google.com/kml/2.")
+    )
+
+
+def _zip_member_prefix(archive: zipfile.ZipFile, member: zipfile.ZipInfo, limit: int) -> bytes:
+    try:
+        with archive.open(member) as stream:
+            return stream.read(limit)
+    except _FILE_ERRORS:
+        return b""
 
 
 class _StrictTarInfo(tarfile.TarInfo):
