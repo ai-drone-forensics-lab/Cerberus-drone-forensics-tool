@@ -147,11 +147,12 @@ class RecordMapper:
         snapshot = {"fields": [], "captures": [], "auxiliary": [], "context_inputs": [],
                     "parse_status": "ok", "errors": []}
         native_errors = {str(item.diagnostic.error_id) for item in record.fields if item.diagnostic is not None}
-        fields_by_id, field_errors = {}, {}
+        fields_by_id, field_errors, native_fields = {}, {}, {}
         codec_used = False
         for item in record.fields:
             if item.field_id in fields_by_id:
                 raise ValueError("Duplicate raw field identity")
+            native_fields[item.field_id] = item
             result = {"field_path": item.field_path, "value_type": item.data_type,
                       "field_status": "ok", "locator": plain(item.locator),
                       "source_semantics": plain(item.context.get("source_semantics", {}))}
@@ -257,7 +258,7 @@ class RecordMapper:
             if draft.common_field not in COMMON_FIELDS:
                 raise ValueError("An observation uses an unregistered common field")
             sources = (draft.source, *draft.context_fields)
-            if any(fields_by_id.get(item.field_id) is None or not any(item is raw for raw in record.fields) for item in sources):
+            if any(native_fields.get(item.field_id) is not item for item in sources):
                 raise ValueError("Observation sources must be the actual snapshot fields")
             source_path = re.sub(r"\[[0-9]+\]", "", draft.source.field_path)
             suffix = draft.rule_suffix or (source_path if len(source_rows[draft.common_field]) > 1 else None)
@@ -285,7 +286,7 @@ class RecordMapper:
                 "context_refs": [fields_by_id[item.field_id] for item in draft.context_fields]}
             observations.append(observation)
         for draft in drafts.issues:
-            if any(not any(item is raw for raw in record.fields) for item in draft.sources):
+            if any(native_fields.get(item.field_id) is not item for item in draft.sources):
                 raise ValueError("Mapping issues must reference actual raw fields")
             _, rule, _ = rule_ids(record, draft.common_field, draft.rule_suffix)
             causes = list(dict.fromkeys(ref for item in draft.sources for ref in diagnostic_refs.get(item.field_id, ())))
@@ -295,9 +296,10 @@ class RecordMapper:
             incomplete_group |= draft.code == "MAPPING_CONDITION_NOT_MET" and draft.severity == "warning"
         if not observations and not issues:
             issues.append(_issue(record_id, "MAPPING_NO_RULE", "No common-item mapping rule applies to this record."))
-        upstream = bool(snapshot["errors"]) or any(item["code"] == "MAPPING_UPSTREAM_ERROR" for item in issues)
+        upstream = any(item["severity"] == "error" for item in snapshot["errors"]) or any(
+            item["code"] == "MAPPING_UPSTREAM_ERROR" for item in issues)
         unexpected = any(item["code"] == "INTERNAL_UNEXPECTED" for item in issues)
-        status = ("error" if unexpected else "partial" if observations and (upstream or incomplete_group or any(
+        status = ("error" if unexpected else "partial" if observations and (upstream or snapshot["errors"] or incomplete_group or any(
             item["mapping_status"] == "partial" for item in observations)) else "mapped" if observations else
             "upstream_error" if upstream else "unmapped")
         row = {"schema_version": SCHEMA_VERSION, "run_id": self.run_id, "record_seq": self._sequence,

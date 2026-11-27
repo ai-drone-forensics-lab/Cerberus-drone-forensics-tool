@@ -192,6 +192,13 @@ class MappingRecordsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_record(row)
 
+    def test_deserialized_source_copies_are_checked_against_snapshot(self):
+        row = json.loads(json.dumps(self.row(ParsedField("hover", "source"))))
+        validate_record(row)
+        row["observations"][0]["source_fields"][0]["locator"] = {"byte_offset": 999}
+        with self.assertRaises(ValueError):
+            validate_record(row)
+
     def test_invalid_execution_context_and_legacy_code_are_rejected(self):
         row = self.row(ParsedField("hover", "source"))
         for change in ({"platform": "ios"}, {"profile_revision": "١"},

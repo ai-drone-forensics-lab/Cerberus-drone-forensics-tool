@@ -75,6 +75,7 @@ MESSAGE_RULES = (
     ("heartbeat_info_response.can_dynamic_control.can_dynamic_control", "manual_control_enabled"),
 )
 
+_MESSAGE_PATHS = frozenset(path for path, _ in MESSAGE_RULES)
 FOLLOW_SETTING = "captain_trajectory_settings.follow_settings.trajectory_params.dynamic_control_enable"
 _INDEXED = re.compile(r"^(?P<base>__parsed\.(?:state_branches|rpc|additional_rpc))\[(?P<index>[0-9]+)\]\.(?P<name>[^.]+)$")
 _EVENT = re.compile(r"^events\.events\[(?P<index>[0-9]+)\]\.id(?:\[[0-9]+\])?$")
@@ -133,13 +134,14 @@ class _Mapping:
     def message_fields(self):
         structure = self.record.context.get("structure", {})
         is_rpc = structure.get("wrapper") == "[rpc]"
+        selected_paths = _MESSAGE_PATHS
+        indexed = defaultdict(lambda: defaultdict(list))
+        for source in self.record.fields:
+            path = _without_indexes(_canonical_path(source.field_path))
+            if path in selected_paths:
+                indexed[path][source.field_path.split(".", 1)[0]].append(source)
         for selected, common_field in MESSAGE_RULES:
-            groups = defaultdict(list)
-            for source in self.record.fields:
-                path = _canonical_path(source.field_path)
-                if _without_indexes(path) == selected:
-                    groups[source.field_path.split(".", 1)[0]].append(source)
-            for sources in groups.values():
+            for sources in indexed.get(selected, {}).values():
                 if not (is_rpc or structure.get("message_kind") == "Report captain info" and selected.startswith("flying_traj.")):
                     continue
                 if selected.startswith("flying_traj.") and is_rpc:

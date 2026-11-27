@@ -130,7 +130,7 @@ class HoverMappingPipelineTests(unittest.TestCase):
             self.assertEqual(context["original_file_locator"]["original_path"], target.files[0].original_path)
         self.assertEqual(self.parse_runs(), [(outcome.result.parse_run_id.hex.upper(), "SUCCEEDED", 2)])
 
-    def test_failed_source_retains_snapshot_original_bytes_and_successful_independent_mapping(self):
+    def test_failed_source_retains_locator_diagnostic_and_successful_independent_mapping(self):
         raw = b'{"email":'
         target = self.register("preferences", plistlib.dumps({"UserInfoModel": raw,
                                                               "loginAccount": "kept@example.invalid"}))
@@ -147,9 +147,9 @@ class HoverMappingPipelineTests(unittest.TestCase):
         self.assertEqual((target_manifest["status"], target_manifest["records"]), ("failed", failed_count))
         self.assertEqual((target_manifest["record_seq_first"], target_manifest["record_seq_last"]), (0, failed_count - 1))
         fields = [field for row in rows for field in row["parsed_snapshot"]["fields"]]
-        original = next(field for field in fields if field["field_path"] == "UserInfoModel")
-        import base64
-        self.assertEqual(base64.b64decode(original["value"]), raw)
+        self.assertNotIn("UserInfoModel", {field["field_path"] for field in fields})
+        self.assertNotIn("binary_base64", json.dumps(rows))
+        self.assertNotIn("embedded_source_value", json.dumps(rows))
         unreadable = next(field for field in fields if field["field_path"] == "UserInfoModel.email")
         self.assertEqual(unreadable["field_status"], "error")
         self.assertNotIn("value", unreadable)
