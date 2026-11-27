@@ -1665,6 +1665,34 @@ class EventActionTest(EngineCase):
         self.assertEqual(c["confirmed_facts"]["state_change"][0]["time_ground"],
                          {"same_clock": True, "sole_request": False})
 
+    def test_a_request_with_its_execution_in_the_stream_does_not_compete_for_a_later_change(self):
+        # A camera leaves a mode (stop) and enters it again (go) 4 s later: the change after go is the first one
+        # after go, while stop already has its own in that stream. In another stream stop has none, so it competes;
+        # so does stop3, whose change in the stream is not accepted (r1 lies just before it).
+        run = self.common.run("run-a")
+        self.keyed(run, "s0", 100.0, "F", lat=37.0)
+        self.keyed(run, "s1", 200.0, "F", lat=37.001)
+        for name, utc_s in (("stop", 110.0), ("go", 114.0), ("stop2", 150.0), ("go2", 154.0), ("r1", 180.0),
+                            ("stop3", 182.0), ("go3", 186.0)):
+            self.ctl(run, name, utc_s, event_role="request", command=name)
+            self.ctl(run, f"{name}-ok", utc_s + 0.1, event_role="response", result="1")
+        for name, utc_s, role in (("idle", 113.0, "Cam"), ("shot", 114.1, "Cam"),
+                                  ("gimbal", 153.0, "Gimbal"), ("shot2", 154.1, "Cam2"),
+                                  ("idle3", 183.0, "Cam3"), ("shot3", 186.1, "Cam3")):
+            self.common.record(run, name, "android")
+            self.common.behavior(run, name, utc_s=utc_s, tracking_state=name, role=role)
+        self.analyse()
+        by_name = {a["function_name"]: a for a in self.actions()}
+        for command, step in (("stop", "idle"), ("go", "shot"), ("stop2", "gimbal")):
+            action = by_name[command]
+            fact = action["confirmed_facts"]["state_change"][0]
+            self.assertEqual((action["steps"][2][0], action["execute_verdict"], fact["accepted"], fact["time_ground"]),
+                             (step, "user_request", True, {"same_clock": True, "sole_request": True}), command)
+        for command in ("go2", "stop3", "go3"):
+            action = by_name[command]
+            self.assertEqual((action["execute_verdict"], action["confirmed_facts"]["state_change"][0]["time_ground"]),
+                             ("undetermined", {"same_clock": True, "sole_request": False}), command)
+
     def pair(self, *, boundaries):
         """An aircraft session (INPUT_A) and a device session (INPUT_B) of one flight with the same key. With
         boundaries the aircraft clock runs 2 s ahead of the device clock and the pair has that offset."""

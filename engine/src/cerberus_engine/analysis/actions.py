@@ -37,7 +37,9 @@ the ground:
 A step found by time is accepted, as a step of the request, when it is on the clock of the request and no other
 request lies within STEP_WINDOW_S before it; otherwise it stays a candidate. time_ground records both. A step on a
 clock that follows the request's clock is accepted when every time of its range lies in the window, before the
-next request, with no other request within STEP_WINDOW_S before any of them (time_ground.clock_bound). A request
+next request, with no other request within STEP_WINDOW_S before any of them (time_ground.clock_bound). Another
+request does not count when it already has its execution in the same stream before the step (an accepted step, or
+one found by request_id or function): the step is no longer the first change after it. A request
 whose execution is found by request_id or function takes no step by time that is not accepted: the execution is
 shown, and a change of another stream at that time is no part of it.
 
@@ -119,7 +121,7 @@ from .records import Rec, order_key
 from .sessions import Session
 from .track import MAX_GAP_S, Track
 
-RULE_VERSION = "0.5.0"
+RULE_VERSION = "0.6.0"
 EVENT_ATTACH_S = 5.0
 REPLY_WINDOW_S = 5.0
 STEP_WINDOW_S = 5.0
@@ -326,6 +328,13 @@ def _chain_requests(session: Session, events: list[Event], bounds: dict) -> list
         """The step's time on the request's clock, as a range; a clock that does not compare keeps its own time."""
         return _on_clock(step.rec, request.rec, bounds) or (step.utc_s, step.utc_s)
 
+    def settled(other: Event, step: Event) -> bool:
+        """The other request already has its execution in the step's stream, before the step: a later value of
+        that stream is no longer its first one, so it does not compete for the step."""
+        return any(e.kind in (STATE, EXECUTE) and e.stream == step.stream and e.utc_s is not None
+                   and e.utc_s <= step.utc_s and (e.accepted or e.matched_by in (BY_REQUEST_ID, BY_FUNCTION))
+                   for e in chains[id(other)].events)
+
     for request in timed_requests:
         action = chains[id(request)]
         until = next_request(request)
@@ -353,7 +362,8 @@ def _chain_requests(session: Session, events: list[Event], bounds: dict) -> list
             # every time the clock bound leaves is in the window, before the next request
             inside = on_clock is not None and request.utc_s <= low and high <= request.utc_s + STEP_WINDOW_S and (
                 until is None or high < until)
-            sole = sum(1 for e in timed_requests if low - STEP_WINDOW_S <= e.utc_s <= high) == 1
+            sole = sum(1 for e in timed_requests if low - STEP_WINDOW_S <= e.utc_s <= high
+                       and (e is request or not settled(e, step))) == 1
             if shown and not (inside and sole):
                 continue                    # the execution is shown; the step stays free for a later request
             action.add(step, BY_TIME)
