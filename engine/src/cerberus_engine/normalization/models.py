@@ -21,6 +21,10 @@ class NormalizationRule:
         if not self.table or not self.column or not self.group:
             raise ValueError("A normalization rule needs a target and a source group")
 
+    def derives_ground_state(self, observation):
+        return (self.table == "behavior" and self.column == "on_ground"
+                and self.operation == "state_boolean" and observation["common_field"] == "flight_state")
+
 
 @dataclass(frozen=True, slots=True)
 class RoutedRecord:

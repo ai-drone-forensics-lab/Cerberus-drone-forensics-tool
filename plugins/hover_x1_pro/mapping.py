@@ -6,7 +6,7 @@ from .mapping_mobile import map_mobile
 
 
 MAPPING_VERSION = "hover-common-v2"
-PARSER_BUNDLE_VERSION = "cerberus-hover-parser-0.2.2"
+PARSER_BUNDLE_VERSION = "cerberus-hover-parser-0.2.6"
 
 
 def map_record(record):

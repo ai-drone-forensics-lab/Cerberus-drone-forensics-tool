@@ -71,7 +71,7 @@ def selected(row, common_field, index=0):
 
 class HoverNormalizationRuleTests(unittest.TestCase):
     def test_all_54_actual_hover_keys_have_canonical_targets_without_on_ground(self):
-        self.assertEqual(NORMALIZATION_VERSION, "hover-normalization-v9")
+        self.assertEqual(NORMALIZATION_VERSION, "hover-normalization-v11")
         self.assertEqual(set(FIELD_COVERAGE), set(COMMON_FIELDS))
         self.assertEqual(len(FIELD_COVERAGE), 54)
         self.assertNotIn("on_ground", FIELD_COVERAGE)
@@ -439,11 +439,24 @@ class HoverNormalizationRuleTests(unittest.TestCase):
                     (recording, "android_message" if platform == "android" else "ios_message", recording + ".system_boot_time_ms")):
                 row = mapped(platform, "app_log", kind, (raw(path, 1000),), structure={"message_kind": message})
                 rule = selected(row, "raw_boot_elapsed")
-                confirmed = path.endswith(".boot_timestamp")
+                confirmed = path.endswith(".boot_timestamp") or platform == "android"
                 self.assertEqual(dict(rule.parameters), {"source_unit": "ms", "origin": "boot"} if confirmed else {"origin": "boot"})
                 result = Normalizer(rules_for, run_id=uuid4(), version=NORMALIZATION_VERSION).normalize(
                     row, source_ref=source_scope(row))
                 self.assertEqual({item["code"] for item in result["normalization"]["issues"]}, set() if confirmed else {"NORMALIZATION_UNIT_UNCONFIRMED"})
+
+    def test_android_recording_boot_milliseconds_preserve_raw_value_and_convert_to_seconds(self):
+        for value, seconds in ((52354, 52.354), (0, 0.0)):
+            row = mapped("android", "app_log", "android_message",
+                         (raw("VideoRecording.system_boot_time_ms", value),),
+                         structure={"message_kind": "VideoRecording"})
+            before = deepcopy(row)
+            result = Normalizer(rules_for, run_id=uuid4(), version=NORMALIZATION_VERSION).normalize(
+                row, source_ref=source_scope(row))
+            values = [item["values"] for item in result["normalization"]["records"]]
+            self.assertTrue(any(item.get("boot_elapsed_s") == seconds for item in values))
+            self.assertEqual(result["normalization"]["issues"], [])
+            self.assertEqual(row, before)
 
     def test_sidecar_ascii_padding_is_lexical_only_and_never_supplies_a_timezone(self):
         row = mapped("aircraft", "video_sidecar", "sidecar_property",

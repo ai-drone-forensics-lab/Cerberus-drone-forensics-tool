@@ -4,6 +4,7 @@ import base64
 from collections import Counter, defaultdict
 from copy import deepcopy
 import json
+import hashlib
 import math
 from uuid import UUID
 
@@ -128,6 +129,9 @@ class Normalizer:
         # WGS84 is profile-defined; file-specific confirmation gets a scoped key.
         if kind == "position" and frame in {"WGS84", "GNSS_NATIVE"} and override:
             key += "." + file_id + suffix
+        if kind == "position" and frame == "GNSS_NATIVE" and not override:
+            # Native datum definitions retain their actual file and session scope.
+            key += "." + hashlib.sha256(canonical(scope).encode("ascii")).hexdigest()
         if override:
             related = [item for item in self.context.overrides if item["profile_id"] == profile
                 and item["profile_revision"] == row["profile_revision"]
@@ -241,7 +245,8 @@ class Normalizer:
                 norm["issues"].append(self._issue(row, "NORMALIZATION_INPUT_MISMATCH", "The source is not an approved mapping-table observation for this profile.", observation=observation, serial=len(norm["issues"])))
                 continue
             for rule in rules:
-                if not isinstance(rule, NormalizationRule) or COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column):
+                if not isinstance(rule, NormalizationRule) or (COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column)
+                        and not rule.derives_ground_state(observation)):
                     norm["issues"].append(self._issue(row, "NORMALIZATION_RULE_MISSING", "The source rule does not target a registered final column.", observation=observation, serial=len(norm["issues"])))
                     continue
                 entries.append({"observation": observation, "rule": rule})

@@ -149,7 +149,9 @@ class HoverMobileMappingTests(unittest.TestCase):
             parent, first, second = self.log(platform, "FlightRealtimeLog", body)
             result = map_mobile(first)
             self.assertFalse(any(item.common_field in {"raw_latitude", "raw_position_x"} for item in result.observations))
-            self.assertEqual({issue.code for issue in result.issues}, {"MAPPING_ON_HOLD", "MAPPING_CONDITION_NOT_MET"})
+            self.assertEqual({issue.code for issue in result.issues},
+                             {"MAPPING_ON_HOLD", "MAPPING_CONDITION_NOT_MET"}
+                             | ({"MAPPING_SOURCE_MISSING"} if platform == "android" else set()))
             self.assertEqual(self.observations(second, "raw_latitude")[0].source.value, 3.0 if platform == "android" else 3)
             type_field = next(item for item in second.fields if item.field_path.endswith("position_e.type"))
             duplicate = replace(type_field, occurrence=1, field_id=uuid4())
@@ -276,7 +278,7 @@ class HoverMobileMappingTests(unittest.TestCase):
         first, second = self.parse("android", "mmkv_account", mmkv(entries))
         self.assertFalse(self.observations(first, "account_email"))
         self.assertEqual(self.observations(second, "account_email")[0].source.value, "user@example.test")
-        self.assertIn("KEY_LOGIN_INFO", {item.field_path for item in second.fields})
+        self.assertNotIn("KEY_LOGIN_INFO", {item.field_path for item in second.fields})
 
     def test_ios_headers_preferences_and_container_identifier_have_separate_roles(self):
         headers = self.parse("ios", "app_log", "设备型号: iPhone\napp版本: 3.9.1\n包名: Hover\n")
@@ -339,6 +341,13 @@ class HoverMobileMappingTests(unittest.TestCase):
             changed = replace(record, fields=(source, mode))
             self.assertFalse(self.observations(changed, "raw_boot_elapsed"))
             self.assertEqual(self.observations(changed, "flight_mode")[0].source.value, "MODE")
+            code = "MAPPING_SOURCE_MISSING" if source is missing else "MAPPING_UPSTREAM_ERROR"
+            self.assertTrue(any(issue.code == code and issue.sources == (source,) for issue in map_mobile(changed).issues))
+        warning = replace(boot, diagnostic=Diagnostic("PARSE_MISSING_FIELD", "optional field missing", "test",
+                                                     severity="warning", scope="field"))
+        warned = replace(record, fields=(warning, mode))
+        self.assertIs(self.observations(warned, "raw_boot_elapsed")[0].source, warning)
+        self.assertFalse(any(issue.code == "MAPPING_UPSTREAM_ERROR" for issue in map_mobile(warned).issues))
         with self.assertRaises(TypeError):
             null_record.context["new"] = "bad"
         with self.assertRaises(TypeError):

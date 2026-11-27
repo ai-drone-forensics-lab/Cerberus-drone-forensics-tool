@@ -121,7 +121,8 @@ class CommonRecordRouter:
                 issue("NORMALIZATION_INPUT_MISMATCH", "The source is not an approved mapping-table observation for this profile.", observation)
                 continue
             for rule in rules:
-                if not isinstance(rule, NormalizationRule) or COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column):
+                if not isinstance(rule, NormalizationRule) or (COMMON_COLUMNS.get(observation["common_field"]) != (rule.table, rule.column)
+                        and not rule.derives_ground_state(observation)):
                     issue("NORMALIZATION_RULE_MISSING", "The source rule does not target a registered final column.", observation)
                     continue
                 try:
@@ -241,7 +242,11 @@ class CommonRecordRouter:
                 problem["result_id"] = None
         elif norm["issues"]:
             norm["status"] = "partial"
-        if not entries and not norm["issues"] and row["mapping_status"] in {"error", "upstream_error"}:
+        source_warnings_only = (bool(row["parsed_snapshot"]["errors"])
+            and not any(item["severity"] == "error" for item in (*row["parsed_snapshot"]["errors"], *row["issues"]))
+            and not any(item["code"] == "MAPPING_UPSTREAM_ERROR" for item in row["issues"]))
+        if (not entries and not norm["issues"] and row["mapping_status"] in {"error", "upstream_error"}
+                and not (row["mapping_status"] == "upstream_error" and source_warnings_only)):
             norm["status"] = "failed"
             issue("NORMALIZATION_INPUT_INVALID", "The source record has no trustworthy upstream observations.",
                   causes=[item["issue_id"] for item in (*row["issues"], *row["parsed_snapshot"]["errors"]) if item["severity"] == "error"])

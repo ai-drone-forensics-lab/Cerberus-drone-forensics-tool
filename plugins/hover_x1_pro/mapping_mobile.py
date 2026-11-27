@@ -75,6 +75,15 @@ _STATE_PARENTS = {
                        "H130PBFlightRealtimeLog.captain_info",
                        "H130PBRpcResponse.heartbeat_info_response.captain_info")),
 }
+_STATE_RULES = {
+    platform: {parent + ".flying_traj." + tail: key for parent in parents
+               for tail, key in (("substate", "flight_substate"), ("task", "flight_task"))}
+    for platform, parents in _STATE_PARENTS.items()
+}
+_SAMPLE_PATTERNS = {
+    "android": re.compile(r"FlightRealtimeLog\.realtime_info\[\d+\]\.(?P<tail>.+)\Z"),
+    "ios": re.compile(r"H130PBFlightRealtimeLog\.realtime_info\[\d+\]\.(?P<tail>.+)\Z"),
+}
 _RECORDING_PARENTS = {
     "android": frozenset(("VideoRecording", "Event.video_recording_state",
                            "Event.camera_event.video_recording_state")),
@@ -90,12 +99,13 @@ _STORED_FOLLOW = "H130PBRpcResponse.get_all_flight_modes_settings_response.follo
 
 
 def _available(item):
-    return item.value_state in {"present", "null"} and item.diagnostic is None
+    return (item.value_state in {"present", "null"}
+            and (item.diagnostic is None or item.diagnostic.severity != "error"))
 
 
 def _single(index, path):
     values = index.get(path, ())
-    return values[0] if len(values) == 1 and values[0].value_state == "present" and values[0].diagnostic is None else None
+    return values[0] if len(values) == 1 and values[0].value_state == "present" and _available(values[0]) else None
 
 
 def _email_account(item):
@@ -113,13 +123,16 @@ def _inside(source, parent):
 
 
 def _scope(record):
-    return record.context.get("record_role", next((item.value for item in record.fields
-        if item.field_path == "__parsed.record_role" and item.value_state == "present"), record.record_kind))
+    if "record_role" in record.context:
+        return record.context["record_role"]
+    return next((item.value for item in record.fields
+                 if item.field_path == "__parsed.record_role" and item.value_state == "present"), record.record_kind)
 
 
 class _Mapping:
     def __init__(self, record):
         self.record = record
+        self.record_role = _scope(record)
         self.observations = []
         self.issues = []
         self.index = {}
@@ -130,9 +143,14 @@ class _Mapping:
         if _available(source):
             self.observations.append(ObservationDraft(
                 key, source, role=role, context_fields=tuple(contexts),
-                source_semantics={"record_role": _scope(self.record), **(semantics or {})},
+                source_semantics={"record_role": self.record_role, **(semantics or {})},
                 rule_suffix=suffix,
             ))
+        else:
+            missing = source.value_state == "absent"
+            self.issue("MAPPING_SOURCE_MISSING" if missing else "MAPPING_UPSTREAM_ERROR", key,
+                       "An applicable source field is absent." if missing else "An applicable source field is not readable.",
+                       source, severity="info" if missing else "warning")
 
     def issue(self, code, key, message, *sources, severity="info"):
         self.issues.append(MappingIssue(code, message, common_field=key, sources=tuple(sources),
@@ -143,10 +161,9 @@ class _Mapping:
 
 
 def _sample(mapping, platform):
-    wrapper = "FlightRealtimeLog" if platform == "android" else "H130PBFlightRealtimeLog"
     if mapping.record.record_kind != "realtime_sample":
         return
-    pattern = re.compile(re.escape(wrapper) + r"\.realtime_info\[\d+\]\.(?P<tail>.+)\Z")
+    pattern = _SAMPLE_PATTERNS[platform]
     for item in mapping.record.fields:
         match = pattern.fullmatch(item.field_path)
         if not match:
@@ -188,10 +205,9 @@ def _messages(mapping, platform):
                 semantics = {"control_scope": "stored_setting", "capability_scope": "stored_setting",
                              "setting_scope": "follow_settings"}
             mapping.add(key, item, semantics=semantics)
-        for parent in _STATE_PARENTS[platform]:
-            for tail, key in (("substate", "flight_substate"), ("task", "flight_task")):
-                if item.field_path == parent + ".flying_traj." + tail:
-                    mapping.add(key, item)
+        state_key = _STATE_RULES[platform].get(item.field_path)
+        if state_key is not None:
+            mapping.add(state_key, item)
         match = re.fullmatch(r"__parsed\.state_branches\[\d+\]\.name", item.field_path)
         if match and _available(item):
             base = item.field_path.rsplit(".", 1)[0]
