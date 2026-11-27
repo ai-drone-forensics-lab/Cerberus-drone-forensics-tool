@@ -15,14 +15,16 @@
 # setting (or on such a run), reads the same set clock: the setting is carried. Every run with that bound is
 # checked against the lines in which the camera logs a request of the app (Receive APP mode, parameters): the
 # camera received it after the app sent it and before the app read the answer, so camera - phone lies between the
-# two. A run with a pair outside the bound keeps its date but loses the bound.
+# two. A run with a pair outside the bound keeps its date but loses the bound. In a run that keeps it, a line within
+# RECEIPT_NEAR_S of such a receipt (by the camera clock) takes the narrower bound of that pair: what the pair
+# measured holds for the camera clock around it, while across a run the difference may move.
 import bisect
 import calendar
 import datetime
 
 from ..mapping.mapper import record_kind
-from .rules import (ANCHOR_TOLERANCE_S, CAMERA_CLOCK_PARTS, CLOCK_SETTING_S, DAY_WRAP_S, KST_OFFSET_S, READERS,
-                    Unusable)
+from .rules import (ANCHOR_TOLERANCE_S, CAMERA_CLOCK_PARTS, CLOCK_SETTING_S, DAY_WRAP_S, KST_OFFSET_S, PHONE_CLOCK,
+                    READERS, RECEIPT_NEAR_S, Unusable)
 
 _MEDIA_START = 'atom2.aircraft.media_db.media_info_row.media_starttime'
 _MEDIA_PATH = 'atom2.aircraft.media_db.media_info_row.file_path'
@@ -71,14 +73,15 @@ class Anchor:
     the record is there and was turned down. value and origin are the numbers of the reference, detail and
     evidence go into the definition of the basis.
     """
-    __slots__ = ('ok', 'missing', 'message', 'value', 'origin', 'detail', 'evidence', 'part', 'bounded')
+    __slots__ = ('ok', 'missing', 'message', 'value', 'origin', 'detail', 'evidence', 'part', 'bounded', 'clock')
 
     def __init__(self, message=None, missing=False, value=None, origin=None, detail=None, evidence=(), part=None,
-                 bounded=True):
+                 bounded=True, clock=None):
         self.ok, self.missing, self.message = message is None, missing, message
         self.value, self.origin, self.detail, self.evidence = value, origin, detail, tuple(evidence)
         self.part = part        # which of several references of one file the value rests on (basis key)
         self.bounded = bounded  # False: the clock bound of the basis does not hold for this reference
+        self.clock = clock      # uncertainty.clock of this reference in place of the one of the basis, or None
 
 
 def _video(path, suffix):
@@ -156,6 +159,9 @@ class Here:
         locator = self.line['record_ref'].get('locator') or {}
         return self.facts.camera_log(self.file_ref, locator.get('file_byte_start'))
 
+    def camera_near(self, anchor, utc_s):
+        return self.facts.camera_near(anchor, utc_s)
+
 
 class Facts:
     def __init__(self, source_input_ref=None):
@@ -172,6 +178,7 @@ class Facts:
         self.commands = []      # (app log file, kind, values, evidence) of the mode requests and answers
         self._videos, self._clocks, self._zones, self._opened, self._camera = {}, {}, {}, {}, {}
         self._sent = None       # the mode requests of the app with their UTC time and answer, once read
+        self._near = {}         # id of a checked run -> [(UTC time of a receipt, anchor of the lines near it)]
 
     def at(self, line, file_ref):
         return Here(self, line, file_ref)
@@ -247,6 +254,7 @@ class Facts:
                     self.camera_files[file_ref] = (folder, values['file_name_clock'])
             elif kind == _RECEIPT and isinstance(at, int):
                 values = {k: _field(line, k)[0] for k in ('time_prefix', 'mode', 'p0', 'p1')}
+                values['line'] = (line['record_ref'].get('locator') or {}).get('line')
                 self.receipts.setdefault(file_ref, []).append((at, values,
                                                                self._ref(line, file_ref, path='time_prefix')))
 
@@ -398,7 +406,14 @@ class Facts:
         detail = {'receipt_clock': values['time_prefix'], 'request_clock': s['clock'],
                   'answer_clock': answer[2]['log_clock'] if answer is not None else None,
                   'camera_minus_phone_s': [low, round(camera_s - s['utc_s'], 3)]}
-        return detail, [evidence, s['evidence']] + ([answer[3]] if answer is not None else [])
+        return detail, [evidence, s['evidence']] + ([answer[3]] if answer is not None else []), camera_s, values['line']
+
+    def camera_near(self, anchor, utc_s):
+        """The anchor of a camera log line at this UTC time: the one of the nearest receipt of its run within
+        RECEIPT_NEAR_S, else the anchor of the run."""
+        near = [(abs(at - utc_s), at, local) for at, local in self._near.get(id(anchor), ())
+                if abs(at - utc_s) <= RECEIPT_NEAR_S]
+        return min(near, key=lambda n: (n[0], n[1]))[2] if near else anchor
 
     def _checked(self, file_ref, timeline):
         """The timeline with each run that follows the phone clock checked against the requests the camera logs in
@@ -416,14 +431,26 @@ class Facts:
                      for p in [self._pair(state, r)] if p is not None]
             if not pairs:
                 continue
-            outside = sum(1 for d, _ in pairs if d['camera_minus_phone_s'][1] < -CLOCK_SETTING_S
+            outside = sum(1 for d, *_ in pairs if d['camera_minus_phone_s'][1] < -CLOCK_SETTING_S
                           or (d['camera_minus_phone_s'][0] is not None and d['camera_minus_phone_s'][0] > 0))
-            check = {'bound_s': [-CLOCK_SETTING_S, 0.0], 'pairs': [d for d, _ in pairs], 'outside': outside}
-            checked[key] = Anchor(value=state.value, origin=state.origin,
-                                  detail={**state.detail, 'receipt_check': check},
-                                  evidence=[*state.evidence, *(e for _, refs in pairs for e in refs)],
-                                  part=state.part, bounded=outside == 0)
+            check = {'bound_s': [-CLOCK_SETTING_S, 0.0], 'pairs': [d for d, *_ in pairs], 'outside': outside}
+            run = checked[key] = Anchor(value=state.value, origin=state.origin,
+                                        detail={**state.detail, 'receipt_check': check},
+                                        evidence=[*state.evidence, *(e for _, refs, *_ in pairs for e in refs)],
+                                        part=state.part, bounded=outside == 0)
+            if run.bounded:             # the lines near each receipt take the bound that pair measured
+                self._near[id(run)] = [(camera_s, self._near_anchor(run, detail, refs, line))
+                                       for detail, refs, camera_s, line in pairs]
         return [(at, checked.get(id(state), state)) for at, state in timeline]
+
+    def _near_anchor(self, run, pair, refs, line):
+        low, high = pair['camera_minus_phone_s']
+        clock = {'follows': PHONE_CLOCK,
+                 'offset_min_s': -CLOCK_SETTING_S if low is None else max(low, -CLOCK_SETTING_S),
+                 'offset_max_s': min(high, 0.0)}
+        return Anchor(value=run.value, origin=run.origin,
+                      detail={**run.detail, 'near_receipt': {**pair, 'within_s': RECEIPT_NEAR_S}},
+                      evidence=[*run.evidence[:1], *refs], part=f'{run.part}_receipt{line}', clock=clock)
 
     def _camera_timeline(self, file_ref):
         """[(byte offset, anchor from there on)] of a camera log file."""

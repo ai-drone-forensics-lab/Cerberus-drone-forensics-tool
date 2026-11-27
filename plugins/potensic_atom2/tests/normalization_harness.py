@@ -86,8 +86,13 @@ def check_basis(b, c):
             or (kind != 'position' and b['coordinate_frame'] is not None):
         bad.append(f'basis {b["basis_ref"]}: kind, unit, time basis and frame do not agree')
     clock, parts = N.BASIS_CLOCK.get(b['key'].split('.')[0], (None, None))
-    check = (d.get('anchor') or {}).get('receipt_check') if isinstance(d, dict) else None
+    anchor = (d.get('anchor') or {}) if isinstance(d, dict) else {}
+    check, near = anchor.get('receipt_check'), anchor.get('near_receipt')
     kept = not (isinstance(check, dict) and check.get('outside'))
+    if clock is not None and isinstance(near, dict):    # the narrower bound a logged request measured close by
+        low, high = near['camera_minus_phone_s']
+        clock = {**clock, 'offset_min_s': clock['offset_min_s'] if low is None else max(low, clock['offset_min_s']),
+                 'offset_max_s': min(high, clock['offset_max_s'])}
     uncertainty = {'clock': clock} if clock is not None and kept and (
         parts is None or any(f'.{p}' in b['key'] for p in parts)) else {}
     if not isinstance(d, dict) or not d.get('description') or not isinstance(d.get('scope'), dict) \

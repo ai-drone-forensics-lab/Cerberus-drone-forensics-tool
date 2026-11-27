@@ -20,10 +20,12 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.11.0'
+NORMALIZATION_VERSION = '0.12.0'
 PHONE_CLOCK = 'phone'           # uncertainty.clock.id of the wall clock of the phone that holds the input
 CLOCK_SETTING_S = 1.0           # the app sets the camera clock to the phone time in whole seconds
 CAMERA_CLOCK_PARTS = ('set_line', 'carried_set')    # anchors of a camera clock set by the app (basis key parts)
+RECEIPT_NEAR_S = 1.0            # a camera log line this near a logged request of the app takes the bound that the
+                                # request and its answer measured (the difference moved by at most 1 s in 9 min)
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
@@ -163,7 +165,9 @@ CAMERA_LOG_UTC = Basis('camera_log_clock', 'time', 's', 'UTC seconds of a line o
                        # after a setting the camera reads the phone time cut to the second it was set to: up to
                        # CLOCK_SETTING_S behind the phone, never ahead. So does a first run that carries a setting
                        # on. Other first runs have no bound, and neither has a run whose own logged requests of the
-                       # app put camera - phone outside the bound (facts.Facts._checked).
+                       # app put camera - phone outside the bound (facts.Facts._checked). A line within
+                       # RECEIPT_NEAR_S of such a request takes the narrower bound that request measured, in a basis
+                       # of its own (part <run>_receipt<line>, definition.anchor.near_receipt).
                        clock=(('follows', PHONE_CLOCK), ('offset_min_s', -CLOCK_SETTING_S), ('offset_max_s', 0.0)),
                        clock_part=CAMERA_CLOCK_PARTS)
 CAMERA_LOCAL = Basis('camera_local', 'position', 'm', 'position of the aircraft the camera logs while a Quick Shot '

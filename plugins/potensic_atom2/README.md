@@ -321,6 +321,15 @@ the app read the answer, so camera - phone lies between receipt - answer and rec
 date but gets no bound, and a later file does not carry it on. On the iOS input the four pairs of 2026-10-14
 give -0.99 .. -0.84, -1.15 .. -0.96, -0.26 .. -0.10 and -0.27 .. -0.08 s, all within the bound.
 
+Within one run the difference moves: by 0.7 to 1.0 s between 13:58 and 14:07 in the carried file, with no
+setting. So a pair is not taken as the offset of its run, but it holds for the camera clock close to it. In a run
+that keeps its bound, a line within 1 s of a paired receipt by the camera clock (`RECEIPT_NEAR_S`) gets a basis of
+its own (`<run part>_receipt<line>` in the key) whose bound is the pair's, cut to -1 .. 0 s:
+`{"follows": "phone", "offset_min_s": receipt - answer, "offset_max_s": receipt - request}`, with the pair in
+`definition.anchor.near_receipt`. The change of mode the camera logs 12 ms after receiving the request of
+13:51:21.498 thus lies 12 to 162 ms after the request on the phone clock, where the run bound alone could not
+place it after it.
+
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
 mapped: it would need the height of the takeoff point above mean sea level, and against `verticalDistance` it

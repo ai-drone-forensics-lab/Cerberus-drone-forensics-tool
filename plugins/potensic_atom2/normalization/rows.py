@@ -113,8 +113,9 @@ def _camera_log_utc(cell, here):
     anchor = _anchor(cell, here.camera_log() if here is not None else None)
     if anchor is not None:
         ms = READERS[cell.target.read](cell.observation['raw_value'])
-        cell.valid(within(cell.target, camera_utc_s(anchor, ms)))
-        cell.anchor = anchor
+        utc_s = camera_utc_s(anchor, ms)
+        cell.valid(within(cell.target, utc_s))
+        cell.anchor = here.camera_near(anchor, utc_s)     # the bound a logged request measured close by, if any
 
 
 DERIVED = {'video_elapsed': _video_elapsed, 'video_utc': _video_utc, 'frame_utc': _frame_utc,

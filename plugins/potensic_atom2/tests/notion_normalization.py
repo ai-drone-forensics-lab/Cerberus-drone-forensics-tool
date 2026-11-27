@@ -12,7 +12,8 @@ BASIS_KEYS = {'basis_ref', 'kind', 'key', 'unit', 'time_basis', 'coordinate_fram
 # uncertainty.clock of a time basis (spec 4.3), by basis name: (clock entry, parts of the key one of which it needs,
 # or None). Every app log entry reads the phone clock; the camera log after a setting reads it cut to whole seconds,
 # and so does the first run of a log that carries on the setting of the log before it in the same folder. A camera
-# run whose logged requests of the app (anchor.receipt_check) fall outside the bound has none.
+# run whose logged requests of the app (anchor.receipt_check) fall outside the bound has none; a line within 1 s of
+# such a request (anchor.near_receipt) has the narrower bound that request measured.
 BASIS_CLOCK = {
     'entry_clock': ({'id': 'phone'}, None),
     'camera_log_clock': ({'follows': 'phone', 'offset_min_s': -1.0, 'offset_max_s': 0.0}, ('set_line', 'carried_set')),
