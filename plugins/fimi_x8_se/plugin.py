@@ -1,0 +1,32 @@
+"""FIMI X8 SE 2022 V2 profiles for the Cerberus parser registry."""
+
+from cerberus_engine.plugin_runtime.contracts import DetectionBinding, ExtractionDefinition, PluginSpec
+
+from .aircraft import decode_blackbox
+from .mobile import get_mobile_plugins
+from .sd_media import decode_sd_media
+
+
+def _aircraft_profile(name, artifact_key, decoder, record_kind):
+    return PluginSpec(
+        plugin_id="fimi_x8_se",
+        plugin_version="1",
+        profile_key="fimi.x8_se_2022_v2.aircraft." + name,
+        profile_version="1",
+        parser_ruleset_version="fimi-" + name + "-v1",
+        output_contract_version="cerberus-parsed-record-draft-v1",
+        extractions=(
+            ExtractionDefinition("primary", "decoder-v1", record_kind, file_decoder=decoder),
+        ),
+        detection_bindings=(
+            DetectionBinding(artifact_key, None, aircraft_model="X8 SE 2022 V2", manufacturer="FIMI"),
+        ),
+    )
+
+
+def get_plugins():
+    return (
+        _aircraft_profile("blackbox", "FIM01", decode_blackbox, "box_frame"),
+        _aircraft_profile("sd_media", "FIM08", decode_sd_media, "media_file"),
+        *get_mobile_plugins(),
+    )

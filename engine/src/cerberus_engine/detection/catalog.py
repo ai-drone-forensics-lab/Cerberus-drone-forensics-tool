@@ -19,7 +19,7 @@ from datetime import datetime, time
 from fnmatch import fnmatchcase
 from functools import lru_cache, partial, reduce
 from io import BytesIO
-from itertools import accumulate
+from itertools import accumulate, islice
 from operator import xor
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from struct import Struct
@@ -31,6 +31,7 @@ import yaml
 from yaml import events
 
 from ..evidence.readers import _open_local
+from ..formats import fimi_fd
 from .catalog_probes import formats_for, media_format, probe_for, signature_for
 from .catalog_types import Artifact, CatalogProfile
 from .format_rules import BytePattern, FormatRule, FrameLayout, FrameTerminal, VersionField
@@ -4158,51 +4159,8 @@ def _aircraft_media(context: DetectionContext, probe: FormatProbe) -> FormatProb
 
 
 
-_FIMI_PROTECTED_SAMPLE_BYTES = 64 * 1024
-_FIMI_PROTECTED_SAMPLE_FRAMES = 8
-_FIMI_FD_KEYS = {
-    "playback": bytes.fromhex("b3a4f6e234212911"),
-    "sdk": bytes.fromhex("b1a9c63234914957"),
-}
-_FIMI_PLAYBACK_MINIMUM_BYTES = {
-    b"\x0e\x05": 23,
-    b"\x0c\x01": 33,
-    b"\x0c\x02": 50,
-    b"\x0c\x03": 21,
-    b"\x0c\x04": 36,
-    b"\x0c\x06": 36,
-    b"\x0b\x02": 28,
-    b"\x0b\x12": 21,
-}
-_FIMI_PLAYBACK_FIXED_MESSAGES = frozenset({b"\x0e\x05", b"\x0b\x12"})
-_FIMI_FC_LENGTHS = {b"\x0a\x30": 77, b"\x0a\x31": 64, b"\x0a\x32": 104}
-_FIMI_PROTECTED_VERSIONS = {"android": "fd-block-v44", "ios": "fd-block-ios-1"}
-_FIMI_SETTINGS_KEYS = {
-    "android": ("data.gpsTimestamp", "startupTime", "time"),
-    "ios": ("gpsTimestamp", "startupTime"),
-}
 _FIMI_ANDROID_SDK_LOG = "cache/fimilogger/x8se2022/box/*/*"
 _FIMI_IOS_SDK_LOG = "documents/uavx8sdk/flightlog/*/*/*"
-
-
-def _fimi_reject_json_constant(_value: str) -> None:
-    raise ValueError("A non-JSON constant was found.")
-
-
-def _fimi_protected_shape(kind: str, payload: bytes) -> bool:
-    if kind == "playback":
-        message = payload[16:18]
-        minimum = _FIMI_PLAYBACK_MINIMUM_BYTES.get(message)
-        return (payload.startswith(b"\xfe") and minimum is not None and len(payload) >= minimum
-                and (message not in _FIMI_PLAYBACK_FIXED_MESSAGES or len(payload) == minimum))
-    if kind == "setting":
-        try:
-            return isinstance(json.loads(payload.decode("utf-8-sig"), parse_constant=_fimi_reject_json_constant), dict)
-        except (ValueError, RecursionError):
-            return False
-    if kind == "fc":
-        return _FIMI_FC_LENGTHS.get(payload[:2]) == len(payload)
-    return payload.startswith(b"\x0e\x05") and len(payload) == 19
 
 
 def _fimi_protected_signature(kind: str, prefix: bytes) -> bool:
@@ -4217,102 +4175,109 @@ def _fimi_protected_signature(kind: str, prefix: bytes) -> bool:
     return length in {27, 75, 83, 115}
 
 
+_FIMI_PROTECTED_SAMPLE_BYTES = 64 * 1024
+_FIMI_PROTECTED_SAMPLE_FRAMES = 8
+_FIMI_PLAYBACK_MINIMUM_BYTES = {
+    b"\x0e\x05": 23,
+    b"\x0c\x01": 33,
+    b"\x0c\x02": 50,
+    b"\x0c\x03": 21,
+    b"\x0c\x04": 36,
+    b"\x0c\x06": 36,
+    b"\x0b\x02": 28,
+    b"\x0b\x12": 21,
+}
+_FIMI_PLAYBACK_FIXED_MESSAGES = frozenset({b"\x0e\x05", b"\x0b\x12"})
+_FIMI_PROTECTED_VERSIONS = {"android": "fd-block-v44", "ios": "fd-block-ios-1"}
+_FIMI_SETTINGS_KEYS = {
+    "android": ("data.gpsTimestamp", "startupTime", "time"),
+    "ios": ("gpsTimestamp", "startupTime"),
+}
+
+
+def _fimi_protected_playback_shape(frame: bytes) -> bool:
+    message = frame[24:26]
+    minimum = _FIMI_PLAYBACK_MINIMUM_BYTES.get(message)
+    body_length = len(frame) - 8
+    return (minimum is not None and body_length >= minimum
+            and (message not in _FIMI_PLAYBACK_FIXED_MESSAGES or body_length == minimum))
+
+
+class _FimiSampleLimitReached(Exception):
+    pass
+
+
+class _FimiSampleReader:
+    def __init__(self, stream: BinaryIO, size: int):
+        self.stream = stream
+        self.limited = size > _FIMI_PROTECTED_SAMPLE_BYTES
+        self.bytes_read = 0
+        self.short_read = False
+
+    def read(self, size: int) -> bytes:
+        if self.limited and self.bytes_read + size > _FIMI_PROTECTED_SAMPLE_BYTES:
+            raise _FimiSampleLimitReached
+        data = self.stream.read(size)
+        self.bytes_read += len(data)
+        self.short_read = len(data) != size
+        return data
+
+
 def _fimi_protected_log_probe(platform: str, kind: str) -> Callable[[BinaryIO, Path], FormatProbe]:
-    playback = kind == "playback"
-    length_start, header_size = (2, 8) if playback else (1, 3)
-    prefix_size = length_start + 2
-    key = _FIMI_FD_KEYS["playback" if playback else "sdk"]
-    settings = settings_probe(*_FIMI_SETTINGS_KEYS[platform]) if kind == "setting" else None
+    """Verify the wire format; the catalog checks the acquisition independently."""
+    version = _FIMI_PROTECTED_VERSIONS[platform]
+    if kind not in {"playback", "relay", "fc", "setting"}:
+        raise ValueError(f"Unsupported protected FIMI log probe: {kind}")
+    check_settings = settings_probe(*_FIMI_SETTINGS_KEYS[platform]) if kind == "setting" else None
 
     def probe(stream: BinaryIO, path: Path) -> FormatProbe:
         size = stream.seek(0, 2)
         stream.seek(0)
-        sample = stream.read(_FIMI_PROTECTED_SAMPLE_BYTES)
-        if not sample.startswith(b"\xfd"):
+        if stream.read(1) != b"\xfd":
             basis = "The mobile log is empty." if not size else "No outer FD record was found."
             return FormatProbe(None, None, "unknown", basis, details={"condition_structure_match": False})
+        stream.seek(0)
+        sample = _FimiSampleReader(stream, size)
+        verified = []
+        stop = None
+        failure = None
         try:
-            from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
-            from cryptography.hazmat.primitives.ciphers import Cipher, modes
-            from cryptography.hazmat.primitives.padding import PKCS7
+            frames = fimi_fd.decode_log(sample, kind, platform=platform, key=fimi_fd.format_key(platform, kind))
+            for frame in islice(frames, _FIMI_PROTECTED_SAMPLE_FRAMES):
+                if frame.passthrough:
+                    continue
+                if kind == "playback" and not _fimi_protected_playback_shape(frame.decoded_bytes):
+                    continue
+                if check_settings is not None:
+                    settings = check_settings(BytesIO(frame.decoded_bytes), path)
+                    if settings.status != "identified":
+                        continue
+                verified.append({"offset": frame.original_offset, "length": frame.original_length})
+        except _FimiSampleLimitReached:
+            stop = "byte_limit"
+        except fimi_fd.FlightLogDecodeError as error:
+            stop = "truncated_record" if sample.short_read else "record_not_verified"
+            failure = {"record_index": error.record_index, "offset": error.offset}
         except ImportError:
             return FormatProbe("binary", None, "pending", "The protected mobile log decoder is unavailable.",
-                               details={"hold_kind": "protected_decoder_unavailable", "condition_structure_match": False})
-
-        cipher = Cipher(TripleDES(key * 3), modes.ECB())
-        verified = []
-        offset = checked_until = 0
-        failure = None
-        for record_index in range(_FIMI_PROTECTED_SAMPLE_FRAMES):
-            if offset == size:
-                break
-            prefix_end = offset + prefix_size
-            if len(sample) < size and prefix_end > len(sample):
-                break
-            prefix = sample[offset:prefix_end]
-            checked_until = offset + len(prefix)
-            if len(prefix) < prefix_size:
-                failure = "truncated_record"
-                break
-            length = int.from_bytes(prefix[length_start:], "little")
-            terminal = playback and prefix.startswith(b"\xfd\x01")
-            if (not prefix.startswith(b"\xfd") or (playback and prefix[1] not in (0, 1))
-                    or (length != 12 if terminal else length < header_size)):
-                failure = "record_not_verified"
-                break
-            end = offset + length
-            if len(sample) < size and end > len(sample):
-                break
-            checked_until = min(end, len(sample))
-            if end > len(sample):
-                failure = "truncated_record"
-                break
-            if terminal:
-                if end < len(sample):
-                    checked_until += 1
-                    failure = "record_not_verified"
-                break
-            encrypted = sample[offset + header_size:end]
-            try:
-                if len(encrypted) < 8 or len(encrypted) % 8:
-                    raise ValueError("Invalid ciphertext block length.")
-                decryptor = cipher.decryptor()
-                padded = decryptor.update(encrypted) + decryptor.finalize()
-                unpadder = PKCS7(64).unpadder()
-                payload = unpadder.update(padded) + unpadder.finalize()
-                encryptor = cipher.encryptor()
-                if encryptor.update(padded) + encryptor.finalize() != encrypted:
-                    raise ValueError("The ciphertext round trip differs.")
-                if kind == "playback":
-                    # Check the FE envelope before testing for a supported message.
-                    if len(payload) < 18 or not payload.startswith(b"\xfe") or (
-                        payload[16:18] == b"\x0e\x05" and len(payload) != 23
-                    ):
-                        raise ValueError("The playback payload has an invalid layout.")
-                elif not _fimi_protected_shape(kind, payload):
-                    raise ValueError("The protected payload has an invalid layout.")
-            except ValueError:
-                failure = "record_not_verified"
-                break
-            if ((not playback or _fimi_protected_shape(kind, payload))
-                    and (settings is None or settings(BytesIO(payload), path).status == "identified")):
-                verified.append({"offset": offset, "length": length})
-            offset = end
+                               details={"hold_kind": "protected_decoder_unavailable",
+                                        "condition_structure_match": False})
 
         details = {
             "condition_structure_match": bool(verified),
-            "checked_until": checked_until,
-            "sample_limited": failure is None and checked_until < size,
+            "checked_until": sample.bytes_read,
+            "sample_limited": stop == "byte_limit" or (stop is None and sample.bytes_read < size),
             "verified_record_ranges": verified,
         }
-        if failure:
-            details["unverified_record"] = {"record_index": record_index, "offset": offset, "reason": failure}
-            if failure == "truncated_record":
+        if failure is not None:
+            details["unverified_record"] = {**failure, "reason": stop}
+            if stop == "truncated_record":
                 return FormatProbe("binary", None, "invalid", "An outer FD record is truncated.", details=details)
-            return FormatProbe(None, None, "unknown", "A sampled FD record failed protected validation.", details=details)
+            return FormatProbe(None, None, "unknown", "A sampled FD record failed protected validation.",
+                               details=details)
         if verified:
             details.update(native_log_kind=kind, protection_state="confirmed")
-            return FormatProbe("binary", _FIMI_PROTECTED_VERSIONS[platform], "identified",
+            return FormatProbe("binary", version, "identified",
                                "Sampled protected records decode to a supported message layout.", details=details)
         return FormatProbe(None, None, "unknown", "No supported protected message was verified.", details=details)
 

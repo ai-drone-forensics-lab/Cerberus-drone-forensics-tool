@@ -1,0 +1,493 @@
+"""Prepare FIMI result rows for Common."""
+
+from collections import Counter, defaultdict
+from hashlib import sha256
+from math import isfinite
+
+from .mapping import _condition, _layout_evidence_matches
+from .mapping_rules import MAPPING_VERSION, PROFILE_PREFIX, RECORD_KINDS, RULES
+from .normalization import (
+    BOX_ATTITUDE, BOX_POSITION, FC_HOME, GEO_FIELDS, HOME_POINT, LINKS, NATIVE_HEIGHT_ROWS, NATIVE_TRACK_ROWS, VERSION,
+    _basis, _box_file_session_key, _box_ground_speed, _check_observation, _group, _height, _identity, _number,
+    _original_order_known, _position, _profile_confirmed, _reference, _snapshot_fields, _source_location,
+    _valid_observation_layout,
+)
+
+
+LEGACY_NORMALIZATION_VERSION = "fimi-x8-se-2022-v2-normalization-4"
+_CONFIRMED_STATUSES = frozenset(("valid", "preserved"))
+_NORMALIZED_STATUSES = _CONFIRMED_STATUSES | {"unavailable", "not_recorded", "source_null"}
+_BASIS_LINKS = ("time_basis_ref", "pos_basis_ref", "height_basis_ref")
+
+
+_DIRECT = {
+    **{column: ("behavior", column) for column in (
+        "flight_mode", "flight_state", "flight_substate", "flight_task", "motor_state",
+        "tracking_state", "target_detection_state",
+    )},
+    "target_bbox": ("behavior", "target_bbox_json"),
+    "motor_rpm": ("behavior", "motor_rpm_json"),
+    "warning_event": ("behavior", "warning_events_json"),
+    **{column: ("control", column) for column in (
+        "command_state", "flight_action", "control_source", "control_aileron", "control_elevator",
+        "control_throttle", "control_rudder",
+    )},
+    **{column: ("media", column) for column in ("file_name", "file_path", "media_type")},
+    "aircraft_sn": ("aircraft", "serial_number"),
+    "app_id": ("app_info", "app_id"),
+    "account_email": ("app_info", "account_email"),
+    "raw_position_status": ("time_position", "position_status"),
+    "raw_satellite_count": ("time_position", "satellite_count"),
+}
+_BOX_PHYSICAL = {
+    "roll": ("roll_deg", "deg", None, None),
+    "pitch": ("pitch_deg", "deg", None, None),
+    "yaw": ("yaw_deg", "deg", "reference", "true_north"),
+    "heading": ("heading_deg", "deg", "reference", "magnetic_north"),
+    "vertical_speed": ("vertical_speed_m_s", "m/s", "axis", "up"),
+    "velocity_x": ("velocity_x_m_s", "m/s", "axis", "north"),
+    "velocity_y": ("velocity_y_m_s", "m/s", "axis", "east"),
+    "velocity_z": ("velocity_z_m_s", "m/s", "axis", "down"),
+}
+_RC = frozenset(("control_aileron", "control_elevator", "control_throttle", "control_rudder"))
+_GEOMETRY = frozenset((*GEO_FIELDS, "raw_altitude"))
+_POSITION_COLUMNS = ("latitude_deg", "longitude_deg")
+_HEIGHT_COLUMNS = ("height_m", "height_ref")
+_SPATIAL_COLUMNS = frozenset((*_POSITION_COLUMNS, *_HEIGHT_COLUMNS))
+_DIAGNOSTIC_CONTEXT = ("datum_status", "coordinate_role", "origin_status", "height_kind")
+
+
+def _native_value(value):
+    if isinstance(value, list):
+        return all(_native_value(component) for component in value)
+    return type(value) in (str, int, bool) or (type(value) is float and isfinite(value))
+
+
+def _semantic_values(observation, name):
+    for item in (observation, *observation["source_fields"]):
+        value = item.get("source_semantics", {}).get(name)
+        if value is not None:
+            yield value
+
+
+def _matches_semantics(observation, name, expected):
+    return all(value == expected for value in _semantic_values(observation, name))
+
+
+def _direct_basis(row, kind):
+    source, file = _identity(row["record_ref"]["locator"])
+    scope = {"profile_id": row["profile_id"], "profile_revision": row["profile_revision"],
+             "platform": row["platform"], "source_input_ref": source, "source_file_ref": file}
+    evidence = {"source_input_ref": source, "source_file_ref": file}
+    if kind == "height":
+        return _basis("height", "m", {
+            "description": "FIMI BOX relative altitude in metres above the takeoff origin",
+            "origin_kind": "takeoff", "axis": "up", "scope": scope, "evidence_refs": [evidence],
+        })
+    return _basis("position", "deg", {
+        "description": "FIMI profile with explicit WGS84 decimal-degree coordinate metadata",
+        "crs": "EPSG:4326", "scope": scope, "evidence_refs": [evidence],
+    }, coordinate_frame="WGS84")
+
+
+def _direct_value(row, observation):
+    common = observation["common_field"]
+    value = observation["raw_value"]
+    if observation["raw_value_encoding"] != "native" or not _native_value(value):
+        return None
+    if common in _DIRECT:
+        table, column = _DIRECT[common]
+        if common == "raw_satellite_count":
+            return (table, column, value, "valid", "count", None) if type(value) is int and value >= 0 else None
+        if common in _RC:
+            if row["platform"] == "aircraft" and not -1 <= value <= 1:
+                return None
+            return table, column, value, "valid", None, None
+        if common == "motor_rpm":
+            if not _matches_semantics(observation, "unit", "rpm") or any(part < 0 for part in value):
+                return None
+            return table, column, value, "valid", "rpm", None
+        return table, column, value, "preserved", None, None
+    if common in _BOX_PHYSICAL and row["platform"] == "aircraft":
+        column, unit, qualifier, expected = _BOX_PHYSICAL[common]
+        if (_matches_semantics(observation, "unit", unit)
+                and (qualifier is None or _matches_semantics(observation, qualifier, expected))):
+            return "behavior", column, value, "valid", unit, None
+    if common in GEO_FIELDS:
+        if observation["role"] == f"{HOME_POINT}.{common}":
+            return None
+        layout = row["record_ref"]["structure"]["record_structure"]
+        if row["platform"] == "aircraft" and layout != BOX_POSITION:
+            return None
+        result = _position(row, observation, media=False)
+        if result.direct:
+            return "time_position", result.column, result.value, "valid", "deg", "position"
+    if common == "raw_altitude" and row["platform"] == "aircraft":
+        if row["record_ref"]["structure"]["record_structure"] != BOX_ATTITUDE:
+            return None
+        result = _height(row, observation, relative=True)
+        if result.direct and _matches_semantics(observation, "reference", "takeoff"):
+            return "time_position", "height_m", result.value, "valid", "m", "height"
+    return None
+
+
+def _quality(row, index, observation, status, unit, basis):
+    semantics = {
+        item["field_path"]: {key: value for key, value in item.get("source_semantics", {}).items()
+                             if key not in ("raw_bytes_base64", "raw_bytes_hex")}
+        for item in observation["source_fields"]
+    }
+    context = {"mapping_condition_id": observation["mapping_condition_id"],
+               "source_semantics": semantics}
+    if observation["context_refs"]:
+        context["context_refs"] = observation["context_refs"]
+    if observation["common_field"] in _RC:
+        context["raw_scale"] = "box_stick" if row["platform"] == "aircraft" else "mode1_channel"
+    return {
+        "status": status, "unit": unit, "time_basis": None,
+        "coordinate_frame": basis["coordinate_frame"] if basis else None,
+        "basis_refs": [basis["basis_ref"]] if basis else [],
+        "rule_id": observation["mapping_rule_id"],
+        "source_refs": [_reference(row, pointer=f"/observations/{index}",
+                                   observation=observation["observation_id"])],
+        "context": context, "reason_code": None,
+    }
+
+
+def _result(row, table, role, occurrence):
+    links = dict.fromkeys(LINKS)
+    links["session_key"] = _box_file_session_key(row, table) or row["record_ref"].get("session_id")
+    return {
+        "table": table, "occurrence": occurrence, "observation_role": role, "values": {}, "quality": {},
+        "links": links, "source_location": _source_location(row), "bases": [],
+    }
+
+
+def _normalized_group(row, result):
+    for quality in result["quality"].values():
+        for source in quality["source_refs"]:
+            pointer = source.get("path", "")
+            if isinstance(pointer, str) and pointer.startswith("/observations/"):
+                index = pointer.removeprefix("/observations/")
+                if (index.isascii() and index.isdecimal() and int(index) < len(row["observations"])
+                        and source.get("record_id") == row["record_ref"]["record_id"]):
+                    return _group(row["observations"][int(index)])
+    return None
+
+
+def _position_group(row, quality, column):
+    common = f"raw_{column.removesuffix('_deg')}"
+    for source in quality[column]["source_refs"]:
+        pointer = source.get("path")
+        if (source.get("record_id") != row["record_ref"]["record_id"] or source.get("run_id") != row["run_id"]
+                or not isinstance(pointer, str) or not pointer.startswith("/observations/")):
+            continue
+        index = pointer.removeprefix("/observations/")
+        if not index.isascii() or not index.isdecimal() or len(index) > 12 or int(index) >= len(row["observations"]):
+            continue
+        item = row["observations"][int(index)]
+        if item["common_field"] == common and item["observation_id"] == source.get("observation_id"):
+            return _group(item)
+    return None
+
+
+def _confirmed_clock_context(context):
+    if not isinstance(context, dict):
+        raise ValueError("A FIMI clock quality context must be an object.")
+    utc = context.get("app_record_time_utc_s")
+    evidence = context.get("app_record_time_evidence")
+    basis_key = evidence.get("key") if isinstance(evidence, dict) else None
+    confirmed = (context.get("app_record_time_status") == "confirmed"
+                 and type(utc) in (int, float) and _native_value(utc)
+                 and context.get("app_record_time_basis") == "app_record"
+                 and isinstance(basis_key, str) and bool(basis_key)
+                 and context.get("app_record_time_reason_code") is None)
+    projected = (context.copy() if confirmed else {
+        key: value for key, value in context.items() if not key.startswith("app_record_time_")
+    })
+    fimi = projected.get("fimi")
+    if fimi is not None and not isinstance(fimi, dict):
+        raise ValueError("A FIMI projected clock context must be an object.")
+    if fimi is not None and "sample_time_abs" in fimi:
+        sample = fimi["sample_time_abs"]
+        if not (confirmed and isinstance(sample, dict) and sample.get("norm_status") == "confirmed"
+                and sample.get("value") == utc and sample.get("basis_id") == basis_key
+                and sample.get("time_basis") == "app_record"):
+            remaining = {key: value for key, value in fimi.items() if key != "sample_time_abs"}
+            if remaining:
+                projected["fimi"] = remaining
+            else:
+                projected.pop("fimi")
+    return projected
+
+
+def _project_normalized(item, legacy):
+    if legacy:
+        return {**item, "values": dict(item["values"]), "quality": dict(item["quality"]),
+                "links": dict(item["links"]), "bases": []}
+    values, quality = {}, {}
+    if (not isinstance(item["values"], dict) or not isinstance(item["quality"], dict)
+            or item["values"].keys() != item["quality"].keys()):
+        raise ValueError("A FIMI result must provide quality for each value column.")
+    for column, value in item["values"].items():
+        info = item["quality"][column]
+        status = info["status"]
+        if status not in _NORMALIZED_STATUSES:
+            raise ValueError("A FIMI result has an invalid value status.")
+        if (value is None or status not in _CONFIRMED_STATUSES) and column not in _SPATIAL_COLUMNS:
+            continue
+        values[column] = value
+        context = info["context"]
+        quality[column] = ({**info, "context": _confirmed_clock_context(context)}
+                           if column == "log_elapsed_s" else info)
+
+    if not values:
+        return None
+
+    basis_refs = {reference for info in quality.values() for reference in info["basis_refs"]}
+    links = dict(item["links"])
+    for name in _BASIS_LINKS:
+        if links[name] not in basis_refs:
+            links[name] = None
+    return {**item, "values": values, "quality": quality, "links": links, "bases": []}
+
+
+def _verified_number(values, quality, column, basis_ref, unit, *, limit=None, frame=None):
+    value = _number(values.get(column))
+    info = quality.get(column, {})
+    return (value is not None and (limit is None or -limit <= value <= limit)
+            and info.get("status") in _CONFIRMED_STATUSES and info.get("unit") == unit
+            and info.get("coordinate_frame") == frame and basis_ref in info.get("basis_refs", ()))
+
+
+def _withhold_spatial(values, quality, columns, reason):
+    for column in columns:
+        if column not in values:
+            continue
+        info = quality[column]
+        status = info.get("status")
+        context = info.get("context", {})
+        if values[column] is not None or status not in ("unavailable", "source_null", "not_recorded"):
+            status = "unavailable"
+        values[column] = None
+        quality[column] = {**info, "status": status, "coordinate_frame": None, "basis_refs": [],
+                           "context": {key: context[key] for key in _DIAGNOSTIC_CONTEXT if key in context},
+                           "reason_code": (info.get("reason_code") or reason) if status == "unavailable" else None}
+
+
+def _source_only_basis(row, result, definition, layouts):
+    scope = definition.get("scope", {})
+    ref = row["record_ref"]
+    structure = ref["structure"].get("record_structure")
+    source = _identity(ref["locator"])
+    return (isinstance(scope, dict) and row["normalization"]["version"] == VERSION and structure in layouts
+            and _original_order_known(row) and definition.get("source_only") is True and source is not None
+            and source == (scope.get("source_input_ref"), scope.get("source_file_ref"))
+            and (row["profile_id"], row["profile_revision"], structure, result["observation_role"])
+            == (scope.get("profile_id"), scope.get("profile_revision"), scope.get("record_structure"),
+                scope.get("observation_role")))
+
+
+def _project_spatial(row, result, definitions):
+    values, quality, links = (result[name] for name in ("values", "quality", "links"))
+    home = result["observation_role"] == HOME_POINT
+    spatial = _SPATIAL_COLUMNS & values.keys()
+    if not spatial:
+        return None if home else result
+    direct = {basis["basis_ref"]: basis for basis in result["bases"]}
+    if spatial.intersection(_POSITION_COLUMNS):
+        basis_ref = links.get("pos_basis_ref")
+        basis = direct.get(basis_ref) or definitions.get(basis_ref, {})
+        frame = basis.get("coordinate_frame")
+        definition = basis.get("definition", {})
+        if frame == "GNSS_NATIVE":
+            native_layouts = (BOX_POSITION, FC_HOME) if home else NATIVE_TRACK_ROWS
+            eligible = (definition.get("datum_status") == "unconfirmed"
+                        and _source_only_basis(row, result, definition, native_layouts)
+                        and all(quality.get(column, {}).get("status") == "preserved" for column in _POSITION_COLUMNS))
+        else:
+            eligible = frame == "WGS84" and definition.get("crs") == "EPSG:4326"
+        if (not eligible or basis.get("kind") != "position" or basis.get("unit") != "deg"
+                or not all(_verified_number(values, quality, column, basis_ref, "deg", limit=limit, frame=frame)
+                           for column, limit in zip(_POSITION_COLUMNS, (90, 180), strict=True))):
+            _withhold_spatial(values, quality, _POSITION_COLUMNS, "FIMI_POSITION_DATUM_UNCONFIRMED")
+        else:
+            latitude, longitude = (_position_group(row, quality, column) for column in _POSITION_COLUMNS)
+            if latitude is None or latitude != longitude or latitude[0] != result["observation_role"]:
+                _withhold_spatial(values, quality, _POSITION_COLUMNS, "FIMI_PAIRED_COORDINATE_UNAVAILABLE")
+    if home and any(values.get(column) is None for column in _POSITION_COLUMNS):
+        return None
+    if spatial.intersection(_HEIGHT_COLUMNS):
+        basis_ref = links.get("height_basis_ref")
+        basis = direct.get(basis_ref) or definitions.get(basis_ref, {})
+        definition = basis.get("definition", {})
+        if values.get("height_ref") == "unknown":
+            eligible = (definition.get("origin_status") == "unconfirmed"
+                        and _source_only_basis(row, result, definition, NATIVE_HEIGHT_ROWS)
+                        and quality.get("height_m", {}).get("status") == "preserved")
+        else:
+            eligible = (values.get("height_ref") == "takeoff_relative" and definition.get("origin_kind") == "takeoff"
+                        and definition.get("axis") == "up")
+        if (not eligible or basis.get("kind") != "height" or basis.get("unit") != "m"
+                or quality.get("height_ref", {}).get("status") not in _CONFIRMED_STATUSES
+                or basis_ref not in quality.get("height_ref", {}).get("basis_refs", ())
+                or not _verified_number(values, quality, "height_m", basis_ref, "m")):
+            _withhold_spatial(values, quality, _HEIGHT_COLUMNS, "FIMI_HEIGHT_DATUM_UNCONFIRMED")
+    if all(value is None for value in values.values()):
+        return None
+    referenced = {reference for info in quality.values() for reference in info.get("basis_refs", ())}
+    for key in ("pos_basis_ref", "height_basis_ref"):
+        if links.get(key) is not None and links[key] not in referenced:
+            links[key] = None
+    result["bases"] = [basis for ref, basis in direct.items() if ref in referenced]
+    return result
+
+
+def _projected_results(row, results):
+    definitions = {basis["basis_ref"]: basis for basis in row["normalization"]["bases"]}
+    return [projected for item in results if (projected := _project_spatial(row, item, definitions)) is not None]
+
+
+def _append_column(result, column, value, quality, basis):
+    result["values"][column] = value
+    result["quality"][column] = quality
+    if basis:
+        link = {"position": "pos_basis_ref", "height": "height_basis_ref"}[basis["kind"]]
+        if basis not in result["bases"]:
+            result["bases"].append(basis)
+        result["links"][link] = basis["basis_ref"]
+    if column == "height_m" and basis:
+        result["values"]["height_ref"] = "takeoff_relative"
+        result["quality"]["height_ref"] = {**quality, "unit": None}
+
+
+def _control_role(result):
+    values = result["values"]
+    if "event_role" in values:
+        return
+    quality = result["quality"]
+    channels = [quality[column] for column in values if column in _RC]
+    if channels:
+        role, evidence = "control_input", channels
+    elif "command_state" in values:
+        role, evidence = "command_state", [quality["command_state"]]
+    else:
+        return
+    values["event_role"] = role
+    quality["event_role"] = {
+        **evidence[0], "status": "valid", "unit": None,
+        "source_refs": [source for item in evidence for source in item["source_refs"]],
+        "context": {"role": role},
+    }
+
+
+def _box_horizontal_speed(row, result, columns):
+    structure = row["record_ref"]["structure"]
+    column = "horizontal_speed_m_s"
+    if (row["platform"] != "aircraft" or structure.get("record_structure") not in (BOX_POSITION, BOX_ATTITUDE)
+            or structure.get("checksum_status") != "verified" or column in result["values"]
+            or not {"velocity_x_m_s", "velocity_y_m_s"} <= columns.keys()):
+        return
+    observations = {columns[name][2]["common_field"]: [columns[name][1:]]
+                    for name in ("velocity_x_m_s", "velocity_y_m_s")}
+    measured = _box_ground_speed(row, observations, _snapshot_fields(row))
+    if measured is not None:
+        speed, references, context = measured
+        _append_column(result, column, speed, {
+            "status": "valid", "unit": "m/s", "time_basis": None, "coordinate_frame": None, "basis_refs": [],
+            "rule_id": "fimi.normalize.box_horizontal_speed", "source_refs": references,
+            "context": context, "reason_code": None,
+        }, None)
+
+
+def _project_direct(row):
+    profile_id = row["profile_id"].removeprefix(f"{PROFILE_PREFIX}.")
+    ref = row["record_ref"]
+    layout = ref["structure"].get("record_structure")
+    rules = RULES[profile_id].get(layout, ())
+    if not rules or ref["record_kind"] != RECORD_KINDS[layout]:
+        return {}
+    inputs = _snapshot_fields(row)
+    if not _layout_evidence_matches(ref["structure"], profile_id, row["platform"], inputs):
+        return {}
+    row_revision = sha256(layout.encode("utf-8")).hexdigest()[:12]
+    counts = Counter(observation["observation_id"] for observation in row["observations"])
+    relevant = defaultdict(list)
+    for rule in rules:
+        relevant[rule.common_field, rule.role or f"{ref['record_kind']}.{rule.common_field}"].append(rule)
+    grouped = defaultdict(list)
+    for index, observation in enumerate(row["observations"]):
+        common = observation["common_field"]
+        if common not in _DIRECT and common not in _BOX_PHYSICAL and common not in _GEOMETRY:
+            continue
+        candidates = relevant.get((common, observation["role"]), ())
+        if not candidates or observation["presence"] != "present" or counts[observation["observation_id"]] != 1:
+            continue
+        rule_id = f"{MAPPING_VERSION}.{profile_id}.{row_revision}.{common}"
+        if (observation["mapping_rule_id"] != rule_id or _check_observation(observation, inputs)
+                or not any(observation["mapping_condition_id"] == f"{rule_id}.{rule.condition or 'verified_structure'}"
+                           and _valid_observation_layout((rule,), observation)
+                           and _condition(rule, ref, row["platform"], inputs) for rule in candidates)):
+            continue
+        direct = _direct_value(row, observation)
+        if direct is None:
+            continue
+        table, column, *value = direct
+        siblings = grouped[table, _group(observation)]
+        if not siblings or column in siblings[-1]:
+            siblings.append({})
+        siblings[-1][column] = value, index, observation
+    return grouped
+
+
+def project_results(row: dict) -> list[dict]:
+    """Combine verified source observations with normalized results."""
+    normalization = row["normalization"]
+    records = normalization["records"] if normalization["status"] != "failed" else ()
+    legacy = normalization["version"] == LEGACY_NORMALIZATION_VERSION
+    results = []
+    for item in records:
+        result = _project_normalized(item, legacy)
+        if result is not None:
+            box_key = _box_file_session_key(row, result["table"])
+            if box_key is not None:
+                result["links"]["session_key"] = box_key
+            results.append(result)
+    if (not row["observations"] or row["mapping_version"] != MAPPING_VERSION
+            or row["mapping_status"] not in ("mapped", "partial")
+            or row["parsed_snapshot"]["parse_status"] not in ("ok", "partial")
+            or not _profile_confirmed(row) or not _original_order_known(row)
+            or _identity(row["record_ref"]["locator"]) is None):
+        return _projected_results(row, results)
+    direct = _project_direct(row)
+    normalized = defaultdict(list)
+    occurrences = defaultdict(int)
+    for result in results:
+        table = result["table"]
+        normalized[table, _normalized_group(row, result)].append(result)
+        occurrences[table] = max(occurrences[table], result["occurrence"] + 1)
+
+    for (table, group), siblings in direct.items():
+        for sibling_index, columns in enumerate(siblings):
+            if "latitude_deg" not in columns or "longitude_deg" not in columns:
+                columns.pop("latitude_deg", None)
+                columns.pop("longitude_deg", None)
+            if not columns:
+                continue
+            candidates = normalized[table, group]
+            result = candidates[sibling_index] if sibling_index < len(candidates) else None
+            if result is None:
+                result = _result(row, table, group[0], occurrences[table])
+                occurrences[table] += 1
+                results.append(result)
+            for column, ((value, status, unit, kind), index, observation) in columns.items():
+                if result["values"].get(column) is not None:
+                    continue
+                basis = _direct_basis(row, kind) if kind else None
+                quality = _quality(row, index, observation, status, unit, basis)
+                _append_column(result, column, value, quality, basis)
+            if table == "behavior" and normalization["version"] != VERSION:
+                _box_horizontal_speed(row, result, columns)
+            if table == "control":
+                _control_role(result)
+    return _projected_results(row, results)
