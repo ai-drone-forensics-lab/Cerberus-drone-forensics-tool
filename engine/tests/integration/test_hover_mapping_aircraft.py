@@ -14,9 +14,9 @@ from cerberus_engine.parsing.errors import Diagnostic
 from cerberus_engine.parsing.models import ParsedField, ParsedRecord, ParseExecution, ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.aircraft import get_profiles
-from plugins.hover_x1_pro.common import field
-from plugins.hover_x1_pro.mapping_aircraft import COMMON_FIELDS, COVERAGE, FOLLOW_SETTING, map_aircraft
+from plugins.hover_x1_pro.parsing.aircraft import get_profiles
+from plugins.hover_x1_pro.parsing.common import field
+from plugins.hover_x1_pro.mapping.aircraft import COMMON_FIELDS, COVERAGE, FOLLOW_SETTING, map_aircraft
 
 
 LOCATION = {"kind": "text", "line_start": 7, "line_end": 7, "byte_offset": 40, "byte_length": 8}

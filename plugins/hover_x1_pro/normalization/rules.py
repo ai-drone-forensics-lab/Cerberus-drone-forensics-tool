@@ -7,12 +7,12 @@ from cerberus_engine.normalization.models import NormalizationRule
 from cerberus_engine.normalization.response import RESULT_FORMAT, compound_response, value_limits
 from cerberus_engine.mapping.value_codec import decode, OrderedObject
 
-from .aircraft import RPC_NAMES as _AIRCRAFT_RPC_NAMES
-from .android import SCHEMAS as _ANDROID_SCHEMAS, SUPPORTED_RPC as _ANDROID_RPC_NAMES
-from .ios import _MESSAGE_FIELDS as _IOS_MESSAGE_FIELDS, _RPC_MESSAGES as _IOS_RPC_NAMES
-from .mapping_aircraft import (ACQUIRED_RULES, COMMON_FIELDS, FOLLOW_SETTING, MEDIA_RULES, MESSAGE_RULES,
+from ..parsing.aircraft import RPC_NAMES as _AIRCRAFT_RPC_NAMES
+from ..parsing.android import SCHEMAS as _ANDROID_SCHEMAS, SUPPORTED_RPC as _ANDROID_RPC_NAMES
+from ..parsing.ios import _MESSAGE_FIELDS as _IOS_MESSAGE_FIELDS, _RPC_MESSAGES as _IOS_RPC_NAMES
+from ..mapping.aircraft import (ACQUIRED_RULES, COMMON_FIELDS, FOLLOW_SETTING, MEDIA_RULES, MESSAGE_RULES,
                                SIDECAR_RULES, TRAJECTORY_RULES, ULOG_RULES, WAYPOINT_RULES)
-from .mapping_mobile import (_DIRECT_ANDROID, _DIRECT_IOS, _PROFILE_NAMES, _RECORDING_PARENTS, _SAMPLE,
+from ..mapping.mobile import (_DIRECT_ANDROID, _DIRECT_IOS, _PROFILE_NAMES, _RECORDING_PARENTS, _SAMPLE,
                              _STATE_PARENTS)
 
 
@@ -267,7 +267,7 @@ def _aircraft(row, observation, profile, kind):
     canonical = _canonical(path)
     group = "aircraft_sample"
     if profile == "gps_ubx" and kind == "ubx_nav_pvt":
-        from .mapping_aircraft import UBX_RULES
+        from ..mapping.aircraft import UBX_RULES
         if (path, key) in UBX_RULES:
             return {"group": "gnss_nav_pvt", "source_dataset": "ubx_nav_pvt", "source_subject": "aircraft"}
         return None

@@ -17,7 +17,7 @@ from cerberus_engine.mapping.value_codec import (FORMAT_VERSION, OrderedObject, 
     decode, encode, final_value_node, validate_component)
 from cerberus_engine.parsing.errors import Diagnostic
 from cerberus_engine.parsing.models import ParsedField, ParsedRecord, ParseExecution
-from plugins.hover_x1_pro.common import component_node, node_locator, parse_proto
+from plugins.hover_x1_pro.parsing.common import component_node, node_locator, parse_proto
 
 
 class ComponentValueCodecTests(unittest.TestCase):

@@ -12,7 +12,7 @@ from cerberus_engine.parsing.errors import ParserError
 from cerberus_engine.parsing.models import ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.android import get_profiles
+from plugins.hover_x1_pro.parsing.android import get_profiles
 
 
 PACKAGE = "com.zerozerorobotics.hover"

@@ -31,11 +31,11 @@ def get_plugin():
 
 
 def get_plugins():
-    from .aircraft import get_profiles as aircraft_profiles
-    from .android import get_profiles as android_profiles
-    from .ios import get_profiles as ios_profiles
-    from .media import get_profiles as media_profiles
-    from .ubx import get_profiles as ubx_profiles
+    from .parsing.aircraft import get_profiles as aircraft_profiles
+    from .parsing.android import get_profiles as android_profiles
+    from .parsing.ios import get_profiles as ios_profiles
+    from .parsing.media import get_profiles as media_profiles
+    from .parsing.ubx import get_profiles as ubx_profiles
     return (get_plugin(), *aircraft_profiles(), *android_profiles(), *ios_profiles(), *media_profiles(), *ubx_profiles())
 
 

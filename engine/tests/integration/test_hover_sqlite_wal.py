@@ -14,8 +14,8 @@ from cerberus_engine.parsing.errors import ParserError
 from cerberus_engine.parsing.models import ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.aircraft import MEDIA_COLUMNS, get_profiles as aircraft_profiles
-from plugins.hover_x1_pro.ios import get_profiles as ios_profiles
+from plugins.hover_x1_pro.parsing.aircraft import MEDIA_COLUMNS, get_profiles as aircraft_profiles
+from plugins.hover_x1_pro.parsing.ios import get_profiles as ios_profiles
 
 
 def digest(path):
