@@ -192,7 +192,7 @@ def _mapping_status(cancel, outcomes, eligible, unconfirmed, partial_count):
         target.result is not None and target.result.persistence_confirmed is not True
     ) for target in outcomes)
     if eligible:
-        return "partial" if failed or partial_count else "completed"
+        return "partial" if failed or partial_count or any(t.status == "skipped" for t in outcomes) else "completed"
     if unconfirmed:
         return "partial"
     return "failed" if failed else "no_ready_targets"
@@ -213,7 +213,7 @@ def map_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,
     aircraft_only = bool(metadata) and all(item.get("input_role") == "aircraft" for item in metadata.values())
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     mapping_run = str(uuid4())
-    with TemporaryDirectory(prefix=".fimi-mapping-", dir=output_dir.parent) as temp:
+    with case.temporary_directory(output_dir.parent) as temp:
         temporary = Path(temp)
         stage = temporary / "result"
         stage.mkdir()

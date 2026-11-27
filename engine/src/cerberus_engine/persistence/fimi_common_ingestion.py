@@ -80,6 +80,8 @@ class CommonIngestionResult:
     normalization_failures: int = 0
     rejected_records: int = 0
     log: Path | None = None
+    reused: bool = False
+    new_source_records: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -977,11 +979,14 @@ def _load_handoff(case, results_path):
     return manifest, final_path, stage["artifact"], log_path
 
 
-def ingest_fimi_results(case: CaseSession, results_root: Path, *, cancel=None) -> CommonIngestionResult:
+def ingest_fimi_results(case: CaseSession, results_root: Path, *, cancel=None, job=None) -> CommonIngestionResult:
     """Load a published FIMI result directory or normalization manifest in one transaction."""
     case.require_open()
     _cancel_if_requested(cancel)
     manifest, final_path, artifact, log_path = _load_handoff(case, results_root)
+    if job is not None and job.get('request',{}).get('case_id') != manifest['case_id']:
+        raise ValueError("The processing job belongs to another case.")
+    from plugins.fimi_x8_se import processing_jobs as jobs
     case.activate()
     database = case.case_dir / "common.sqlite3"
     if database.is_symlink():
@@ -992,19 +997,64 @@ def ingest_fimi_results(case: CaseSession, results_root: Path, *, cancel=None) -
         db = stack.enter_context(closing(open_common_database(
             database, case_ref=case.case_id.bytes, schema_version=COMMON_SCHEMA_VERSION,
         )))
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM common_run WHERE case_ref <> ? LIMIT 1", (case.case_id.bytes,)).fetchone():
-                raise ValueError("The Common database belongs to another case.")
-            runs = _read_final(db, final_path, artifact, manifest, spans, evidence, cancel)
-            _cancel_if_requested(cancel)
-            _finish_runs(db, runs)
-            _cancel_if_requested(cancel)
+        execution_id = None
+        if job is not None:
+            with db:
+                execution_id = jobs.begin_attempt(db, job, manifest, final_path, owner=case.parse_owner)
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM common_run WHERE case_ref <> ? LIMIT 1", (case.case_id.bytes,)).fetchone():
+                    raise ValueError("The Common database belongs to another case.")
+                if job is None:
+                    prior = jobs.published_completion(db, manifest)
+                    if prior is not None:
+                        if execution_id:
+                            jobs.end_attempt(db, job, execution_id, "REUSED")
+                        return jobs.result_from(prior)
+                if job is not None:
+                    jobs.ensure(db)
+                    jobs.validate_spans(job, spans)
+                    prior = jobs.completed(db, job)
+                    if prior is not None:
+                        if execution_id:
+                            jobs.end_attempt(db, job, execution_id, "REUSED")
+                        return jobs.result_from(prior)
+                    jobs.replace_runs(db, jobs._candidate_runs(db, job, case))
+                runs = _read_final(db, final_path, artifact, manifest, spans, evidence, cancel)
+                _cancel_if_requested(cancel)
+                _finish_runs(db, runs)
+                _cancel_if_requested(cancel)
+                if job is not None:
+                    for run in runs.values():
+                        versions = db.execute("SELECT mapping_version,normalization_version FROM common_run WHERE common_run_id=?", (str(run.id),)).fetchone()
+                        if tuple(versions) != (job['request']['mapping_version'],job['request']['normalization_version']):
+                            raise ValueError("The loaded rule versions differ from the processing job.")
+                    result = CommonIngestionResult(database, sum(r.source_records for r in runs.values()),
+                        sum(r.result_rows for r in runs.values()), len(runs),
+                        sum(r.normalization_failures for r in runs.values()), sum(len(r.rejections) for r in runs.values()), log_path,
+                        new_source_records=sum(r.source_records for r in runs.values()))
+                    complete = (manifest["status"] == "completed" and not result.normalization_failures and not result.rejected_records
+                                and all(t.get("parse_status") == "SUCCEEDED" and t.get("persistence_confirmed")
+                                        for i in manifest["inputs"] for t in i["targets"]))
+                    jobs.record(db, job, "COMPLETE" if complete else "PARTIAL", jobs.payload(result, manifest, final_path),
+                                (r.id for r in runs.values()), execution_id=execution_id)
+        except BaseException as error:
+            if execution_id:
+                try:
+                    with db:
+                        jobs.end_attempt(db, job, execution_id,
+                            "CANCELLED" if isinstance(error, CommonIngestionCancelled) else "FAILED",
+                            {"error_type":type(error).__name__})
+                except sqlite3.Error:
+                    pass  # Leave the RUNNING event for recovery if the terminal event cannot be saved.
+            raise
     rejections = sorted((item for run in runs.values() for item in run.rejections),
                         key=lambda item: item["record_seq"])
     result = CommonIngestionResult(database, sum(run.source_records for run in runs.values()),
                                    sum(run.result_rows for run in runs.values()), len(runs),
-                                   sum(run.normalization_failures for run in runs.values()), len(rejections), log_path)
+                                   sum(run.normalization_failures for run in runs.values()), len(rejections), log_path,
+                                   new_source_records=sum(run.source_records for run in runs.values()) if job else None)
     write_json(log_path, {
         "schema_version": _COMMON_LOAD_VERSION, "case_id": manifest["case_id"],
         "mapping_run_id": manifest["mapping_run_id"], "normalization_run_id": manifest["normalization_run_id"],

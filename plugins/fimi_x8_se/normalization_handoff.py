@@ -207,7 +207,7 @@ def _write_manifest(path, document):
 
 
 def normalize_mapped_handoff(mapped_manifest: Path, output_dir: Path, *, anchor_tolerance_ms=None,
-                             session_tolerance_ms=0, physical_evidence=(), cancel=None) -> FimiNormalizationResult:
+                             session_tolerance_ms=0, physical_evidence=(), cancel=None, case=None) -> FimiNormalizationResult:
     """Normalize confirmed mapped records and publish a new results directory."""
     _cancel_if_requested(cancel)
     try:
@@ -227,7 +227,8 @@ def normalize_mapped_handoff(mapped_manifest: Path, output_dir: Path, *, anchor_
     run_id = str(uuid4())
     normalized_name = f"{run_id}.normalized.jsonl"
     normalized_manifest = f"{run_id}.normalized.manifest.json"
-    with TemporaryDirectory(prefix=".fimi-normalize-", dir=output_dir.parent) as temporary:
+    with (case.temporary_directory(output_dir.parent) if case is not None else
+          TemporaryDirectory(prefix=".fimi-normalize-", dir=output_dir.parent)) as temporary:
         private = Path(temporary) / "result"
         private.mkdir()
         for artifact in (mapped, partial):
