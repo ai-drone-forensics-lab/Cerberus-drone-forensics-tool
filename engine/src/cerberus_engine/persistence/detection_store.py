@@ -274,12 +274,15 @@ def _audit(
     )
 
 
-def _latest_detection(db: sqlite3.Connection, case_id: UUID, input_id: UUID) -> dict:
+def _latest_detection(
+    db: sqlite3.Connection, case_id: UUID, input_id: UUID, *, target_selection: bool = False,
+) -> dict:
     row = db.execute(
         """SELECT event_detail FROM audit_event
            WHERE case_id = ? AND event_type = ? AND json_extract(event_detail, '$.input_source_id') = ?
+             AND (? = 0 OR COALESCE(json_extract(event_detail, '$.target_selection'), 1) = 1)
            ORDER BY json_extract(event_detail, '$.sequence') DESC, occurred_at DESC, audit_event_id DESC LIMIT 1""",
-        (case_id.bytes, _FINISHED_EVENT, str(input_id)),
+        (case_id.bytes, _FINISHED_EVENT, str(input_id), target_selection),
     ).fetchone()
     return _object(row[0]) if row is not None else {}
 
@@ -396,6 +399,7 @@ def _save_relation(db: sqlite3.Connection, input_id: UUID, relation: dict) -> No
 
 def save_detection(
     path: Path, case_id: UUID, input_id: UUID, *, run_id: UUID, outcomes: list[dict], summary: dict,
+    select_targets: bool = True,
 ) -> list[UUID | None]:
     """Record a run atomically and return one target ID per outcome."""
     with _connect(path) as db, db:
@@ -422,7 +426,7 @@ def save_detection(
             target = outcome.get("target")
             target_id = None
             detail = {**outcome["detail"], "run_id": str(run_id), "input_source_id": str(input_id)}
-            if target is not None:
+            if select_targets and target is not None:
                 target_id = _save_target(db, case_id, input_id, target)
                 target_states[target_id] = target["target_status"]
                 detail["target_status"] = target["target_status"]
@@ -446,7 +450,11 @@ def save_detection(
                    target_id=target_id, reason=outcome["reason"])
             target_ids.append(target_id)
 
-        for identifier in latest.get("ready_target_ids", ()):
+        previous_selection = latest
+        if select_targets and latest.get("target_selection") is False:
+            previous_selection = _latest_detection(db, case_id, input_id, target_selection=True)
+        previous_ready = previous_selection.get("ready_target_ids", ()) if select_targets else ()
+        for identifier in previous_ready:
             target_id = UUID(identifier)
             if target_id in target_states:
                 continue
@@ -465,6 +473,7 @@ def save_detection(
             "run_id": str(run_id),
             "input_source_id": str(input_id),
             "sequence": latest.get("sequence", 0) + 1,
+            "target_selection": select_targets,
             "target_ids": [str(target_id) if target_id is not None else None for target_id in target_ids],
             "ready_target_ids": [str(target_id) for target_id, status in target_states.items() if status == "READY"],
         }
@@ -487,7 +496,7 @@ def block_unprepared_targets(path: Path, case_id: UUID, input_id: UUID, failures
     with _connect(path) as db, db:
         db.execute("BEGIN IMMEDIATE")
         _source(db, case_id, input_id)
-        latest = _latest_detection(db, case_id, input_id)
+        latest = _latest_detection(db, case_id, input_id, target_selection=True)
         ready_ids = set(latest.get("ready_target_ids", ()))
         for failure in failures:
             target_id = failure["target_id"]
@@ -519,7 +528,7 @@ def load_ready_targets(path: Path, case_id: UUID, input_id: UUID) -> list[tuple[
             "acquisition_source": source["acquisition_source"],
             "acquired_at": source["acquired_at"],
         }
-        latest = _latest_detection(db, case_id, input_id)
+        latest = _latest_detection(db, case_id, input_id, target_selection=True)
         inventory = _latest_inventory_event(db, case_id.bytes)
         if inventory is None:
             return []

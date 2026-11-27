@@ -10,7 +10,6 @@ from pathlib import Path
 from filelock import Timeout
 
 from ..cases.session import CaseSession
-from ..detection.cli_profiles import add_profile_arguments, load_cli_profiles
 from .errors import error_detail
 from .intake import INPUT_KINDS, SOURCE_PLATFORMS, EvidenceInput, open_inputs, preflight_inputs, restore_input
 from .limits import ResourceLimitError
@@ -22,7 +21,9 @@ def _print_error(error: BaseException, detail: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Register evidence and optionally detect and prepare artifacts.")
+    from ..detection.cli_profiles import add_profile_arguments, load_cli_profiles
+
+    parser = argparse.ArgumentParser(description="Register evidence and optionally detect artifacts.")
     parser.add_argument("--case-dir", required=True, type=Path, help="Separate case storage folder")
     parser.add_argument("--case-name", help="Display name for a new case")
     parser.add_argument("--model", help="Aircraft model for a new case")
@@ -51,8 +52,10 @@ def main() -> int:
     parser.add_argument("--flight-record-relation-basis", help="How the original file was identified")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--preflight", action="store_true", help="Inspect source metadata without registering evidence")
-    action.add_argument("--detect", action="store_true", help="Detect artifacts and prepare ready targets in this session")
+    action.add_argument("--detect", action="store_true", help="Check file structures and detect artifacts")
     add_profile_arguments(parser)
+    parser.add_argument("--prefix-budget-mib", type=int, metavar="MIB",
+                        help="Set the S3 prefix search budget per input (default: 16 MiB)")
     existing_input = parser.add_mutually_exclusive_group()
     existing_input.add_argument("--restore", metavar="INPUT_SOURCE_ID", help="Verify and recreate an existing input's copies")
     existing_input.add_argument("--recover", metavar="INPUT_SOURCE_ID", help="Register verified recovery results in an existing input")
@@ -81,14 +84,20 @@ def main() -> int:
         parser.error("Provide source paths or an existing input ID with --restore or --recover.")
     if args.preflight and existing_input_id:
         parser.error("Preflight requires new source paths.")
-    if (args.available_profile or args.plugin or args.plugin_dir) and not args.detect:
+
+    if args.prefix_budget_mib is not None:
+        if not args.detect:
+            parser.error("--prefix-budget-mib requires --detect.")
+        if args.prefix_budget_mib < 0:
+            parser.error("--prefix-budget-mib must be nonnegative.")
+    if not args.detect and (args.plugin or args.plugin_dir or args.available_profile):
         parser.error("Parser profile options require --detect.")
 
     operation = "open evidence"
     try:
         if args.detect:
-            operation = "load parser profiles"
-            profiles, available = load_cli_profiles(args)
+            operation = "load detection profiles"
+            profiles, available_profiles = load_cli_profiles(args)
             operation = "open evidence"
         case = CaseSession(args.case_dir, aircraft_model=args.model, case_name=args.case_name,
                            workspace_root=args.workspace_root)
@@ -106,13 +115,24 @@ def main() -> int:
                 missing_inputs = batch.missing_inputs
                 preflight = asdict(batch.preflight)
             if args.detect:
-                operation = "detect and prepare artifacts"
-                from ..detection.service import detect_and_prepare_inputs
+                from ..detection.integrity import IntegrityScan
+                from ..detection.service import detect_artifacts
 
-                detections = detect_and_prepare_inputs(
-                    case, (result.input_source_id for result in results),
-                    parser_profiles=profiles, available_profiles=available,
-                )
+                detections = []
+                artifact_detections = []
+                search_options = {}
+                if args.prefix_budget_mib is not None:
+                    search_options["prefix_budget_bytes"] = args.prefix_budget_mib * 1024 * 1024
+                for result in results:
+                    operation = "detect artifacts"
+                    scan = IntegrityScan(result.input_source_id)
+                    artifact_detections.append(detect_artifacts(
+                        case, result.input_source_id, parser_profiles=profiles,
+                        available_profiles=available_profiles, select_targets=bool(available_profiles),
+                        _integrity_scan=scan, **search_options,
+                    ))
+                    operation = "check file integrity"
+                    detections.append(scan.finish(case))
     except (OSError, ValueError, sqlite3.Error, Timeout, ResourceLimitError) as error:
         _print_error(error, f"Could not {operation}: {error}")
         return 2
@@ -132,13 +152,12 @@ def main() -> int:
     codes = {"SUCCEEDED": 0, "PARTIAL": 1, "FAILED": 2}
     exit_code = max(codes[result.status] for result in results)
     if args.detect:
-        report["detections"] = [
-            {**asdict(detection), "prepared_target_ids": [str(target.target_id) for target in prepared.targets]
-             if prepared is not None else []}
-            for detection, prepared in detections
-        ]
-        if any(detection.status == "INCOMPLETE" for detection, _ in detections):
+        report["detections"] = [asdict(detection) for detection in detections]
+        report["artifact_detections"] = [asdict(detection) for detection in artifact_detections]
+        if any(detection.status == "INCOMPLETE" for detection in detections):
             exit_code = 2
+        elif any(detection.has_invalid_files for detection in detections):
+            exit_code = max(exit_code, 1)
     print(json.dumps(report, default=str, indent=2))
     return exit_code
 
