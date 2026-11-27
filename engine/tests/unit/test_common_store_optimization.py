@@ -79,5 +79,3 @@ class CommonStoreOptimizationTests(unittest.TestCase):
         self.assertEqual(loaded["row_counts"], {"source_record": 1030})
         with closing(sqlite3.connect(store.path)) as db:
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-
-
