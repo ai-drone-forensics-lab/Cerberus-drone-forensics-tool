@@ -488,6 +488,9 @@ def rules_for(row: dict, observation: dict) -> tuple[NormalizationRule, ...]:
                               direction="down" if key in {"vertical_speed", "velocity_z"} else "up")
     if platform in {"android", "ios"} and key == "raw_boot_elapsed" and source["field_path"].endswith(".boot_timestamp"):
         parameters.update(source_unit="ms", origin="boot")
+    if (platform == "android" and key == "raw_boot_elapsed" and context.get("recording_parent")
+            and source["field_path"].endswith(".system_boot_time_ms")):
+        parameters.update(source_unit="ms", origin="boot")
     if platform == "aircraft" and profile == "gps_ubx":
         fix, flags, flags3 = (_value(_fields(row), name) for name in ("fixType", "flags", "flags3"))
         gps_valid = (type(fix) is int and type(flags) is int and bool(flags & 1)

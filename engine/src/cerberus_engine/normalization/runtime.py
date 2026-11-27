@@ -4,6 +4,7 @@ import base64
 from collections import Counter, defaultdict
 from copy import deepcopy
 import json
+import hashlib
 import math
 from uuid import UUID
 
@@ -128,6 +129,9 @@ class Normalizer:
         # WGS84 is profile-defined; file-specific confirmation gets a scoped key.
         if kind == "position" and frame in {"WGS84", "GNSS_NATIVE"} and override:
             key += "." + file_id + suffix
+        if kind == "position" and frame == "GNSS_NATIVE" and not override:
+            # Native datum definitions retain their actual file and session scope.
+            key += "." + hashlib.sha256(canonical(scope).encode("ascii")).hexdigest()
         if override:
             related = [item for item in self.context.overrides if item["profile_id"] == profile
                 and item["profile_revision"] == row["profile_revision"]

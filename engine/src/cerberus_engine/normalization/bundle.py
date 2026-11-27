@@ -9,6 +9,8 @@ import math
 import os
 from pathlib import Path
 import re
+import tempfile
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from cerberus_engine.mapping.records import canonical
@@ -53,6 +55,53 @@ def _line(data):
 def _bytes(value):
     return (json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             + "\n").encode("utf-8", errors="backslashreplace")
+
+
+class _VerifiedSpool:
+    """Keep bounded-memory receipts in a private, integrity-checked temporary file."""
+
+    def __init__(self, directory=None):
+        self.stream = tempfile.TemporaryFile(dir=directory)
+        self.digest = hashlib.sha256()
+        self.count = 0
+        self.sealed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.stream.close()
+
+    def append(self, value):
+        _require(not self.sealed, "Verified temporary results are already sealed")
+        raw = _bytes(value)
+        self.stream.write(raw)
+        self.digest.update(raw)
+        self.count += 1
+
+    def replay(self):
+        self.stream.flush()
+        self.sealed = True
+        expected_count, expected_digest = self.count, self.digest.digest()
+        self.stream.seek(0)
+        digest, count = hashlib.sha256(), 0
+        for raw in self.stream:
+            digest.update(raw)
+            count += 1
+            yield _line(raw)
+        _require(count == expected_count and digest.digest() == expected_digest,
+                 "Verified temporary results changed or lost records")
+
+
+def _file_digest(path, cancel=None):
+    before = _identity(path)
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for raw in iter(lambda: stream.read(1024 * 1024), b""):
+            _cancelled(cancel)
+            digest.update(raw)
+    _require(_identity(path) == before, "A bundle file changed during its final integrity check")
+    return digest.hexdigest()
 
 
 def _config(value):
@@ -299,11 +348,13 @@ def _source_ref(row, source):
             "snapshot_id": row["record_ref"]["snapshot_id"], "observation_id": None, "path": None}
 
 
-def _summary(path, *, router, source_path, manifest, targets, run_id, version, config_hash, base_digest, count, cancel):
+def _summary(path, *, router, source_path, manifest, targets, run_id, version, config_hash, base_digest, count, cancel,
+             generated=None, collect=None):
     digest, base, size, actual = hashlib.sha256(), hashlib.sha256(), 0, 0
     status, columns, issues, bases = Counter(), defaultdict(Counter), Counter(), {}
     observations = Counter({"direct": 0, "normalized": 0, "excluded": 0})
     source_digest = hashlib.sha256()
+    receipts = generated.replay() if generated is not None else None
     with path.open("rb") as data, source_path.open("rb") as sources:
         for raw in data:
             _cancelled(cancel)
@@ -313,7 +364,13 @@ def _summary(path, *, router, source_path, manifest, targets, run_id, version, c
             source = _line(source_raw)
             source_digest.update(source_raw)
             target = _check_pair({**row, "normalization": None}, source, manifest, targets, actual)
-            routed = router.validate(row, source_ref=_source_ref(row, source), target_status=_target_status(target))
+            if receipts is None:
+                routed = router.validate(row, source_ref=_source_ref(row, source), target_status=_target_status(target))
+            else:
+                receipt = next(receipts, None)
+                _require(receipt is not None and receipt["sha256"] == hashlib.sha256(raw).hexdigest(),
+                         "Normalized bytes differ from their verified generation receipt")
+                routed = SimpleNamespace(counts=receipt["counts"])
             normalized = row["normalization"]
             _require(row["record_seq"] == actual and normalized["run_id"] == str(run_id)
                      and normalized["version"] == version and normalized["config_hash"] == config_hash,
@@ -334,7 +391,11 @@ def _summary(path, *, router, source_path, manifest, targets, run_id, version, c
             digest.update(raw)
             size += len(raw)
             actual += 1
+            if collect is not None:
+                collect(row, source, routed)
         _require(not sources.readline(), "The source index contains extra routed entries")
+    if receipts is not None:
+        _require(next(receipts, None) is None, "Extra normalized generation receipts")
     _require(actual == count and base.hexdigest() == base_digest, "Normalized output changed or dropped the original mapped records")
     _require(source_digest.hexdigest() == manifest["source_index"]["sha256"].lower(), "The source index changed during routed verification")
     return {"sha256": digest.hexdigest(), "size_bytes": size, "record_count": actual,
@@ -348,6 +409,7 @@ def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version
                      config: Mapping | None = None, run_id: UUID | None = None, cancel=None):
     """Normalize one immutable input bundle; publish a verified manifest last."""
     from .routing import CommonRecordRouter
+    from .models import RoutedRecord
 
     _require(isinstance(version, str) and bool(version), "An explicit normalization version is required")
     _require(config is None or isinstance(config, Mapping), "Normalization config must be an object")
@@ -370,7 +432,7 @@ def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version
         raise FileExistsError("A normalized bundle or interrupted partial already exists")
     written, source_digest, mapped_digest = hashlib.sha256(), hashlib.sha256(), hashlib.sha256()
     written_size, count = 0, 0
-    with partial.open("xb") as output:
+    with partial.open("xb") as output, _VerifiedSpool(directory) as generated:
         try:
             _sibling(mapped.parent.resolve(), mapped.name)
             _sibling(source_path.parent.resolve(), source_path.name)
@@ -382,10 +444,15 @@ def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version
                     target = _check_pair(row, source, manifest, targets, count)
                     original_row = canonical(row)
                     target_status = _target_status(target)
-                    result = router.route(row, source_ref=_source_ref(row, source), target_status=target_status).row
+                    routed = router.route(row, source_ref=_source_ref(row, source), target_status=target_status)
+                    result = routed.row
+                    # The concrete router validates its projection before returning.
+                    if not isinstance(routed, RoutedRecord):
+                        routed = router.validate(result, source_ref=_source_ref(row, source), target_status=target_status)
                     _require(canonical({**result, "normalization": None}) == original_row,
                              "Normalization changed fields outside normalization")
                     payload = _bytes(result)
+                    generated.append({"sha256": hashlib.sha256(payload).hexdigest(), "counts": dict(routed.counts)})
                     output.write(payload)
                     written.update(payload)
                     written_size += len(payload)
@@ -402,11 +469,11 @@ def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version
         finally:
             output.flush()
             os.fsync(output.fileno())
-    summary = _summary(partial, router=router, source_path=source_path, manifest=manifest, targets=targets, run_id=run_id,
-                       version=version, config_hash=config_hash, base_digest=base_digest,
-                       count=manifest["file"]["record_count"], cancel=cancel)
-    _require(summary["sha256"] == written.hexdigest() and summary["size_bytes"] == written_size,
-             "Normalized bytes changed before publication")
+        summary = _summary(partial, router=router, source_path=source_path, manifest=manifest, targets=targets, run_id=run_id,
+                           version=version, config_hash=config_hash, base_digest=base_digest,
+                           count=manifest["file"]["record_count"], cancel=cancel, generated=generated)
+        _require(summary["sha256"] == written.hexdigest() and summary["size_bytes"] == written_size,
+                 "Normalized bytes changed before publication")
     result_manifest = {"manifest_version": "cerberus.normalized_manifest.v1",
                        "schema_version": manifest["schema_version"], "run_id": manifest["run_id"], "status": "completed",
                        "normalization": {"run_id": str(run_id), "version": version, "config_hash": config_hash, "config": settings},
@@ -439,7 +506,7 @@ class CommonInput:
     record: object
 
 
-def iter_common_inputs(mapped_manifest_path, normalized_manifest_path, rule_provider, *, cancel=None):
+def iter_common_inputs(mapped_manifest_path, normalized_manifest_path, rule_provider, *, cancel=None, spool_directory=None):
     """Verify both bundles before yielding merged direct and normalized rows."""
     from .routing import CommonRecordRouter
 
@@ -468,33 +535,38 @@ def iter_common_inputs(mapped_manifest_path, normalized_manifest_path, rule_prov
     _require(all(normalized.get(key) == manifest[key] for key in _MANIFEST_FIELDS), "The routed execution differs")
     normalized_path = _sibling(normalized_manifest_path.parent.resolve(), normalized["file"]["name"])
     output_identity = _identity(normalized_path)
-    summary = _summary(normalized_path, router=router, source_path=source_path, manifest=manifest, targets=targets,
-        run_id=run_id, version=version, config_hash=config_hash, base_digest=base_digest,
-        count=manifest["file"]["record_count"], cancel=cancel)
-    _require(normalized["file"] == {"name": normalized_path.name, **{key: summary[key] for key in
-        ("sha256", "size_bytes", "record_count")}} and all(normalized.get(key) == summary[key] for key in
-        ("normalization_status_counts", "column_status_counts", "issue_counts", "bases", "observation_counts")),
-        "The routed output differs from its manifest")
-    _require(path.read_bytes() == original_manifest and normalized_manifest_path.read_bytes() == original_normalized
-             and (_identity(mapped), _identity(source_path)) == identities and _identity(normalized_path) == output_identity,
-             "A Common input changed during verification")
-    # Recheck the verified bytes during streaming; consumers must commit only after exhaustion.
-    count, output_digest, source_digest = 0, hashlib.sha256(), hashlib.sha256()
-    with normalized_path.open("rb") as data, source_path.open("rb") as index:
-        for raw in data:
+    from .context import native
+    from .models import RoutedRecord
+
+    with _VerifiedSpool(spool_directory) as verified:
+        def collect(row, source, routed):
+            verified.append({"source": source, "row": row,
+                **{key: native(getattr(routed, key, ())) for key in
+                   ("direct_records", "common_records", "common_bases")},
+                "counts": dict(routed.counts)})
+
+        summary = _summary(normalized_path, router=router, source_path=source_path, manifest=manifest, targets=targets,
+            run_id=run_id, version=version, config_hash=config_hash, base_digest=base_digest,
+            count=manifest["file"]["record_count"], cancel=cancel, collect=collect)
+        _require(normalized["file"] == {"name": normalized_path.name, **{key: summary[key] for key in
+            ("sha256", "size_bytes", "record_count")}} and all(normalized.get(key) == summary[key] for key in
+            ("normalization_status_counts", "column_status_counts", "issue_counts", "bases", "observation_counts")),
+            "The routed output differs from its manifest")
+        _require(path.read_bytes() == original_manifest and normalized_manifest_path.read_bytes() == original_normalized
+                 and (_identity(mapped), _identity(source_path)) == identities and _identity(normalized_path) == output_identity,
+                 "A Common input changed during verification")
+        # Replay only privately verified projections; consumers commit after exhaustion.
+        count = 0
+        for item in verified.replay():
             _cancelled(cancel)
-            source_raw = index.readline()
-            _require(bool(source_raw), "A Common input lost its source entry")
-            row, source = _line(raw), _line(source_raw)
-            target = _check_pair({**row, "normalization": None}, source, manifest, targets, count)
-            routed = router.validate(row, source_ref=_source_ref(row, source), target_status=_target_status(target))
-            output_digest.update(raw)
-            source_digest.update(source_raw)
+            routed = RoutedRecord(item["row"], tuple(item["direct_records"]),
+                tuple(item["common_records"]), tuple(item["common_bases"]), item["counts"])
             count += 1
-            yield CommonInput(freeze(source), routed)
-        _require(not index.readline(), "A Common source index gained extra entries")
-    _require(count == summary["record_count"] and output_digest.hexdigest() == summary["sha256"]
-             and source_digest.hexdigest() == manifest["source_index"]["sha256"].lower()
-             and path.read_bytes() == original_manifest and normalized_manifest_path.read_bytes() == original_normalized
-             and (_identity(mapped), _identity(source_path)) == identities and _identity(normalized_path) == output_identity,
-             "A Common input changed while being consumed")
+            yield CommonInput(freeze(item["source"]), routed)
+        _require(count == summary["record_count"]
+                 and _file_digest(normalized_path, cancel) == summary["sha256"]
+                 and _file_digest(source_path, cancel) == manifest["source_index"]["sha256"].lower()
+                 and _file_digest(mapped, cancel) == manifest["file"]["sha256"].lower()
+                 and path.read_bytes() == original_manifest and normalized_manifest_path.read_bytes() == original_normalized
+                 and (_identity(mapped), _identity(source_path)) == identities and _identity(normalized_path) == output_identity,
+                 "A Common input changed while being consumed")

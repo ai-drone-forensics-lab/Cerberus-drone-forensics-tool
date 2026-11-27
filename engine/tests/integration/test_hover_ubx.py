@@ -1,6 +1,7 @@
 """Run bounded HOVER UBX decoding through the common parser."""
 
 import hashlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 import struct
@@ -159,6 +160,23 @@ class HoverUbxTests(unittest.TestCase):
         self.assertTrue(any(basis["coordinate_frame"] == "GNSS_NATIVE" for basis in result.common_bases))
         height = next(basis for basis in result.common_bases if basis["kind"] == "height")
         self.assertEqual(height["definition"]["source_height_kind"], "gnss_hmsl")
+
+    def test_mapped_jsonl_contains_rule_values_and_source_ranges_without_binary_copy(self):
+        payload = frame(navigation())
+        record, = self.parse(payload).records
+        row = RecordMapper(map_record, run_id=uuid4(), parser_version="test", mapping_version="test").map(
+            record, MappingSource("remote_fly/160/gps_log.ubx", hashlib.sha256(payload).hexdigest()))
+        line = json.dumps(row, allow_nan=False)
+        self.assertNotIn("binary_base64", line)
+        self.assertNotIn("raw_frame", line)
+        self.assertEqual(row["record_ref"]["source"]["source_sha256"], hashlib.sha256(payload).hexdigest())
+        self.assertEqual({item["common_field"] for item in row["observations"]},
+                         {"raw_sample_time", "raw_latitude", "raw_longitude", "raw_altitude",
+                          "raw_position_status", "raw_satellite_count"})
+        altitude = next(item for item in row["observations"] if item["common_field"] == "raw_altitude")
+        locator = altitude["source_fields"][0]["locator"]
+        self.assertEqual(struct.unpack("<i", payload[locator["byte_offset"]:locator["byte_offset"] + locator["byte_length"]])[0],
+                         altitude["raw_value"])
 
     def test_invalid_utc_flag_does_not_remove_independently_valid_position(self):
         record, = self.parse(frame(navigation(valid=3))).records
