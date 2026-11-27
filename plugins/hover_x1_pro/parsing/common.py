@@ -11,7 +11,7 @@ from cerberus_engine.parsing.errors import ParserError, fail
 from cerberus_engine.parsing.models import ParsedField
 from cerberus_engine.parsing.readers.text_boundaries import balanced_span
 from cerberus_engine.plugin_runtime.contracts import DetectionBinding, PluginSpec
-from .profile_ids import PROFILE_BINDINGS, PROFILE_REVISION, SQLITE_COMPANIONS
+from ..profile_ids import PROFILE_BINDINGS, PROFILE_REVISION, SQLITE_COMPANIONS
 
 
 PLUGIN_VERSION = "0.2.6"

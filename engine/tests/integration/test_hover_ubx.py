@@ -11,7 +11,7 @@ from uuid import uuid4
 from cerberus_engine.parsing.models import ParsingTarget, TargetFile
 from cerberus_engine.parsing.runner import ParserRunner
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.hover_x1_pro.ubx import checksum, get_profiles
+from plugins.hover_x1_pro.parsing.ubx import checksum, get_profiles
 
 
 def frame(payload, message_class=1, message_id=7):
