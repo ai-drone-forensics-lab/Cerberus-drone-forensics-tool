@@ -2,8 +2,9 @@
 # observation (direct) and columns written by normalization share the table, the occurrence and the row.
 import json
 
-from .rules import (CONVERT, DAY_WRAP_S, DIRECT, KST_OFFSET_S, OUT_OF_RANGE, PAIR_INCOMPLETE, READERS, TP,
-                    VALUE_INVALID, VIDEO_UTC, Unusable, final_value, targets, within)
+from .facts import camera_utc_s
+from .rules import (CONVERT, DIRECT, KST_OFFSET_S, OUT_OF_RANGE, PAIR_INCOMPLETE, READERS, TP, VALUE_INVALID,
+                    VIDEO_UTC, Unusable, final_value, targets, within)
 
 _PAIR = ('latitude_deg', 'longitude_deg')    # COMMON stores the two together or not at all
 _LOCAL = ('position_x_m', 'position_y_m', 'position_z_m')   # a local position is stored whole or not at all
@@ -112,9 +113,7 @@ def _camera_log_utc(cell, here):
     anchor = _anchor(cell, here.camera_log() if here is not None else None)
     if anchor is not None:
         ms = READERS[cell.target.read](cell.observation['raw_value'])
-        # the line lies within half a day of the time of day its date was given at, on either side of midnight
-        step = (ms - anchor.origin + DAY_WRAP_S * 1000) % 86_400_000 - DAY_WRAP_S * 1000
-        cell.valid(within(cell.target, anchor.value + (anchor.origin + step) / 1000 - KST_OFFSET_S))
+        cell.valid(within(cell.target, camera_utc_s(anchor, ms)))
         cell.anchor = anchor
 
 

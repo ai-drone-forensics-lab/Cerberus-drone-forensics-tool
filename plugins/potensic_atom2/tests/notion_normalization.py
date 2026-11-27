@@ -9,11 +9,13 @@ from fractions import Fraction
 NORMALIZATION_KEYS = ['run_id', 'version', 'config_hash', 'status', 'bases', 'records', 'analysis_results', 'issues']
 BASIS_KEYS = {'basis_ref', 'kind', 'key', 'unit', 'time_basis', 'coordinate_frame', 'reference_key',
               'anchor_record_ref', 'definition', 'uncertainty'}
-# uncertainty.clock of a time basis (spec 4.3), by basis name: (clock entry, part of the key it needs or None).
-# Every app log entry reads the phone clock; the camera log after a setting reads it cut to whole seconds.
+# uncertainty.clock of a time basis (spec 4.3), by basis name: (clock entry, parts of the key one of which it needs,
+# or None). Every app log entry reads the phone clock; the camera log after a setting reads it cut to whole seconds,
+# and so does the first run of a log that carries on the setting of the log before it in the same folder. A camera
+# run whose logged requests of the app (anchor.receipt_check) fall outside the bound has none.
 BASIS_CLOCK = {
     'entry_clock': ({'id': 'phone'}, None),
-    'camera_log_clock': ({'follows': 'phone', 'offset_min_s': -1.0, 'offset_max_s': 0.0}, 'set_line'),
+    'camera_log_clock': ({'follows': 'phone', 'offset_min_s': -1.0, 'offset_max_s': 0.0}, ('set_line', 'carried_set')),
 }
 RECORD_KEYS = {'result_id', 'table', 'occurrence', 'observation_role', 'values', 'quality', 'links',
                'source_location'}

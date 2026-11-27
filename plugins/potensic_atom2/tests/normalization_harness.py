@@ -85,8 +85,11 @@ def check_basis(b, c):
             or (kind != 'time' and b['time_basis'] is not None) \
             or (kind != 'position' and b['coordinate_frame'] is not None):
         bad.append(f'basis {b["basis_ref"]}: kind, unit, time basis and frame do not agree')
-    clock, part = N.BASIS_CLOCK.get(b['key'].split('.')[0], (None, None))
-    uncertainty = {'clock': clock} if clock is not None and (part is None or f'.{part}' in b['key']) else {}
+    clock, parts = N.BASIS_CLOCK.get(b['key'].split('.')[0], (None, None))
+    check = (d.get('anchor') or {}).get('receipt_check') if isinstance(d, dict) else None
+    kept = not (isinstance(check, dict) and check.get('outside'))
+    uncertainty = {'clock': clock} if clock is not None and kept and (
+        parts is None or any(f'.{p}' in b['key'] for p in parts)) else {}
     if not isinstance(d, dict) or not d.get('description') or not isinstance(d.get('scope'), dict) \
             or not isinstance(d.get('evidence_refs'), list) or b['uncertainty'] != uncertainty \
             or b['anchor_record_ref'] is not None or not b['basis_ref'] or not b['key']:
