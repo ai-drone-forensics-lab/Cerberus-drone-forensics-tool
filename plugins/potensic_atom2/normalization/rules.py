@@ -20,9 +20,10 @@ import math
 import re
 from dataclasses import dataclass
 
-NORMALIZATION_VERSION = '0.10.0'
+NORMALIZATION_VERSION = '0.11.0'
 PHONE_CLOCK = 'phone'           # uncertainty.clock.id of the wall clock of the phone that holds the input
 CLOCK_SETTING_S = 1.0           # the app sets the camera clock to the phone time in whole seconds
+CAMERA_CLOCK_PARTS = ('set_line', 'carried_set')    # anchors of a camera clock set by the app (basis key parts)
 
 KST_OFFSET_S = 32400            # the camera clock runs on UTC+09:00
 ANCHOR_TOLERANCE_S = 5          # largest accepted |FAT time of the MP4 - (video start + last cue)| and
@@ -113,7 +114,8 @@ class Basis:
     extra: tuple = ()               # further definition entries
     clock: tuple = ()               # uncertainty.clock (spec 4.3): the clock a time basis reads, or the clock it
                                     # follows and the bounds of its offset to it
-    clock_part: str | None = None   # the clock entry holds only for anchors whose part starts with this
+    clock_part: str | tuple | None = None   # the clock entry holds only for anchors whose part starts with this
+                                            # (or one of these), and that keep their bound
 
 
 WGS84 = Basis('wgs84', 'position', 'deg', 'WGS84 latitude and longitude in decimal degrees', frame='WGS84',
@@ -154,12 +156,16 @@ CAMERA_LOG_UTC = Basis('camera_log_clock', 'time', 's', 'UTC seconds of a line o
                        'line starts with, on the date of the setting of the camera clock it follows, minus the UTC '
                        'offset of the camera clock. The app sets that clock to the calendar time of the phone in '
                        'whole seconds (set system time); lines before the first setting in a file count when the first '
-                       'line of the file starts within the tolerance of the time in the file name',
+                       'line of the file starts within the tolerance of the time in the file name. Such a first run '
+                       'carries the setting on when the log before it in the same folder ends on a setting or on '
+                       'such a run (the camera starts from its own power-on time until the app sets it)',
                        time_basis='UTC', origin='clock_set', extra=_CAMERA + (('setting_resolution_s', 1),),
                        # after a setting the camera reads the phone time cut to the second it was set to: up to
-                       # CLOCK_SETTING_S behind the phone, never ahead. Lines before the first setting have no bound.
+                       # CLOCK_SETTING_S behind the phone, never ahead. So does a first run that carries a setting
+                       # on. Other first runs have no bound, and neither has a run whose own logged requests of the
+                       # app put camera - phone outside the bound (facts.Facts._checked).
                        clock=(('follows', PHONE_CLOCK), ('offset_min_s', -CLOCK_SETTING_S), ('offset_max_s', 0.0)),
-                       clock_part='set_line')
+                       clock_part=CAMERA_CLOCK_PARTS)
 CAMERA_LOCAL = Basis('camera_local', 'position', 'm', 'position of the aircraft the camera logs while a Quick Shot '
                      'runs: metres north (x), east (y) and up (z) of the local origin of that estimate. The camera '
                      'writes x north, y east, z down; z is negated', frame='NEU', origin='local_origin',

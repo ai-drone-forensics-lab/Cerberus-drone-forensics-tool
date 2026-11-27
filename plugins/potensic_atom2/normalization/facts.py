@@ -8,12 +8,21 @@
 # where the line lies in its file: after a line in which the app set the clock (clock_set), or in the first run of
 # the file when that run starts within the tolerance of the time in the file name. A restart of the clock
 # (clock_run) ends both, unless it is the step back of the setting just before it.
+#
+# How far the camera clock may be from the phone clock: after a setting it reads the phone time cut to whole
+# seconds. The camera starts from its own power-on time (12:08 on the logs seen) and the app is what sets it, so a
+# first run that matches the time in the file name, in a file whose folder holds an earlier log that ends on a
+# setting (or on such a run), reads the same set clock: the setting is carried. Every run with that bound is
+# checked against the lines in which the camera logs a request of the app (Receive APP mode, parameters): the
+# camera received it after the app sent it and before the app read the answer, so camera - phone lies between the
+# two. A run with a pair outside the bound keeps its date but loses the bound.
 import bisect
 import calendar
 import datetime
 
 from ..mapping.mapper import record_kind
-from .rules import ANCHOR_TOLERANCE_S, DAY_WRAP_S, READERS, Unusable
+from .rules import (ANCHOR_TOLERANCE_S, CAMERA_CLOCK_PARTS, CLOCK_SETTING_S, DAY_WRAP_S, KST_OFFSET_S, READERS,
+                    Unusable)
 
 _MEDIA_START = 'atom2.aircraft.media_db.media_info_row.media_starttime'
 _MEDIA_PATH = 'atom2.aircraft.media_db.media_info_row.file_path'
@@ -37,12 +46,22 @@ _OFFSET_RANGE_S = (-12 * 3600, 14 * 3600)
 # CAMLinux camera log: records that tell how the clock of the following lines runs.
 _CAMERA_LOGS = ('potensic.atom2.android.camlinux', 'potensic.atom2.ios.camlinux')
 _RUN, _SET = 'clock_run', 'clock_set'
+_RECEIPT = 'app_request'                                    # the camera logs a request it received from the app
+_SENT, _ANSWER = 'cam_msg_0x68_tx', 'cam_msg_0x68_rx'      # iOS app log: the mode request and the camera's answer
+_BOUNDED = CAMERA_CLOCK_PARTS                               # parts of a camera clock that follows the phone clock
 _DAY_MS = 86_400_000
 
 
 def _wrapped(ms):
     """A difference of two times of day in ms, folded into -12 h .. +12 h."""
     return (ms + _DAY_MS // 2) % _DAY_MS - _DAY_MS // 2
+
+
+def camera_utc_s(anchor, ms):
+    """UTC seconds of a camera log line whose clock reads ms of the day, on the date of its anchor: the line lies
+    within half a day of the time of day the date was given at, on either side of midnight."""
+    step = (ms - anchor.origin + DAY_WRAP_S * 1000) % _DAY_MS - DAY_WRAP_S * 1000
+    return anchor.value + (anchor.origin + step) / 1000 - KST_OFFSET_S
 
 
 class Anchor:
@@ -52,12 +71,14 @@ class Anchor:
     the record is there and was turned down. value and origin are the numbers of the reference, detail and
     evidence go into the definition of the basis.
     """
-    __slots__ = ('ok', 'missing', 'message', 'value', 'origin', 'detail', 'evidence', 'part')
+    __slots__ = ('ok', 'missing', 'message', 'value', 'origin', 'detail', 'evidence', 'part', 'bounded')
 
-    def __init__(self, message=None, missing=False, value=None, origin=None, detail=None, evidence=(), part=None):
+    def __init__(self, message=None, missing=False, value=None, origin=None, detail=None, evidence=(), part=None,
+                 bounded=True):
         self.ok, self.missing, self.message = message is None, missing, message
         self.value, self.origin, self.detail, self.evidence = value, origin, detail, tuple(evidence)
         self.part = part        # which of several references of one file the value rests on (basis key)
+        self.bounded = bounded  # False: the clock bound of the basis does not hold for this reference
 
 
 def _video(path, suffix):
@@ -146,7 +167,11 @@ class Facts:
         self.zones = {}         # app log file -> UTC offsets its entries give and how many gave none
         self.names = {}         # app log file -> {(time in the file name, time of the first entry)}
         self.camera = {}        # camera log file -> [(byte offset, kind, values, evidence)] of its clock records
+        self.camera_files = {}  # camera log file -> (folder, time in the file name or None)
+        self.receipts = {}      # camera log file -> [(byte offset, values, evidence)] of the requests it logs
+        self.commands = []      # (app log file, kind, values, evidence) of the mode requests and answers
         self._videos, self._clocks, self._zones, self._opened, self._camera = {}, {}, {}, {}, {}
+        self._sent = None       # the mode requests of the app with their UTC time and answer, once read
 
     def at(self, line, file_ref):
         return Here(self, line, file_ref)
@@ -208,12 +233,22 @@ class Facts:
         if line['profile_id'] in _CAMERA_LOGS:
             kind = record_kind(line['record_ref'])
             at = (line['record_ref'].get('locator') or {}).get('file_byte_start')
+            folder = path.replace(chr(92), '/').rpartition('/')[0]
+            if file_ref not in self.camera_files:
+                self.camera_files[file_ref] = (folder, None)
             if kind in (_RUN, _SET) and isinstance(at, int):
                 values = {k: _field(line, k)[0] for k in ('time_prefix', 'file_name_clock', 'previous_time_prefix',
                                                          'set_time')}
-                path = 'set_time' if kind == _SET else 'file_name_clock' if values['file_name_clock'] else 'time_prefix'
+                field = ('set_time' if kind == _SET else 'file_name_clock' if values['file_name_clock']
+                         else 'time_prefix')
                 values['line'] = (line['record_ref'].get('locator') or {}).get('line')
-                self.camera.setdefault(file_ref, []).append((at, kind, values, self._ref(line, file_ref, path=path)))
+                self.camera.setdefault(file_ref, []).append((at, kind, values, self._ref(line, file_ref, path=field)))
+                if values['file_name_clock'] is not None and self.camera_files[file_ref][1] is None:
+                    self.camera_files[file_ref] = (folder, values['file_name_clock'])
+            elif kind == _RECEIPT and isinstance(at, int):
+                values = {k: _field(line, k)[0] for k in ('time_prefix', 'mode', 'p0', 'p1')}
+                self.receipts.setdefault(file_ref, []).append((at, values,
+                                                               self._ref(line, file_ref, path='time_prefix')))
 
         if line['profile_id'] in _APP_LOGS:
             if line['record_ref'].get('record_kind') == _LABEL:
@@ -221,6 +256,9 @@ class Facts:
                 if name is not None:
                     self.names.setdefault(file_ref, set()).add((name, _field(line, _FIRST_CLOCK)[0]))
             kind = record_kind(line['record_ref'])
+            if kind in (_SENT, _ANSWER):
+                values = {k: _field(line, k)[0] for k in ('log_clock', 'mode_code', 'parameter0', 'parameter1')}
+                self.commands.append((file_ref, kind, values, self._ref(line, file_ref, path=_CLOCK)))
             if kind in _SENT_TIME or kind == _REQUEST:
                 zone = self.zones.setdefault(file_ref, {'offsets': {}, 'turned_down': 0})
                 offset, field = _utc_offset(line, kind)
@@ -283,15 +321,109 @@ class Facts:
     def camera_log(self, file_ref, position):
         """Date of the camera clock for a camera log record at this byte offset: value is the start of that date
         in seconds counted as if it were UTC, origin the time of day in ms the date belongs to."""
-        if file_ref not in self._camera:
-            self._camera[file_ref] = self._camera_timeline(file_ref)
-        timeline = self._camera[file_ref]
+        timeline = self._timeline(file_ref)
         if not isinstance(position, int):
             return Anchor('the record has no byte offset in its file')
         i = bisect.bisect_right([at for at, _ in timeline], position) - 1
         if i < 0:
             return Anchor('no line with a clock precedes the record in its file', missing=True)
         return timeline[i][1]
+
+    def _timeline(self, file_ref):
+        if file_ref not in self._camera:
+            self._camera[file_ref] = self._checked(file_ref, self._camera_timeline(file_ref))
+        return self._camera[file_ref]
+
+    def _setting_before(self, file_ref):
+        """(file, anchor) of the setting the first run of a camera log carries on: the last run of the log before it
+        in the same folder (by the time in the names), when that run follows the phone clock; else None."""
+        folder, name = self.camera_files.get(file_ref, (None, None))
+        earlier = [(n, ref) for ref, (f, n) in self.camera_files.items()
+                   if name is not None and ref != file_ref and f == folder and n is not None and n < name]
+        if not earlier:
+            return None
+        previous = max(earlier)[1]
+        timeline = self._timeline(previous)
+        last = timeline[-1][1] if timeline else None
+        if last is None or not last.ok or not last.bounded or not (last.part or '').startswith(_BOUNDED):
+            return None
+        return previous, last
+
+    def _requests(self):
+        """The mode requests of the app logs: UTC time, mode, parameters, and the first answer of the same mode
+        after the request, before another request and within the tolerance."""
+        if self._sent is None:
+            by_file = {}
+            for file_ref, kind, values, evidence in self.commands:
+                zone = self.zone(file_ref)
+                try:
+                    wall_s = READERS['calendar_ms'](values['log_clock']) / 1000
+                except Unusable:
+                    continue
+                if zone.ok:
+                    by_file.setdefault(file_ref, []).append((wall_s - zone.value, kind, values, evidence))
+            self._sent = []
+            for entries in by_file.values():
+                entries.sort(key=lambda e: e[0])
+                for i, (utc_s, kind, values, evidence) in enumerate(entries):
+                    if kind != _SENT:
+                        continue
+                    answer = None
+                    for later in entries[i + 1:]:
+                        if later[1] == _SENT or later[0] - utc_s > ANCHOR_TOLERANCE_S:
+                            break
+                        if later[2]['mode_code'] == values['mode_code']:
+                            answer = later
+                            break
+                    self._sent.append({'utc_s': utc_s, 'clock': values['log_clock'], 'evidence': evidence,
+                                       'mode': (values['mode_code'], values['parameter0'], values['parameter1']),
+                                       'answer': answer})
+        return self._sent
+
+    def _pair(self, state, receipt):
+        """camera - phone of a request the camera logs, from the one app request of that mode and parameters
+        within the tolerance: [receipt - answer, receipt - request] in seconds (no lower end without an answer)."""
+        _, values, evidence = receipt
+        try:
+            camera_s = camera_utc_s(state, READERS['day_ms'](values['time_prefix']))
+        except Unusable:
+            return None
+        sent = [s for s in self._requests() if s['mode'] == (values['mode'], values['p0'], values['p1'])
+                and abs(s['utc_s'] - camera_s) <= ANCHOR_TOLERANCE_S]
+        if len(sent) != 1:
+            return None
+        s, = sent
+        answer = s['answer']
+        low = round(camera_s - answer[0], 3) if answer is not None else None
+        detail = {'receipt_clock': values['time_prefix'], 'request_clock': s['clock'],
+                  'answer_clock': answer[2]['log_clock'] if answer is not None else None,
+                  'camera_minus_phone_s': [low, round(camera_s - s['utc_s'], 3)]}
+        return detail, [evidence, s['evidence']] + ([answer[3]] if answer is not None else [])
+
+    def _checked(self, file_ref, timeline):
+        """The timeline with each run that follows the phone clock checked against the requests the camera logs in
+        it. A run with a pair outside the bound loses the bound."""
+        receipts = sorted(self.receipts.get(file_ref, ()), key=lambda r: r[0])
+        spans = {}                  # run -> byte ranges; a tolerated step back keeps the run of its setting
+        for i, (at, state) in enumerate(timeline):
+            end = timeline[i + 1][0] if i + 1 < len(timeline) else None
+            spans.setdefault(id(state), (state, []))[1].append((at, end))
+        checked = {}
+        for key, (state, ranges) in spans.items():
+            if not state.ok or not (state.part or '').startswith(_BOUNDED):
+                continue
+            pairs = [p for r in receipts if any(a <= r[0] and (e is None or r[0] < e) for a, e in ranges)
+                     for p in [self._pair(state, r)] if p is not None]
+            if not pairs:
+                continue
+            outside = sum(1 for d, _ in pairs if d['camera_minus_phone_s'][1] < -CLOCK_SETTING_S
+                          or (d['camera_minus_phone_s'][0] is not None and d['camera_minus_phone_s'][0] > 0))
+            check = {'bound_s': [-CLOCK_SETTING_S, 0.0], 'pairs': [d for d, _ in pairs], 'outside': outside}
+            checked[key] = Anchor(value=state.value, origin=state.origin,
+                                  detail={**state.detail, 'receipt_check': check},
+                                  evidence=[*state.evidence, *(e for _, refs in pairs for e in refs)],
+                                  part=state.part, bounded=outside == 0)
+        return [(at, checked.get(id(state), state)) for at, state in timeline]
 
     def _camera_timeline(self, file_ref):
         """[(byte offset, anchor from there on)] of a camera log file."""
@@ -333,8 +465,16 @@ class Facts:
                     else:
                         detail = {'from': 'file_name', 'file_name_clock': name, 'first_line_clock': values['time_prefix'],
                                   'difference_s': round(difference / 1000, 3), 'tolerance_s': ANCHOR_TOLERANCE_S}
+                        carried, part, refs = self._setting_before(file_ref), 'file_start', [evidence]
+                        if carried is not None:
+                            previous, setting = carried
+                            detail['carried_setting'] = setting.detail.get('carried_setting') or {
+                                'file_ref': previous, 'part': setting.part, 'set_time': setting.detail.get('set_time'),
+                                'line_clock': setting.detail.get('line_clock')}
+                            detail['previous_file_ref'] = previous
+                            part, refs = 'carried_set', [evidence, *setting.evidence]
                         state = Anchor(value=name_s - name_s % 86400, origin=name_ms, detail=detail,
-                                       evidence=[evidence], part='file_start')
+                                       evidence=refs, part=part)
                 last_set = None
             else:                                               # the clock steps back
                 if last_set is None or abs(_wrapped(clock - last_set)) > ANCHOR_TOLERANCE_S * 1000:

@@ -300,14 +300,26 @@ setting get the date of the file name when the first line of the file starts wit
 camera started again) ends that date until the next setting, unless it is the step back of the setting just
 before it (within 5 s of the time set). A line lies within 12 h of the time its date was given at, across
 midnight too. The zone is the one of the camera clock (UTC+09:00, `KST_OFFSET_S`). Each setting and each dated
-file start is a time basis of its own (`camera_log_clock` with `set_line<N>` or `file_start` in its key).
-Lines without a date stay empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` (`info`).
+file start is a time basis of its own (`camera_log_clock` with `set_line<N>`, `carried_set` or `file_start` in its
+key). Lines without a date stay empty with `NORMALIZATION_TIME_ANCHOR_UNAVAILABLE` (`info`).
 
 The time bases name their clock in `uncertainty.clock` (integrated spec 4.3): every app log entry basis reads the
 phone clock (`entry_clock`, `{"id": "phone"}`), and a camera log basis after a setting follows it
 (`{"follows": "phone", "offset_min_s": -1.0, "offset_max_s": 0.0}`): the camera reads the phone time cut to the
-second it was set to, so it is up to 1 s behind the phone and never ahead. A dated file start has no such bound,
-since the setting it follows is not in the file.
+second it was set to, so it is up to 1 s behind the phone and never ahead. A dated file start carries the setting
+on (`carried_set`, the same bound) when the camera log before it in the same folder, by the time in the names,
+ends on a setting or on such a file start: the camera clock can only show the phone time after the app has set
+it. `definition.anchor.carried_setting` names the file and the line of that setting. Any other dated file start
+(`file_start`) has no bound.
+
+Each bounded run is checked against the lines in which the camera logs a request of the app
+(`Receive APP mode:<m>, parameters:<a>, <b>`, record `app_request`). The iOS app log holds the request
+(`cam_msg_0x68_tx`, same mode and parameters, the only one within 5 s) and the answer of the camera
+(`cam_msg_0x68_rx` of the same mode after it). The camera received the request after the app sent it and before
+the app read the answer, so camera - phone lies between receipt - answer and receipt - request.
+`definition.anchor.receipt_check` lists the pairs; a run with a pair outside -1 .. 0 s (`outside` > 0) keeps its
+date but gets no bound, and a later file does not carry it on. On the iOS input the four pairs of 2026-10-14
+give -0.99 .. -0.84, -1.15 .. -0.96, -0.26 .. -0.10 and -0.27 .. -0.08 s, all within the bound.
 
 The Android height comes from `verticalDistance`, the height above the takeoff point (the iOS `relative_height_raw`
 is the same field of the frame, raw). `FlightRevGps.altitude`, the height above mean sea level in mm, is not
