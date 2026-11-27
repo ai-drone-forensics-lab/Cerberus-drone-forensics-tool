@@ -101,5 +101,3 @@ class NormalizedBundleOptimizationTests(unittest.TestCase):
                 finally:
                     iterator.close()
                     path.write_bytes(before)
-
-
