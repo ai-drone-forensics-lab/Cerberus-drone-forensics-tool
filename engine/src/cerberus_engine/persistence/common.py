@@ -132,9 +132,18 @@ class CommonStore:
         artifact_hashes = {name: hashlib.sha256(Path(path).read_bytes()).hexdigest() for name, path in
             (("mapped_manifest_sha256", mapped_manifest_path), ("normalized_manifest_sha256", normalized_manifest_path))}
         db = sqlite3.connect(self.path, isolation_level=None)
-        groups, sources, bases, results, pending = {}, {}, {}, {}, []
+        groups, sources, bases, results, pending = {}, set(), {}, {}, []
         counts, statuses = Counter(), Counter()
         reused = []
+        statements, source_batch = {}, []
+        source_counts = Counter()
+        uuids, runs = {}, {}
+
+        def uuid_value(value):
+            key = str(value)
+            if key not in uuids:
+                uuids[key] = _uuid(key)
+            return uuids[key]
 
         def check():
             if cancel is not None and cancel.is_set():
@@ -142,30 +151,45 @@ class CommonStore:
 
         def insert(table, values):
             names = tuple(values)
-            cursor = db.execute(f"INSERT INTO {table} ({','.join(names)}) VALUES ({','.join('?' for _ in names)})",
-                                tuple(values[name] for name in names))
+            key = (table, names)
+            sql = statements.get(key)
+            if sql is None:
+                sql = f"INSERT INTO {table} ({','.join(names)}) VALUES ({','.join('?' for _ in names)})"
+                statements[key] = sql
+            cursor = db.execute(sql, tuple(values[name] for name in names))
             return cursor.lastrowid
 
+        def flush_sources():
+            if source_batch:
+                names = tuple(source_batch[0])
+                sql = f"INSERT INTO source_record ({','.join(names)}) VALUES ({','.join('?' for _ in names)})"
+                db.executemany(sql, (tuple(row[name] for name in names) for row in source_batch))
+                source_batch.clear()
+
         def source_id(run, record_id):
-            return str(uuid5(UUID(run), "source:" + record_id))
+            return str(uuid5(uuid_value(run), "source:" + record_id))
 
         def basis_id(run, reference):
-            return str(uuid5(UUID(run), "basis:" + reference))
+            return str(uuid5(uuid_value(run), "basis:" + reference))
 
         try:
             db.execute("PRAGMA foreign_keys=ON")
             self._schema(db)
             db.execute("BEGIN IMMEDIATE")
             db.execute("PRAGMA defer_foreign_keys=ON")
-            for item in iter_common_inputs(mapped_manifest_path, normalized_manifest_path, rule_provider, cancel=cancel):
+            for item in iter_common_inputs(mapped_manifest_path, normalized_manifest_path, rule_provider,
+                                          cancel=cancel, spool_directory=self.path.parent):
                 check()
                 source, routed = native(item.source), item.record
                 row = routed.row
                 norm = row["normalization"]
                 if norm["analysis_results"]:
                     raise ValueError("Analysis key loading requires approved analysis key definitions")
-                input_id, parse_id = _uuid(source["input_source_id"]), _uuid(source["parse_run_id"])
-                run = str(uuid5(_uuid(norm["run_id"]), f"{row['run_id']}:{input_id}:{parse_id}"))
+                input_id, parse_id = uuid_value(source["input_source_id"]), uuid_value(source["parse_run_id"])
+                run_key = (norm["run_id"], row["run_id"], input_id, parse_id)
+                if run_key not in runs:
+                    runs[run_key] = str(uuid5(uuid_value(norm["run_id"]), f"{row['run_id']}:{input_id}:{parse_id}"))
+                run = runs[run_key]
                 execution = source["execution"]
                 signature = (source["case_id"], input_id.hex, parse_id.hex, execution["plugin_id"],
                              row["manufacturer"], row["parser_version"], row["mapping_version"], norm["version"], norm["config_hash"])
@@ -201,7 +225,7 @@ class CommonStore:
                     raise ValueError("One Common execution has conflicting source metadata")
                 group["status"][norm["status"]] += 1
                 statuses[norm["status"]] += 1
-                file_id = _uuid(source["file_entry_id"])
+                file_id = uuid_value(source["file_entry_id"])
                 description = row["record_ref"]["source"]
                 previous = group["files"].setdefault(file_id.hex, description)
                 if canonical(previous) != canonical(description):
@@ -210,7 +234,8 @@ class CommonStore:
                 sid = source_id(run, record["record_id"])
                 if sid in sources:
                     raise ValueError("Duplicate source record in a Common execution")
-                sources[sid] = run
+                sources.add(sid)
+                source_counts[run] += 1
                 if group["reused"]:
                     stored_source = db.execute("""SELECT source_file_ref,record_kind,record_locator,record_identity_key
                         FROM source_record WHERE common_run_id=? AND source_record_id=?""", (run, sid)).fetchone()
@@ -224,12 +249,14 @@ class CommonStore:
                 if any(diagnostics[key] for key in ("mapping_issues", "normalization_issues", "parsing_issues")):
                     group["record_diagnostics"][sid] = diagnostics
                 parent = source_id(run, record["parent_record_id"]) if record["parent_record_id"] else None
-                insert("source_record", {"source_record_id": sid, "common_run_id": run,
+                source_batch.append({"source_record_id": sid, "common_run_id": run,
                     "source_input_ref": input_id.bytes, "source_file_ref": file_id.bytes, "parent_record_id": parent,
                     "platform": row["platform"], "record_kind": record["record_kind"],
                     "record_locator": canonical(record["locator"]), "source_sequence": record["source_sequence"],
                     "record_identity_key": record["record_id"]})
                 counts["source_record"] += 1
+                if len(source_batch) >= 512 or routed.common_bases or routed.common_records:
+                    flush_sources()
                 for basis in native(routed.common_bases):
                     bid = basis_id(run, basis["basis_ref"])
                     encoded = canonical(basis)
@@ -276,6 +303,7 @@ class CommonStore:
                     counts[table] += 1
             # Exhaustion above includes the verifier's final file-integrity checks.
             check()
+            flush_sources()
             for run, table, pk, column, reference in pending:
                 target = results.get((run, reference))
                 expected = "aircraft" if column == "aircraft_id" else "device"
@@ -284,7 +312,7 @@ class CommonStore:
                 db.execute(f"UPDATE {table} SET {column}=? WHERE {_PK[table]}=?", (target[1], pk))
             for run, group in groups.items():
                 if group["reused"]:
-                    if sum(value == run for value in sources.values()) != group["stored_count"]:
+                    if source_counts[run] != group["stored_count"]:
                         raise ValueError("An existing Common run contains a different source record count")
                     continue
                 status = "FAILED" if group["status"]["failed"] == sum(group["status"].values()) else (

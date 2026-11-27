@@ -29,6 +29,23 @@ import test_normalization_common_schema as schema_fixtures
 
 
 class CommonValueRoutingTests(unittest.TestCase):
+    def test_source_rpc_omission_warning_keeps_raw_record_without_normalization_failure(self):
+        payload = (b'[1 2026-09-14 19:05:06] [I|InterfaceWifi]: [rpc] Req:50 Rep:60 - '
+                   b'data length too long: 6579, ignore print. spent time:251\n')
+        row, = self.actual_hover("aircraft", "app_log", payload, "control_engine.log")
+        self.assertEqual(row["observations"], [])
+        self.assertTrue(row["parsed_snapshot"]["errors"])
+        self.assertTrue(all(item["severity"] == "warning" for item in row["parsed_snapshot"]["errors"]))
+        for legacy in (False, True):
+            original = deepcopy(row)
+            if legacy:
+                original["mapping_status"] = "upstream_error"
+            with self.subTest(legacy=legacy):
+                routed = self.router(original, rules_for).route(original, source_ref=self.source(original))
+                self.assertEqual(routed.row["normalization"]["status"], "completed")
+                self.assertEqual(routed.common_records, ())
+                self.assert_original_unchanged(routed, original)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

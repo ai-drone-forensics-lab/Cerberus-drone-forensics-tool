@@ -79,6 +79,30 @@ class NativeGnssCommonTests(unittest.TestCase):
         self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
         self.assertEqual(self.query("PRAGMA integrity_check"), [("ok",)])
 
+    def test_native_gnss_files_have_distinct_scoped_bases_in_one_bundle(self):
+        targets = []
+        for latitude in (37.5, 37.6):
+            payload = ("12:00:00.123 INFO ble <H130PBFlightRealtimeLog 0xa>: {realtime_info {"
+                       f"position_e {{type:POSITION_TYPE_GPS x:{latitude} y:127.1}}" + "}}\n")
+            targets.append(self.fixture.register("app_log", payload.encode()))
+        mapped = self.fixture.run_mapping(*targets)
+
+        def provider(row, observation):
+            rules = rules_for(row, observation)
+            if observation["common_field"] in {"raw_latitude", "raw_longitude"}:
+                return tuple(replace(rule, parameters={"source_unit": "deg",
+                    "crs": "GNSS_NATIVE_UNVERIFIED"}) for rule in rules)
+            return rules
+
+        normalized = normalize_bundle(mapped["manifest_path"], self.fixture.root / "multi-file-normalized",
+                                      provider, version="native-gps-test", config={})
+        self.store.initialize(MIGRATION, native_coordinates=True)
+        self.store.load_bundle(mapped["manifest_path"], normalized["manifest_path"], provider)
+        self.assertEqual(self.query("SELECT latitude_deg,longitude_deg FROM time_position ORDER BY latitude_deg"),
+                         [(37.5, 127.1), (37.6, 127.1)])
+        self.assertEqual(self.query("SELECT count(DISTINCT basis_key) FROM value_basis"), [(2,)])
+        self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
+
     def test_default_prepared_entrypoint_does_not_claim_a_verified_datum(self):
         payload = ("12:00:00.123 INFO ble <H130PBFlightRealtimeLog 0xa>: {realtime_info {"
                    "position_e {type:POSITION_TYPE_GPS x:37.5 y:127.1}}}\n")
