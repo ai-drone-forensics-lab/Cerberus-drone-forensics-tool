@@ -140,10 +140,11 @@ def basis_of(target, line, file_ref, source_input_ref, cell=None):
         definition['anchor'] = anchor.detail
     clock = b.clock and (b.clock_part is None or (part or '').startswith(b.clock_part)) and (
         anchor is None or anchor.bounded)
+    own = anchor.clock if anchor is not None and anchor.clock else None     # a bound measured for this reference
     return {'basis_ref': f'{b.kind}:{key}', 'kind': b.kind, 'key': key, 'unit': b.unit, 'time_basis': b.time_basis,
             'coordinate_frame': b.frame, 'reference_key': reference,
             'anchor_record_ref': None, 'definition': definition,
-            'uncertainty': {'clock': dict(b.clock)} if clock else {}}
+            'uncertainty': {'clock': dict(own or b.clock)} if clock else {}}
 
 
 class _Line:

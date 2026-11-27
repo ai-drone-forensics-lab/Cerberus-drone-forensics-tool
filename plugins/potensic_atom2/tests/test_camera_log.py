@@ -168,7 +168,7 @@ class CameraClockBoundTest(unittest.TestCase):
             'bound_s': [-1.0, 0.0], 'outside': 0,
             'pairs': [{'receipt_clock': '13:51:20:659', 'request_clock': '2026-10-14 13:51:21.498',
                        'answer_clock': '2026-10-14 13:51:21.648', 'camera_minus_phone_s': [-0.989, -0.839]}]})
-        self.assertEqual(self._basis(facts, 'a', 70, '13:51:21:000')['uncertainty'], BOUND)
+        self.assertEqual(self._basis(facts, 'a', 70, '13:51:25:000')['uncertainty'], BOUND)
 
     def test_a_request_the_camera_logs_outside_the_bound_drops_it_and_is_not_carried(self):
         log = SET_LOG + [_receipt(60, '13:51:19:000')]          # 2.5 s before the app sent it: more than 1 s behind
@@ -179,6 +179,17 @@ class CameraClockBoundTest(unittest.TestCase):
                          (False, 1, [None, -2.498]))
         self.assertEqual(self._basis(facts, 'a', 70, '13:51:21:000')['uncertainty'], {})
         self.assertEqual(facts.camera_log('b', 10).part, 'file_start')
+
+    def test_a_line_near_a_logged_request_takes_the_bound_that_request_measured(self):
+        log = SET_LOG + [_receipt(60, '13:51:20:659')]
+        facts = self._facts({'a': log}, [ZONE, _request(2, '2026-10-14 13:51:21.498'),
+                                         _answer(3, '2026-10-14 13:51:21.648')])
+        near = self._basis(facts, 'a', 70, '13:51:20:671')          # 12 ms after the receipt: the change of mode
+        far = self._basis(facts, 'a', 80, '13:51:22:000')           # 1.3 s after it
+        self.assertEqual((near['uncertainty'], '.set_line40_receipt60.' in near['key']),
+                         ({'clock': {'follows': 'phone', 'offset_min_s': -0.989, 'offset_max_s': -0.839}}, True))
+        self.assertEqual(near['definition']['anchor']['near_receipt']['within_s'], 1.0)
+        self.assertEqual((far['uncertainty'], '.set_line40.' in far['key']), (BOUND, True))
 
     def test_a_request_of_another_mode_or_two_alike_is_not_paired(self):
         for app in ([ZONE, _request(2, '2026-10-14 13:51:19.000', mode=0)],
