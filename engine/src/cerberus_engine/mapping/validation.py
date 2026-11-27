@@ -195,16 +195,17 @@ def validate_record(row):
         require(all(cause in all_issues and cause != item["issue_id"] for cause in item["cause_issue_ids"]), "Unresolved issue cause")
     require((not errors and snapshot["parse_status"] == "ok") or
             (errors and snapshot["parse_status"] in {"partial", "error", "unsupported"}), "Parse status disagrees with the actual field errors")
-    fields = set()
+    field_objects = set()
     for section in ("fields", "captures", "auxiliary"):
         require(isinstance(snapshot[section], list), "Snapshot sections must be arrays")
         for index, item in enumerate(snapshot[section]):
             _field(item, errors, field_ref=f"/parsed_snapshot/{section}/{index}", limits=limits)
-            fields.add(canonical(item))
+            field_objects.add(id(item))
     uses_components = any(field.get("value_encoding") == "component_object"
                           for section in ("fields", "captures", "auxiliary") for field in snapshot[section])
     require(not uses_components or len(markers) == 1, "Component values require their execution limit declaration")
     require(isinstance(row["observations"], list), "Observations must be an array")
+    serialized_fields = None
     seen = set()
     for item in row["observations"]:
         require(isinstance(item, dict) and {"observation_id", "common_field", "role", "mapping_condition_id", "mapping_rule_id",
@@ -218,7 +219,12 @@ def validate_record(row):
         require(isinstance(item["source_fields"], list) and item["source_fields"], "An observation needs actual source fields")
         require(isinstance(item["context_refs"], list), "Invalid condition references")
         for field in (*item["source_fields"], *item["context_refs"]):
-            require(canonical(field) in fields, "Observation source differs from the pre-mapping snapshot")
+            # In-memory observations reference the already validated snapshot objects.
+            if id(field) not in field_objects:
+                if serialized_fields is None:
+                    serialized_fields = {canonical(source) for section in ("fields", "captures", "auxiliary")
+                                         for source in snapshot[section]}
+                require(canonical(field) in serialized_fields, "Observation source differs from the pre-mapping snapshot")
             require(field["field_status"] == "ok" and field.get("presence") in {"present", "explicit_null"}, "Unreadable or missing observation source")
         field = item["source_fields"][0]
         if item["raw_value_encoding"] == "component_object" and not component_envelope(item["raw_value"]):

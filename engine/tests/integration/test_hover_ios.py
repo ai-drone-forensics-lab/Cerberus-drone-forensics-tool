@@ -161,26 +161,26 @@ class HoverIosTests(unittest.TestCase):
             self.assertEqual(result.status, "FAILED")
             self.assertTrue(result.diagnostics)
 
-    def test_preferences_preserve_bytes_and_independent_accounts(self):
+    def test_preferences_extract_independent_accounts_without_binary_copy(self):
         payload = {"UserInfoModel": b'{"email":"stored@example.invalid","other_email":"ignore"}',
                    "loginAccount": "different@example.invalid"}
         result = self.run_data(plistlib.dumps(payload, fmt=plistlib.FMT_BINARY), "preferences", "settings.plist")
         self.assertEqual(result.status, "SUCCEEDED", result.diagnostics)
         self.assertEqual(len(result.records), 2)
         values = {item.field_path: item.value for record in result.records for item in record.fields}
-        self.assertEqual(values["UserInfoModel"], payload["UserInfoModel"])
+        self.assertNotIn("UserInfoModel", values)
         self.assertEqual(values["UserInfoModel.email"], "stored@example.invalid")
         self.assertEqual(values["loginAccount"], "different@example.invalid")
         self.assertNotIn("UserInfoModel.other_email", values)
 
-    def test_invalid_embedded_preferences_keep_original_data_and_error(self):
+    def test_invalid_embedded_preferences_keep_source_location_and_error(self):
         path = self.folder / "broken.plist"
         path.write_bytes(plistlib.dumps({"UserInfoModel": b'{"email":'}))
         result, records = self.stream_path(path, "preferences")
         self.assertEqual(result.status, "FAILED", result.diagnostics)
         self.assertEqual(result.produced_record_count, len(records))
         values = {item.field_path: item for record in records for item in record.fields}
-        self.assertEqual(values["UserInfoModel"].value, b'{"email":')
+        self.assertNotIn("UserInfoModel", values)
         self.assertEqual(values["UserInfoModel.email"].value_state, "unreadable")
         self.assertIsNotNone(values["UserInfoModel.email"].diagnostic)
 
@@ -207,7 +207,7 @@ class HoverIosTests(unittest.TestCase):
         self.assertEqual(len(result.records), 1)
         self.assertEqual(self.values(result.records[0])["系统版本"], "15.8.8")
 
-    def test_malformed_analytics_json_keeps_the_source_column_and_diagnostic(self):
+    def test_malformed_analytics_json_keeps_source_location_and_diagnostic(self):
         path = self.folder / "Analytics.sqlite"
         with closing(sqlite3.connect(path)) as connection, connection:
             connection.execute('CREATE TABLE ZZDataCache(id INTEGER PRIMARY KEY,timeStamp TEXT,content TEXT,type INTEGER)')
@@ -216,7 +216,7 @@ class HoverIosTests(unittest.TestCase):
         self.assertEqual(result.status, "FAILED", result.diagnostics)
         self.assertEqual(result.produced_record_count, 1)
         fields = {item.field_path: item for item in records[0].fields}
-        self.assertEqual(fields["ZZDataCache.content"].value, '{"event":')
+        self.assertNotIn("ZZDataCache.content", fields)
         self.assertEqual(fields["__parsed.analytics.content"].value_state, "unreadable")
         self.assertTrue(result.diagnostics)
 

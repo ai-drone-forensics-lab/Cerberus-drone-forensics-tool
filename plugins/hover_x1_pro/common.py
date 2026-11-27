@@ -14,8 +14,8 @@ from cerberus_engine.plugin_runtime.contracts import DetectionBinding, PluginSpe
 from .profile_ids import PROFILE_BINDINGS, PROFILE_REVISION, SQLITE_COMPANIONS
 
 
-PLUGIN_VERSION = "0.2.2"
-RULESET_VERSION = "hover-raw-v3"
+PLUGIN_VERSION = "0.2.6"
+RULESET_VERSION = "hover-raw-v7"
 OUTPUT_CONTRACT = "cerberus-parsed-record-draft-v1"
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
@@ -386,7 +386,7 @@ def parse_message(text, locator, prefix="", *, byte_offset=None, repeated=(), in
     for path, item in walk_nodes(node, prefix, repeated=repeated):
         if item.kind in {"object", "array"} and (item.members or item.items) and not include_containers:
             continue
-        metadata = {"raw_text": text[item.start:item.end], "source_semantics": {}}
+        metadata = {"source_semantics": {}}
         metadata.update(component_metadata(item,
             lambda child: node_locator(text, child, locator, byte_offset=byte_offset)))
         if item.annotation is not None:

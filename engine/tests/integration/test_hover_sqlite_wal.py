@@ -84,6 +84,18 @@ class HoverSqliteWalTests(unittest.TestCase):
     def test_aircraft_media_reads_uppercase_wal_without_changing_original_bytes(self):
         self.check_wal_row("aircraft", "media_db", "MEDIADATA.uuid", "WAL-MEDIA")
 
+    def test_registered_optional_wal_without_a_work_path_cannot_succeed_with_zero_rows(self):
+        target, profile, path, wal = self.fixture("ios", "analytics")
+        target = replace(target, files=(target.files[0], replace(target.files[1], path=None)))
+        registry = PluginRegistry()
+        registry.register(profile)
+        before = digest(path), digest(wal)
+        result = ParserRunner(registry).run(target)
+        self.assertEqual(result.status, "FAILED")
+        self.assertEqual(result.produced_record_count, 0)
+        self.assertIn("INPUT_NOT_FOUND", {item.code for item in result.diagnostics})
+        self.assertEqual((digest(path), digest(wal)), before)
+
     def test_declared_required_wal_cannot_succeed_as_an_empty_main_database(self):
         target, profile, _, _ = self.fixture("ios", "analytics")
         target = replace(target, files=target.files[:1])
