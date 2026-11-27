@@ -174,7 +174,7 @@ realtime_info { timestamp: 125 motors_rpm: [] rc_cmd_raw { roll: 0 } } wifi_sign
         self.assertEqual([self.fields(item)["__parsed.event_code"].value for item in result.records], ["ONE", "TWO"])
         self.assertTrue(all(self.fields(item)["__parsed.warning_class"].value == "unconfirmed" for item in result.records))
 
-    def test_mmkv_keeps_raw_bytes_inner_strings_and_exact_email_path(self):
+    def test_mmkv_keeps_inner_strings_source_ranges_and_exact_email_path(self):
         value = json.dumps({"userInfo": {"email": "e@example.invalid"}, "email": "wrong@example.invalid"})
         payload = mmkv(("KEY_LATEST_LOGIN_ACCOUNT", ""), ("KEY_LOGIN_INFO", value),
                        ("KEY_LATEST_LOGIN_ACCOUNT", "second@example.invalid"), ("OTHER", "ignored"))
@@ -183,12 +183,14 @@ realtime_info { timestamp: 125 motors_rpm: [] rc_cmd_raw { roll: 0 } } wifi_sign
         self.assertEqual(len(result.records), 3)
         first, second, third = map(self.fields, result.records)
         self.assertEqual(first["KEY_LATEST_LOGIN_ACCOUNT"].value, "")
-        self.assertEqual(second["KEY_LOGIN_INFO"].value, value)
+        self.assertNotIn("KEY_LOGIN_INFO", second)
         self.assertEqual(second["KEY_LOGIN_INFO.userInfo.email"].value, "e@example.invalid")
         self.assertEqual(third["KEY_LATEST_LOGIN_ACCOUNT"].value, "second@example.invalid")
-        selected = second["__parsed.mmkv.raw_value"]
-        offset, size = selected.locator["byte_offset"], selected.locator["byte_length"]
-        self.assertEqual(raw[offset:offset + size], selected.value)
+        self.assertNotIn("__parsed.mmkv.raw_value", second)
+        selected = second["KEY_LOGIN_INFO.userInfo.email"]
+        container = selected.locator["container_locator"]
+        offset, size = container["byte_offset"], container["byte_length"]
+        self.assertEqual(json.loads(raw[offset:offset + size].decode("utf-8"))["userInfo"]["email"], selected.value)
         self.assertIs(result.records[1].context["crc_verified"], False)
         self.assertEqual(result.records[1].context["deletion_state"], "not_interpreted")
 

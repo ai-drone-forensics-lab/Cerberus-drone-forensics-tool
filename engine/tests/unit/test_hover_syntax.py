@@ -16,7 +16,9 @@ class HoverSyntaxTests(unittest.TestCase):
         self.assertIs(parsed.get("enabled").value, False)
         self.assertEqual(parsed.get("motors_rpm").to_value(), [0, 1])
         fields = parse_message(text, {"kind": "text", "byte_offset": 0, "byte_length": len(text)}, "wrapper")
-        self.assertEqual(next(item for item in fields if item.field_path == "wrapper.position_e.y").context["raw_text"], "-0")
+        selected = next(item for item in fields if item.field_path == "wrapper.position_e.y")
+        self.assertEqual(text[selected.locator["byte_offset"]:selected.locator["byte_offset"] + selected.locator["byte_length"]], "-0")
+        self.assertNotIn("raw_text", selected.context)
 
     def test_implicit_root_and_duplicate_members_are_not_overwritten(self):
         parsed = parse_proto('a:1 a:2 empty:{} list:[] text:"" nullable:null')
@@ -47,9 +49,10 @@ class HoverSyntaxTests(unittest.TestCase):
         source = b"prefix " + text.encode("utf-8")
         fields = parse_message(text, {"kind": "text", "byte_offset": 7,
                                       "byte_length": len(source) - 7, "line_start": 5}, "message")
-        for item in fields:
+        for item, token in zip(fields, ('"호버"', '12'), strict=True):
             start, length = item.locator["byte_offset"], item.locator["byte_length"]
-            self.assertEqual(source[start:start + length].decode("utf-8"), item.context["raw_text"])
+            self.assertEqual(source[start:start + length].decode("utf-8"), token)
+            self.assertNotIn("raw_text", item.context)
         self.assertEqual(fields[-1].locator["line_start"], 6)
 
     def test_quoted_strings_are_data_and_invalid_boundaries_fail(self):
@@ -85,7 +88,8 @@ class HoverSyntaxTests(unittest.TestCase):
         self.assertEqual(code.value, 131521)
         self.assertEqual(code.data_type, "int")
         self.assertEqual(code.context["numeric_annotation"], "(0x201c1 MODULE_ID_FC VNS_DATA_NOT_UPDATE)")
-        self.assertEqual(code.context["raw_text"], "131521(0x201c1 MODULE_ID_FC VNS_DATA_NOT_UPDATE)")
+        self.assertEqual(text[code.locator["byte_offset"]:code.locator["byte_offset"] + code.locator["byte_length"]],
+                         "131521(0x201c1 MODULE_ID_FC VNS_DATA_NOT_UPDATE)")
         self.assertEqual(domain.value, "DOMAIN_TAKEOFF")
         with self.assertRaises(ParserError):
             parse_proto("error_code:131521(unclosed")

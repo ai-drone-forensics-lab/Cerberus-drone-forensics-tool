@@ -381,7 +381,7 @@ print(json.dumps([(item.source_sequence, item.fields[0].field_path,
         self.assertEqual(omitted.diagnostic.code, "PARSE_MISSING_FIELD")
         self.assertEqual(omitted.diagnostic.severity, "warning")
         self.assertNotIn("__parsed.rpc[0].payload", self.values(record))
-        self.assertEqual(self.values(record)["__parsed.log.body"], (prefix + body).decode().split("]: ", 1)[1].rstrip("\n"))
+        self.assertNotIn("__parsed.log.body", self.values(record))
         invalid = self.run_bytes("app_log", prefix + b'data length too long: missing\n', name="control_engine.log")
         self.assertEqual(invalid.status, "FAILED")
 
@@ -392,16 +392,79 @@ print(json.dumps([(item.source_sequence, item.fields[0].field_path,
         self.assertEqual(result.produced_record_count, 1)
         self.assertEqual(len(records), 1)
         self.assertEqual(self.values(records[0])["__parsed.rpc[0].message_name"], "takeoff_response")
-        self.assertNotIn("\0", self.values(records[0])["__parsed.log.body"])
+        self.assertNotIn("__parsed.log.body", self.values(records[0]))
         self.assertFalse(result.diagnostics)
         padding = records[0].context["eof_padding"]
-        self.assertEqual(padding["raw_bytes"], payload[len(payload) - 8:])
+        self.assertNotIn("raw_bytes", padding)
         self.assertEqual(padding["locator"]["byte_offset"], len(payload) - 8)
         self.assertEqual(padding["locator"]["byte_length"], 8)
         self.assertEqual(padding["policy"], EOF_NUL_POLICY)
         self.assertEqual(padding["source_size"], len(payload))
         self.assertIs(padding["verified_eof"], True)
         self.assertEqual(next(self.directory.glob("*.bin")).read_bytes(), payload)
+
+    def test_bluetooth_omitted_rpc_without_timing_keeps_later_records(self):
+        first = b'[462015.797 2026-10-19 14:18:04] [I|InterfaceBT]: [rpc] Req:800 - data length too long: 2120, ignore print\n'
+        last = b'[462016.027 2026-10-19 14:18:04] [I|FC]: Detected fc state changed to FLIGHT_CONTROL_STATE_ARM\n'
+        result = self.run_bytes('app_log', first + last, name='control_engine.log')
+        self.assertEqual(result.status, 'SUCCEEDED')
+        self.assertEqual(len(result.records), 2)
+        self.assertEqual(result.records[1].locator['byte_offset'], len(first))
+        missing = next(item for item in result.records[0].fields if item.field_path == '__parsed.rpc_omitted_payload')
+        self.assertEqual(missing.value_state, 'absent')
+        self.assertEqual(missing.diagnostic.severity, 'warning')
+        self.assertNotIn('__parsed.rpc[0].payload', self.values(result.records[0]))
+
+    def test_complete_tracker_terminal_keeps_padding_location_without_binary_copy(self):
+        prefix = b'[150671.291 2026-10-30 14:18:46] [I|TargetTracker]: '
+        body = b'After Bytetrack, primary_traj: [0x7f7c38f460], trace_state: 3, end_frame: 3091, ave_roi: 610, 472, 640, 562\n'
+        result = self.run_bytes('app_log', prefix + body + b'\0' * 750, name='track_manager.log')
+        self.assertEqual(result.status, 'SUCCEEDED')
+        item, = result.records
+        self.assertEqual(item.context['eof_padding']['byte_length'], 750)
+        self.assertNotIn('raw_bytes', item.context['eof_padding'])
+        for invalid in (prefix + body[:-2] + b'\0' * 750, prefix + body + b'\0bad'):
+            self.assertEqual(self.run_bytes('app_log', invalid, name='track_manager.log').status, 'FAILED')
+
+    def test_control_complete_terminal_messages_preserve_verified_eof_padding(self):
+        examples = (
+            (b'Camera', b'camera nn_recv :40'),
+            (b'Captain', b'Send request command to Captain: {id: CAPTAIN_REQ_ID_START_VIDEO start_or_stop_video: false}'),
+        )
+        for module, body in examples:
+            prefix = b'[1 2026-10-30 14:18:46] [I|' + module + b']: '
+            with self.subTest(module=module):
+                result = self.run_bytes("app_log", prefix + body + b'\n' + b'\0' * 64, name="control_engine.log")
+                self.assertEqual(result.status, "SUCCEEDED", result.diagnostics)
+                record, = result.records
+                self.assertEqual(record.context["eof_padding"]["byte_length"], 64)
+                self.assertNotIn("__parsed.log.body", self.values(record))
+                for suffix in (b'\0bad', b'\0\n' + prefix + body + b'\n'):
+                    self.assertEqual(self.run_bytes("app_log", prefix + body + b'\n' + suffix,
+                                                   name="control_engine.log").status, "FAILED")
+        for module, body in ((b'Unknown', examples[0][1]), (b'Captain', examples[1][1][:-1]),
+                             (b'Captain', examples[1][1] + b' garbage'), (b'Camera', b'camera nn_recv :')):
+            payload = b'[1 2026-10-30 14:18:46] [I|' + module + b']: ' + body + b'\n' + b'\0' * 64
+            self.assertEqual(self.run_bytes("app_log", payload, name="control_engine.log").status, "FAILED")
+
+    def test_captain_complete_terminal_messages_preserve_verified_eof_padding(self):
+        examples = (
+            (b'FC', b'Detected fc state changed to FLIGHT_CONTROL_STATE_DISARM'),
+            (b'GetGearAction', b'dial_position: [1] mission_type: [HOVER] enable_tracking: [1]'),
+        )
+        for module, body in examples:
+            prefix = b'[1 2026-10-30 14:18:46] [I|' + module + b']: '
+            with self.subTest(module=module):
+                result = self.run_bytes("app_log", prefix + body + b'\n' + b'\0' * 1115, name="captain.log")
+                self.assertEqual(result.status, "SUCCEEDED", result.diagnostics)
+                record, = result.records
+                self.assertEqual(record.context["eof_padding"]["byte_length"], 1115)
+                self.assertNotIn("__parsed.log.body", self.values(record))
+                for suffix in (b'\0bad', b'\0\n' + prefix + body + b'\n'):
+                    malformed = self.run_bytes("app_log", prefix + body + b'\n' + suffix, name="captain.log")
+                    self.assertEqual(malformed.status, "FAILED")
+        invalid = b'[1 2026-10-30 14:18:46] [I|Unknown]: dial_position: [1] mission_type: [HOVER] enable_tracking: [1]\n' + b'\0' * 8
+        self.assertEqual(self.run_bytes("app_log", invalid, name="captain.log").status, "FAILED")
 
     def test_exception_numeric_annotations_remain_raw_and_do_not_become_warning_events(self):
         payload = b'[1 2026-10-14 01:02:03] [I|Publisher]: PublishToModules: { module_id: MODULE_ID_EM exceptions { exceptions { error_code: 131521(0x201c1 MODULE_ID_FC VNS_DATA_NOT_UPDATE) domains: DOMAIN_TAKEOFF } exceptions { error_code: 465920(0x71c00 MODULE_ID_VIO VIO_CAMERA_NOT_UPDATE) domains: DOMAIN_TAKEOFF } } events { events { id: EVENT_ID_HEARTBEAT } events { id: EVENT_ID_FORCE_LAND_STORAGE_FULL } } }\n'
@@ -412,11 +475,11 @@ print(json.dumps([(item.source_sequence, item.fields[0].field_path,
         self.assertEqual([item.value for item in errors], [131521, 465920])
         self.assertEqual([item.data_type for item in errors], ["int", "int"])
         self.assertIn("VNS_DATA_NOT_UPDATE", errors[0].context["numeric_annotation"])
-        self.assertIn("131521(0x201c1", errors[0].context["raw_text"])
+        self.assertNotIn("raw_text", errors[0].context)
         for item in errors:
             location = item.locator
             self.assertEqual(payload[location["byte_offset"]:location["byte_offset"] + location["byte_length"]].decode(),
-                             item.context["raw_text"])
+                             str(item.value) + item.context["numeric_annotation"])
         self.assertEqual([item.value for item in record.fields if item.field_path == "__parsed.warning.code"],
                          ["EVENT_ID_FORCE_LAND_STORAGE_FULL"])
 
@@ -427,10 +490,10 @@ print(json.dumps([(item.source_sequence, item.fields[0].field_path,
         self.assertEqual(result.produced_record_count, 1)
         self.assertEqual(len(records), 1)
         self.assertEqual(self.values(records[0])["events.events[0].id"], "EVENT_ID_HEARTBEAT")
-        self.assertNotIn("\0", self.values(records[0])["__parsed.log.body"])
+        self.assertNotIn("__parsed.log.body", self.values(records[0]))
         self.assertFalse(result.diagnostics)
         padding = records[0].context["eof_padding"]
-        self.assertEqual(padding["raw_bytes"], payload[len(payload) - 9:])
+        self.assertNotIn("raw_bytes", padding)
         self.assertEqual(padding["locator"]["byte_offset"], len(payload) - 9)
         self.assertEqual(padding["locator"]["byte_length"], 9)
         self.assertEqual(padding["byte_offset"], len(payload) - 9)
@@ -449,7 +512,7 @@ print(json.dumps([(item.source_sequence, item.fields[0].field_path,
         record = result.records[1]
         padding = record.context["eof_padding"]
         self.assertEqual((padding["locator"]["byte_offset"], padding["locator"]["byte_length"]), (len(payload) - 17, 17))
-        self.assertEqual(payload[padding["locator"]["byte_offset"]:], padding["raw_bytes"])
+        self.assertNotIn("raw_bytes", padding)
         self.assertEqual(self.values(record)["get_activate_state_response.manufacture_info.sn"], "가나다")
         self.assertEqual(record.locator["byte_offset"] + record.locator["byte_length"], len(payload) - 17)
 
@@ -464,12 +527,12 @@ print(json.dumps([(item.source_sequence, item.fields[0].field_path,
         self.assertFalse(result.diagnostics)
         last = result.records[-1]
         self.assertEqual(last.context["structure"]["message_kind"], "unselected_message")
-        self.assertEqual(self.values(last)["__parsed.log.body"], "PublishToApp: {error { }} Size: 2")
+        self.assertNotIn("__parsed.log.body", self.values(last))
         self.assertEqual(last.locator["byte_offset"], len(normal) * 20)
         self.assertEqual(last.locator["byte_length"], len(final))
         padding = last.context["eof_padding"]
         self.assertEqual((padding["byte_offset"], padding["byte_length"]), (len(payload) - 81, 81))
-        self.assertEqual(payload[padding["byte_offset"]:], padding["raw_bytes"])
+        self.assertNotIn("raw_bytes", padding)
         self.assertEqual(next(self.directory.glob("*.bin")).read_bytes(), payload)
 
     def test_publish_to_app_padding_requires_complete_payload_size_and_known_scope(self):
