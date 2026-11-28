@@ -1,5 +1,6 @@
 """Profile dispatch and provisional, bounded-memory record streaming."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from collections.abc import Mapping
 import hashlib
@@ -17,6 +18,19 @@ from cerberus_engine.parsing.readers.source import ReaderSource
 from cerberus_engine.parsing.readers.embedded import expand_record
 from cerberus_engine.plugin_runtime.decoder import DecoderContext, DecoderInput, LinkMetadataSource
 from cerberus_engine.plugin_runtime.naming import valid_record_kind
+
+
+@contextmanager
+def _snapshot_directory(case_id):
+    from cerberus_engine.workspaces.parse_owner import SESSION
+
+    case = SESSION.get()
+    if case is not None and case.case_id == case_id:
+        with case.execution_context(), case.temporary_directory(case.workspace_root) as scratch:
+            yield scratch
+    else:
+        with TemporaryDirectory(prefix="cerberus-verified-") as scratch:
+            yield Path(scratch)
 
 
 def _records_from_output(output):
@@ -304,7 +318,7 @@ class ParserRunner:
         if target.files and all(file.entry_type == "symlink" for file in target.files):
             yield from self._execute_verified(target, store, cancel, state, target)
             return
-        with TemporaryDirectory(prefix="cerberus-verified-") as scratch:
+        with _snapshot_directory(target.case_id) as scratch:
             current_file = None
             try:
                 _, available, _ = self._preflight(target, lambda: self._check_cancel(cancel))

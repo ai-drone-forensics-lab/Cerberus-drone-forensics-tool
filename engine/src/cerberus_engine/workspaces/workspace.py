@@ -67,6 +67,16 @@ def write_json(path: Path, value: object) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
+def _remove_readonly(function, path, error):
+    if not isinstance(error, PermissionError):
+        raise error
+    verified = local_path(Path(path), must_exist=True)
+    if not stat.S_ISREG(verified.lstat().st_mode):
+        raise error
+    verified.chmod(verified.stat().st_mode | stat.S_IWUSR)
+    function(verified)
+
+
 class Workspace:
     def __init__(self, case_dir: Path, case_id: UUID, root: Path):
         self.root = root
@@ -182,9 +192,12 @@ class Workspace:
                     verified = local_path(child, must_exist=True)
                     if not verified.is_relative_to(local_path(path, must_exist=True)):
                         raise ValueError('The cleanup target leaves its owned workspace.')
-                    shutil.rmtree(verified)
+                    shutil.rmtree(verified, onexc=_remove_readonly)
             else:
-                child.unlink()
+                try:
+                    child.unlink()
+                except PermissionError as error:
+                    _remove_readonly(Path.unlink, child, error)
 
     def _remove_root(self, path: Path, record: dict[str, str]) -> None:
         marker = path / ".owner.json"

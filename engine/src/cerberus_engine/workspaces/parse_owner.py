@@ -3,6 +3,7 @@ from contextvars import ContextVar
 import os
 
 CURRENT = ContextVar("case_parse_owner", default=None)
+SESSION = ContextVar("case_parse_session", default=None)
 
 
 def owner_for(case_id):

@@ -47,6 +47,7 @@ class CaseSession:
         self.cleanup_issues: tuple[str, ...] = ()
         self.session_id = str(uuid4())
         self._owner_token = None
+        self._session_token = None
         self._execution_lock = RLock()
 
     def __enter__(self) -> "CaseSession":
@@ -54,11 +55,12 @@ class CaseSession:
             raise RuntimeError("This case session is already open.")
         self._load_settings()
         self._entered = True
-        from ..workspaces.parse_owner import CURRENT, process_token
+        from ..workspaces.parse_owner import CURRENT, SESSION, process_token
         self.session_id = str(uuid4())
         self.parse_owner = {"case_id":str(self.case_id), "session_id":self.session_id,
                             "pid":os.getpid(), "process_token":process_token(os.getpid()), "registered":False}
         self._owner_token = CURRENT.set(self.parse_owner)
+        self._session_token = SESSION.set(self)
         return self
 
     def _load_settings(self) -> dict[str, object] | None:
@@ -134,6 +136,10 @@ class CaseSession:
                 if error is not None:
                     self.cleanup_issues += (error,)
         finally:
+            if self._session_token is not None:
+                from ..workspaces.parse_owner import SESSION
+                SESSION.reset(self._session_token)
+                self._session_token = None
             if self._owner_token is not None:
                 from ..workspaces.parse_owner import CURRENT
                 CURRENT.reset(self._owner_token)
@@ -165,13 +171,15 @@ class CaseSession:
     @contextmanager
     def execution_context(self):
         """Set this case as the owner for the current call, including worker threads."""
-        from ..workspaces.parse_owner import CURRENT
+        from ..workspaces.parse_owner import CURRENT, SESSION
         with self._execution_lock:
             self.activate()
             token = CURRENT.set(self.parse_owner)
+            session_token = SESSION.set(self)
             try:
                 yield
             finally:
+                SESSION.reset(session_token)
                 CURRENT.reset(token)
 
     def _recover_attempts(self):
