@@ -56,7 +56,8 @@ def lookup(case, job):
         adopted = _legacy_complete(case, db, job, candidates) if job.get('legacy_adoption_allowed', True) else None
         if adopted is not None:
             value, keep = adopted
-            jobs.replace_runs(db, case.case_id, [r['common_run_id'] for r,_ in candidates if r['common_run_id'] not in keep])
+            job['_replaced_publications'] = jobs.replace_runs(
+                db, case.case_id, [r['common_run_id'] for r,_ in candidates if r['common_run_id'] not in keep])
             jobs.record(db, job, 'COMPLETE', value, keep)
             return value
         job['legacy_run_ids'] = [r['common_run_id'] for r,_ in candidates]

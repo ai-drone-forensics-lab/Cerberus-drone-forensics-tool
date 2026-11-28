@@ -9,9 +9,9 @@ from uuid import UUID, uuid4
 
 from cerberus_engine.parsing.handoff import ParserRunner
 from cerberus_engine.parsing.errors import ParserError
-from cerberus_engine.persistence.common_database import MIGRATIONS, _statements, open_common_database
+from cerberus_engine.persistence.common_database import open_common_database
 from cerberus_engine.persistence.evidence import EvidenceStore
-from cerberus_engine.workspaces.workspace import local_path
+from cerberus_engine.workspaces.workspace import local_path, write_json
 
 
 def canonical(value):
@@ -71,37 +71,43 @@ def plan(case, prepared, registry, settings):
     return {"job_key": digest(request), "scope_key": digest([str(case.case_id), scope]), "request": request}
 
 
-def ensure(db):
-    for statement in _statements(MIGRATIONS / 'extensions/processing_jobs_v1.sql'):
-        db.execute(statement)
-
-
 def connection(case):
-    db = open_common_database(case.case_dir / 'common.sqlite3', case_ref=case.case_id.bytes, schema_version=5)
-    try:
-        with db:
-            ensure(db)
-    except BaseException:
-        db.close()
-        raise
-    return db
+    return open_common_database(case.case_dir / 'common.sqlite3',
+                                case_ref=case.case_id.bytes, schema_version=5)
+
+
+def _entries(db, case_id=None):
+    query = 'SELECT common_run_id,case_ref,run_status,source_manifest_json FROM common_run'
+    parameters = ()
+    if case_id is not None:
+        query += ' WHERE case_ref=?'
+        parameters = (UUID(str(case_id)).bytes,)
+    for row in db.execute(query, parameters):
+        manifest = json.loads(row[3])
+        yield row, manifest, manifest.get('processing_job')
 
 
 def completed(db, job):
-    row = db.execute("SELECT state,result_json,request_json FROM processing_job WHERE job_key=? AND case_ref=?",
-                     (job['job_key'], UUID(job['request']['case_id']).bytes)).fetchone()
-    if row is None or row['state'] != 'COMPLETE':
+    entries = list(_entries(db, job['request']['case_id']))
+    matches = [(row, metadata) for row, _, metadata in entries
+               if metadata and metadata.get('job_key') == job['job_key']]
+    if not matches:
         return None
-    if row['request_json'] != canonical(job['request']):
-        raise ValueError("The processing job identity has conflicting metadata.")
-    value = json.loads(row['result_json'])
-    runs = db.execute("SELECT r.run_status,r.source_manifest_json FROM common_run r "
-                      "JOIN processing_job_run j USING(common_run_id) WHERE j.job_key=?", (job['job_key'],)).fetchall()
-    count = db.execute("SELECT count(*) FROM source_record s JOIN processing_job_run j USING(common_run_id) "
-                       "WHERE j.job_key=?", (job['job_key'],)).fetchone()[0]
-    if (len(runs) != value['common_runs'] or count != value['source_records']
-            or any(r['run_status'] != 'SUCCEEDED' for r in runs)):
-        raise ValueError("The completed job no longer matches its committed Common rows.")
+    metadata = matches[0][1]
+    if metadata['request'] != job['request']:
+        raise ValueError('The processing job identity has conflicting metadata.')
+    if metadata['state'] != 'COMPLETE':
+        return None
+    ids = metadata['common_run_ids']
+    value = metadata['result']
+    rows = {row[0]: (row, item) for row, item in matches}
+    if (set(rows) != set(ids) or len(ids) != value['common_runs']
+            or any(row[2] != 'SUCCEEDED' or item != metadata for row, item in rows.values())):
+        raise ValueError('The completed job no longer matches its committed Common rows.')
+    count = sum(db.execute('SELECT count(*) FROM source_record WHERE common_run_id=?',
+                           (run_id,)).fetchone()[0] for run_id in ids)
+    if count != value['source_records']:
+        raise ValueError('The completed job no longer matches its committed Common rows.')
     return value
 
 
@@ -110,103 +116,128 @@ def lookup(case, job):
         return completed(db, job)
 
 
+def _attempt_path(db):
+    filename = next(row[2] for row in db.execute('PRAGMA database_list') if row[1] == 'main')
+    return Path(filename).parent / '.processing-attempts.json'
+
+
+def _attempts(path):
+    return json.loads(path.read_text(encoding='utf8')) if path.exists() else []
+
+
 def begin_attempt(case, job):
     execution_id = str(uuid4())
-    with closing(connection(case)) as db, db:
-        db.execute("INSERT INTO processing_history VALUES (?,?,?,?,?)",
-                   (execution_id, job['job_key'], 'RUNNING', canonical({
-                       'execution_id': execution_id, 'case_owner': case.parse_owner,
-                       'request': job['request']}), now()))
+    path = case.case_dir / '.processing-attempts.json'
+    attempts = _attempts(path)
+    attempts.append({'execution_id': execution_id, 'job_key': job['job_key'],
+                     'case_owner': case.parse_owner.copy(), 'state': 'RUNNING', 'updated_at': now()})
+    write_json(path, attempts)
     return execution_id
 
 
 def end_attempt(db, job, execution_id, state, detail=None):
-    db.execute("INSERT INTO processing_history VALUES (?,?,?,?,?)", (str(uuid4()), job['job_key'], state,
-               canonical({'execution_id': execution_id, **(detail or {})}), now()))
+    if execution_id is None:
+        return
+    path = _attempt_path(db)
+    attempts = _attempts(path)
+    for attempt in attempts:
+        if attempt['execution_id'] == execution_id and attempt['state'] == 'RUNNING':
+            attempt.update(state=state, detail=detail or {}, updated_at=now())
+            write_json(path, attempts)
+            break
 
 
 def finish_attempt(case, job, state, detail=None):
-    """Do not label an already committed execution failed after a report error."""
-    with closing(connection(case)) as db, db:
-        terminal = db.execute("SELECT 1 FROM processing_history WHERE state<>'RUNNING' "
-            "AND json_extract(detail_json,'$.execution_id')=? LIMIT 1", (job['execution_id'],)).fetchone()
-        if terminal is None:
-            end_attempt(db, job, job['execution_id'], state, detail)
+    with closing(connection(case)) as db:
+        committed = next((metadata for _, _, metadata in _entries(db, case.case_id)
+                          if metadata and metadata.get('execution_id') == job['execution_id']), None)
+        end_attempt(db, job, job['execution_id'], committed['state'] if committed else state, detail)
 
 
 def record(db, job, state, value, run_ids, *, execution_id=None):
-    ensure(db)
-    ids = tuple(str(r) for r in run_ids)
-    db.execute("""INSERT INTO processing_job VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT(job_key) DO UPDATE SET state=excluded.state,result_json=excluded.result_json,
-        updated_at=excluded.updated_at""", (job['job_key'], UUID(job['request']['case_id']).bytes,
-            job['scope_key'], canonical(job['request']), state, canonical(value), now()))
-    db.executemany("INSERT OR IGNORE INTO processing_job_run VALUES (?,?)", [(job['job_key'], r) for r in ids])
-    end_attempt(db, job, execution_id, state, {**value, 'common_run_ids': ids})
+    ids = list(dict.fromkeys(map(str, run_ids)))
+    if not ids:
+        raise ValueError('A processing result must contain Common runs.')
+    metadata = {'job_key': job['job_key'], 'scope_key': job['scope_key'],
+                'request': job['request'], 'state': state, 'result': value,
+                'common_run_ids': ids, 'execution_id': execution_id,
+                'replaced_publications': job.get('_replaced_publications', []), 'updated_at': now()}
+    for run_id in ids:
+        row = db.execute('SELECT case_ref,source_manifest_json FROM common_run WHERE common_run_id=?',
+                         (run_id,)).fetchone()
+        if row is None or row[0] != UUID(job['request']['case_id']).bytes:
+            raise ValueError('The Common run does not belong to the processing case.')
+        manifest = json.loads(row[1])
+        manifest['processing_job'] = metadata
+        db.execute('UPDATE common_run SET source_manifest_json=? WHERE common_run_id=?',
+                   (canonical(manifest), run_id))
+    # Completion is committed with the Common rows; the sidecar is only attempt metadata.
 
 
 def replace_runs(db, case_id, run_ids):
-    """Replace only explicit runs, retaining a snapshot in history in the same transaction."""
     ids = tuple(set(map(str, run_ids)))
     if not ids:
-        return
+        return []
     marks = ','.join('?' for _ in ids)
-    rows = db.execute(f"SELECT * FROM common_run WHERE common_run_id IN ({marks})", ids).fetchall()
-    if len(rows) != len(ids) or any(r['case_ref'] != UUID(str(case_id)).bytes for r in rows):
-        raise ValueError("Replacement runs do not belong to the processing case.")
-    db.execute('PRAGMA defer_foreign_keys=ON')
+    rows = db.execute(f'SELECT case_ref,source_manifest_json FROM common_run WHERE common_run_id IN ({marks})', ids).fetchall()
+    if len(rows) != len(ids) or any(row[0] != UUID(str(case_id)).bytes for row in rows):
+        raise ValueError('Replacement runs do not belong to the processing case.')
+    publications = set()
     for row in rows:
-        detail = {k: (v.hex() if isinstance(v, bytes) else v) for k,v in dict(row).items()}
-        db.execute("INSERT INTO processing_history VALUES (?,?,?,?,?)", (str(uuid4()), 'replaced/'+row['common_run_id'],
-                   'REPLACED', canonical(detail), now()))
-    keys = [r[0] for r in db.execute(f"SELECT DISTINCT job_key FROM processing_job_run WHERE common_run_id IN ({marks})", ids)]
-    for key in keys:
-        db.execute("UPDATE processing_job SET state='SUPERSEDED',updated_at=? WHERE job_key=?", (now(),key))
-    tables = [r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        metadata = json.loads(row[1]).get('processing_job') or {}
+        publications.update(metadata.get('replaced_publications', []))
+        publication = metadata.get('result', {}).get('publication_id')
+        if publication:
+            publications.add(publication)
+    db.execute('PRAGMA defer_foreign_keys=ON')
+    tables = [row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
     for table in tables:
-        quoted = '"'+table.replace('"','""')+'"'
-        if any(c[1] == 'common_run_id' for c in db.execute(f'PRAGMA table_info({quoted})')):
+        quoted = '"' + table.replace('"', '""') + '"'
+        if any(column[1] == 'common_run_id' for column in db.execute(f'PRAGMA table_info({quoted})')):
             db.execute(f'DELETE FROM {quoted} WHERE common_run_id IN ({marks})', ids)
+    return sorted(publications)
 
 
 def prepare(db, job):
-    """Recheck completion under the caller's write transaction, then replace old scope results."""
-    ensure(db)
     value = completed(db, job)
     if value is not None:
         return value
-    ids = [r[0] for r in db.execute("SELECT jr.common_run_id FROM processing_job_run jr "
-            "JOIN processing_job j USING(job_key) WHERE j.scope_key=? AND j.case_ref=?",
-            (job['scope_key'], UUID(job['request']['case_id']).bytes))]
-    replace_runs(db, job['request']['case_id'], [*ids, *job.get('legacy_run_ids', ())])
+    ids = [row[0] for row, _, metadata in _entries(db, job['request']['case_id'])
+           if metadata and metadata.get('scope_key') == job['scope_key']]
+    job['_replaced_publications'] = replace_runs(
+        db, job['request']['case_id'], [*ids, *job.get('legacy_run_ids', ())])
     return None
 
 
 def published_completion(db, publication_id):
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='processing_job'").fetchone():
-        return None
-    row = db.execute("SELECT * FROM processing_job WHERE json_extract(result_json,'$.publication_id')=?",
-                     (publication_id,)).fetchone()
-    if row and row['state'] == 'COMPLETE':
-        return completed(db, {'job_key':row['job_key'], 'request':json.loads(row['request_json'])})
-    if row and row['state'] == 'PARTIAL':
-        return None
-    old = db.execute("SELECT 1 FROM processing_history WHERE json_extract(detail_json,'$.publication_id')=? LIMIT 1",
-                     (publication_id,)).fetchone()
-    if row or old:
-        raise ValueError("This publication was superseded; reprocess its bundle instead.")
+    for _, _, metadata in _entries(db):
+        if not metadata:
+            continue
+        if metadata['result'].get('publication_id') == publication_id:
+            return completed(db, metadata)
+        if publication_id in metadata.get('replaced_publications', []):
+            raise ValueError('This publication was superseded; reprocess its bundle instead.')
     return None
 
 
 def recover_attempts(db, case_id, terminated):
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='processing_history'").fetchone():
-        return
-    rows = db.execute("SELECT attempt_id,job_key,detail_json FROM processing_history WHERE state='RUNNING'").fetchall()
-    for attempt, key, detail in rows:
-        owner = json.loads(detail).get('case_owner') or {}
-        finished = db.execute("SELECT 1 FROM processing_history WHERE state<>'RUNNING' "
-                              "AND json_extract(detail_json,'$.execution_id')=? LIMIT 1", (attempt,)).fetchone()
+    path = _attempt_path(db)
+    attempts = _attempts(path)
+    committed = {metadata.get('execution_id'): metadata['state']
+                 for _, _, metadata in _entries(db, case_id) if metadata}
+    changed = False
+    for attempt in attempts:
+        if attempt['state'] != 'RUNNING':
+            continue
+        owner = attempt.get('case_owner') or {}
         registered = terminated.get(owner.get('session_id'))
-        if (not finished and registered is not None and owner.get('case_id') == str(case_id)
-                and all(owner.get(k) == registered.get(k) for k in ('case_id','session_id','pid','process_token'))):
-            end_attempt(db, {'job_key':key}, attempt, 'INTERRUPTED', {'reason_code':'CASE_OWNER_TERMINATED'})
+        state = committed.get(attempt['execution_id'])
+        if state is None and registered is not None and owner.get('case_id') == str(case_id):
+            if all(owner.get(key) == registered.get(key)
+                   for key in ('case_id', 'session_id', 'pid', 'process_token')):
+                state = 'INTERRUPTED'
+        if state is not None:
+            attempt.update(state=state, updated_at=now())
+            changed = True
+    if changed:
+        write_json(path, attempts)

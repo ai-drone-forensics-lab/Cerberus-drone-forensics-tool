@@ -139,6 +139,7 @@ def _execute(case, prepared_inputs, output_dir, registry, app_evidence_scopes, p
         cancel=cancel, case=case,
     )
     common = ingest_fimi_results(case, normalization.normalized_manifest, cancel=cancel, job=job)
+    jobs.finish_attempt(case, job, 'REUSED' if common.reused else 'COMPLETE')
     if common.reused:
         from .processing_jobs import lookup
         prior = lookup(case, job)
