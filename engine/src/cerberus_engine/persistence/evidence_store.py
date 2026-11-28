@@ -862,3 +862,14 @@ def record_workspace_closed(path: Path, case_id: UUID, workspace: Path, error: s
         _audit(db, case_id.bytes, "workspace_closed", {
             "session_workspace_uri": uri, "status": status, "detail": error,
         }, reason="WORKSPACE_CLEANUP_FAILED" if error else None)
+
+
+def record_input_reused(path: Path, case_id: UUID, input_id: UUID) -> None:
+    """Audit reuse without changing the registered acquisition or inventory."""
+    with _connect(path) as db, db:
+        row = db.execute("""SELECT original_uri, source_sha256 FROM input_source
+            WHERE case_id=? AND input_source_id=?""", (case_id.bytes, input_id.bytes)).fetchone()
+        if row is None:
+            raise ValueError("The reused input does not belong to this case.")
+        _audit(db, case_id.bytes, "input_reused", {"input_source_id": str(input_id),
+               "original_uri": row["original_uri"], "source_sha256": row["source_sha256"]})
