@@ -56,12 +56,19 @@ def lookup(case, job):
         adopted = _legacy_complete(case, db, job, candidates) if job.get('legacy_adoption_allowed', True) else None
         if adopted is not None:
             value, keep = adopted
-            job['_replaced_publications'] = jobs.replace_runs(
-                db, case.case_id, [r['common_run_id'] for r,_ in candidates if r['common_run_id'] not in keep])
+            discarded = [(r, m) for r, m in candidates if r['common_run_id'] not in keep]
+            replaced = jobs.replace_runs(db, case.case_id, [r['common_run_id'] for r, _ in discarded])
+            job['_replaced_publications'] = sorted(set(replaced) | set(_legacy_publications(discarded)))
             jobs.record(db, job, 'COMPLETE', value, keep)
             return value
         job['legacy_run_ids'] = [r['common_run_id'] for r,_ in candidates]
+        job['legacy_publication_ids'] = _legacy_publications(candidates)
     return None
+
+def _legacy_publications(candidates):
+    return sorted({publication for _, metadata in candidates
+                   if isinstance(publication := metadata.get('handoff', {}).get('normalization_run_id'), str)})
+
 
 def payload(result, manifest, final_path):
     from cerberus_engine.persistence.fimi_common_ingestion import _job_payload
