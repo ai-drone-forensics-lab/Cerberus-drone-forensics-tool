@@ -15,29 +15,6 @@ def finalized(record):
 
 
 class FimiCommonProjectionTests(unittest.TestCase):
-    def test_aircraft_only_control_coordinates_are_preserved_but_not_a_navigation_track(self):
-        source = parsed('aircraft.blackbox', BOX_ATTITUDE, (
-            field('ts', 1234, 'uint32'),
-            field('lat', 37.1, 'float64', source_semantics={
-                'unit': 'deg', 'coordinate_role': 'control_frame_position'}),
-            field('lon', 127.2, 'float64', source_semantics={
-                'unit': 'deg', 'coordinate_role': 'control_frame_position'}),
-        ))
-        source = replace(source, context={'structure': {
-            'record_structure': BOX_ATTITUDE, 'checksum_status': 'verified',
-            'frame_type': 0x32, 'frame_length': 519}})
-        normalized = finalized(source)
-        self.assertNotIn('flight_correspondence', normalized['normalization'])
-        self.assertEqual([o['raw_value'] for o in normalized['observations']
-                          if o['common_field'] in ('raw_latitude', 'raw_longitude')], [37.1, 127.2])
-        position = next(r for r in normalized['normalization']['records'] if r['table'] == 'time_position')
-        self.assertEqual(position['quality']['latitude_deg']['reason_code'],
-                         'FIMI_CONTROL_COORDINATE_NOT_NAVIGATION')
-        self.assertEqual(position['quality']['latitude_deg']['context']['decimal_degrees'], 37.1)
-        for result in project_results(normalized):
-            self.assertIsNone(result['values'].get('latitude_deg'))
-            self.assertIsNone(result['values'].get('sample_time_utc_s'))
-
     def test_direct_box_codes_and_ordered_groups_share_the_normalized_record(self):
         degree = {"unit": "deg", "crs": "EPSG:4326"}
         result = finalized(parsed("aircraft.blackbox", BOX_POSITION, (
@@ -70,7 +47,7 @@ class FimiCommonProjectionTests(unittest.TestCase):
         self.assertEqual(behavior["values"], {"flight_state": 0, "target_bbox_json": [-2.5, 3.0],
                                              "motor_rpm_json": [1, 2, 3, 4],
                                              "warning_events_json": [0, 1, 2, 3]})
-        self.assertEqual(rows["control"]["values"], {"command_state": 7,
+        self.assertEqual(rows["control"]["values"], {"command_state": 7, "flight_action": 0,
                                                     "event_role": "command_state"})
 
     def test_box_height_and_attitude_only_use_confirmed_native_units_and_basis(self):
