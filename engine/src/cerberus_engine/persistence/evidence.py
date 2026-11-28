@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError, freeze, thaw
 from cerberus_engine.parsing.models import ParsingTarget, TargetFile
+from cerberus_engine.workspaces.parse_owner import owner_for
 from cerberus_engine.parsing.outcomes import TargetMemberSnapshot, TargetSnapshot
 
 
@@ -381,6 +382,7 @@ class EvidenceStore:
                 connection, case_id=row["case_id"], target_id=target.target_id.bytes,
                 run_id=run_id.bytes, event_type="parse_started", details={
                     "target_snapshot": _execution_snapshot(connection, target.target_id.bytes),
+                    "case_owner": owner_for(target.case_id),
                     "attempt_number": attempt,
                     "plugin_id": plugin.plugin_id,
                     "plugin_version": plugin.plugin_version,
