@@ -19,7 +19,7 @@ from datetime import datetime, time
 from fnmatch import fnmatchcase
 from functools import lru_cache, partial, reduce
 from io import BytesIO
-from itertools import accumulate, islice
+from itertools import accumulate
 from operator import xor
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from struct import Struct
@@ -31,7 +31,6 @@ import yaml
 from yaml import events
 
 from ..evidence.readers import _open_local
-from ..formats import fimi_fd
 from .catalog_probes import formats_for, media_format, probe_for, signature_for
 from .catalog_types import Artifact, CatalogProfile
 from .format_rules import BytePattern, FormatRule, FrameLayout, FrameTerminal, VersionField
@@ -4223,6 +4222,92 @@ class _FimiSampleReader:
         return data
 
 
+# FD constants used only for bounded format checks.
+_FIMI_PROBE_RECORDER_KEY = bytes.fromhex("b3a4f6e234212911")
+_FIMI_PROBE_LOGGER_KEY = bytes.fromhex("b1a9c63234914957")
+_FIMI_PROBE_FC_LENGTHS = {b"\x0a\x30": 77, b"\x0a\x31": 64, b"\x0a\x32": 104}
+
+
+class _FimiProtectedProbeError(ValueError):
+    def __init__(self, index: int, offset: int):
+        self.record_index = index
+        self.offset = offset
+        super().__init__("A sampled FD record failed validation.")
+
+
+def _fimi_probe_reject_constant(_value):
+    raise ValueError("A non-JSON constant was found.")
+
+
+def _fimi_probe_payload(kind: str, payload: bytes) -> bool:
+    if kind == "playback":
+        return (len(payload) >= 18 and payload[0] == 0xFE
+                and (payload[16:18] != b"\x0e\x05" or len(payload) == 23))
+    if kind == "setting":
+        try:
+            value = json.loads(payload.decode("utf-8-sig"), parse_constant=_fimi_probe_reject_constant)
+        except (ValueError, RecursionError):
+            return False
+        return isinstance(value, dict)
+    if kind == "fc":
+        return _FIMI_PROBE_FC_LENGTHS.get(payload[:2]) == len(payload)
+    return payload[:2] == b"\x0e\x05" and len(payload) == 19
+
+
+def _fimi_protected_records(sample: _FimiSampleReader, kind: str):
+    from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+    from cryptography.hazmat.primitives.ciphers import Cipher, modes
+    from cryptography.hazmat.primitives.padding import PKCS7
+
+    playback = kind == "playback"
+    key = _FIMI_PROBE_RECORDER_KEY if playback else _FIMI_PROBE_LOGGER_KEY
+    cipher = Cipher(TripleDES(key * 3), modes.ECB())
+    length_start = 2 if playback else 1
+    prefix_size = length_start + 2
+    header_size = 8 if playback else 3
+    offset = 0
+    for index in range(_FIMI_PROTECTED_SAMPLE_FRAMES):
+        prefix = sample.read(prefix_size)
+        if not prefix:
+            return
+        if len(prefix) != prefix_size:
+            raise _FimiProtectedProbeError(index, offset)
+        length = int.from_bytes(prefix[length_start:], "little")
+        terminal = playback and prefix[:2] == b"\xfd\x01"
+        if (prefix[0] != 0xFD or (playback and prefix[:2] not in {b"\xfd\x00", b"\xfd\x01"})
+                or (length != 12 if terminal else length < header_size)):
+            raise _FimiProtectedProbeError(index, offset)
+        tail = sample.read(length - prefix_size)
+        if len(tail) != length - prefix_size:
+            raise _FimiProtectedProbeError(index, offset)
+        if terminal:
+            if sample.read(1):
+                raise _FimiProtectedProbeError(index, offset)
+            return
+        original = prefix + tail
+        encrypted = original[header_size:]
+        try:
+            if len(encrypted) < 8 or len(encrypted) % 8:
+                raise ValueError("Invalid FD block length.")
+            decryptor = cipher.decryptor()
+            unpadder = PKCS7(64).unpadder()
+            padded = decryptor.update(encrypted) + decryptor.finalize()
+            payload = unpadder.update(padded) + unpadder.finalize()
+            padder = PKCS7(64).padder()
+            padded = padder.update(payload) + padder.finalize()
+            encryptor = cipher.encryptor()
+            if encryptor.update(padded) + encryptor.finalize() != encrypted:
+                raise ValueError("The FD ciphertext round trip differs.")
+            if not _fimi_probe_payload(kind, payload):
+                raise ValueError("The sampled FD payload has an unsupported shape.")
+        except ValueError as error:
+            raise _FimiProtectedProbeError(index, offset) from error
+        decoded_length = (header_size + len(payload)).to_bytes(2, "little")
+        decoded = original[:length_start] + decoded_length + original[prefix_size:header_size] + payload
+        yield offset, length, decoded
+        offset += length
+
+
 def _fimi_protected_log_probe(platform: str, kind: str) -> Callable[[BinaryIO, Path], FormatProbe]:
     """Verify the wire format; the catalog checks the acquisition independently."""
     version = _FIMI_PROTECTED_VERSIONS[platform]
@@ -4242,20 +4327,17 @@ def _fimi_protected_log_probe(platform: str, kind: str) -> Callable[[BinaryIO, P
         stop = None
         failure = None
         try:
-            frames = fimi_fd.decode_log(sample, kind, platform=platform, key=fimi_fd.format_key(platform, kind))
-            for frame in islice(frames, _FIMI_PROTECTED_SAMPLE_FRAMES):
-                if frame.passthrough:
-                    continue
-                if kind == "playback" and not _fimi_protected_playback_shape(frame.decoded_bytes):
+            for offset, length, decoded in _fimi_protected_records(sample, kind):
+                if kind == "playback" and not _fimi_protected_playback_shape(decoded):
                     continue
                 if check_settings is not None:
-                    settings = check_settings(BytesIO(frame.decoded_bytes), path)
+                    settings = check_settings(BytesIO(decoded), path)
                     if settings.status != "identified":
                         continue
-                verified.append({"offset": frame.original_offset, "length": frame.original_length})
+                verified.append({"offset": offset, "length": length})
         except _FimiSampleLimitReached:
             stop = "byte_limit"
-        except fimi_fd.FlightLogDecodeError as error:
+        except _FimiProtectedProbeError as error:
             stop = "truncated_record" if sample.short_read else "record_not_verified"
             failure = {"record_index": error.record_index, "offset": error.offset}
         except ImportError:
