@@ -223,15 +223,17 @@ def published_completion(db, publication_id):
 def recover_attempts(db, case_id, terminated):
     path = _attempt_path(db)
     attempts = _attempts(path)
-    committed = {metadata.get('execution_id'): metadata['state']
+    committed = {(metadata.get('execution_id'), metadata.get('job_key')): metadata['state']
                  for _, _, metadata in _entries(db, case_id) if metadata}
     changed = False
     for attempt in attempts:
         if attempt['state'] != 'RUNNING':
             continue
         owner = attempt.get('case_owner') or {}
+        if owner.get('case_id') != str(case_id):
+            continue
         registered = terminated.get(owner.get('session_id'))
-        state = committed.get(attempt['execution_id'])
+        state = committed.get((attempt['execution_id'], attempt.get('job_key')))
         if state is None and registered is not None and owner.get('case_id') == str(case_id):
             if all(owner.get(key) == registered.get(key)
                    for key in ('case_id', 'session_id', 'pid', 'process_token')):
