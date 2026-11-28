@@ -439,6 +439,25 @@ class PositionTest(EngineCase):
                                    "WHERE source_record_id IN ('nav', 'm') ORDER BY 1"),
                          [("m", 38.0, "valid"), ("nav", 37.0, "valid")])
 
+    def test_one_gnss_fix_beside_local_coordinates_of_unknown_axes_is_kept(self):
+        # issue #84: a GNSS fix and SOURCE_LOCAL x/y in rows of one role made the whole record ambiguous
+        c = self.common
+        run = c.run("run-android")
+        new = lambda name: c.record(run, name, "android")  # noqa: E731
+        both = {"gnss+local": ("GNSS_NATIVE", 37.0, "SOURCE_LOCAL"), "two-gnss": ("GNSS_NATIVE", 37.0, None),
+                "gnss+neu": ("GNSS_NATIVE", 37.0, "NEU")}
+        for name, (frame, lat, second) in both.items():
+            c.sample(run, new(name), 100.0, role="Gps", lat=lat, lon=127.0, frame=frame)
+            if second is None:
+                c.sample(run, name, 100.0, 1, role="Gps", lat=37.1, lon=127.0, frame=frame)
+            else:
+                c.sample(run, name, 100.0, 1, role="Gps", x=3.0, y=4.0, frame=second)
+        summary = self.analyse()
+        self.assertEqual(self.rows("SELECT source_record_id, pos_kind, lat, x_m, pos_status FROM norm_record ORDER BY 1"),
+                         [("gnss+local", "gnss", 37.0, None, "valid"), ("gnss+neu", None, None, None, None),
+                          ("two-gnss", None, None, None, None)])
+        self.assertEqual(summary.position_ambiguous, 2)
+
     def test_position_kind_status_and_height_reference(self):
         c = self.common
         run = c.run("run-android")
