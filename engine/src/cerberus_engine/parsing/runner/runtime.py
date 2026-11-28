@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import shutil
-from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError, fail, thaw
@@ -17,6 +16,7 @@ from cerberus_engine.parsing.readers.source import ReaderSource
 from cerberus_engine.parsing.readers.embedded import expand_record
 from cerberus_engine.plugin_runtime.decoder import DecoderContext, DecoderInput, LinkMetadataSource
 from cerberus_engine.plugin_runtime.naming import valid_record_kind
+from cerberus_engine.workspaces.parse_owner import snapshot_directory as _snapshot_directory
 
 
 def _records_from_output(output):
@@ -304,7 +304,7 @@ class ParserRunner:
         if target.files and all(file.entry_type == "symlink" for file in target.files):
             yield from self._execute_verified(target, store, cancel, state, target)
             return
-        with TemporaryDirectory(prefix="cerberus-verified-") as scratch:
+        with _snapshot_directory(target.case_id) as scratch:
             current_file = None
             try:
                 _, available, _ = self._preflight(target, lambda: self._check_cancel(cancel))

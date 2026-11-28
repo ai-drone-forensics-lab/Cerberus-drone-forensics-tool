@@ -71,7 +71,7 @@ _STATUS = (
     ("gps_hacc", 275, "f", {"unit": "m"}),
     ("gps_vacc", 279, "f", {"unit": "m"}),
     ("gps_sacc", 283, "f", {"unit": "m/s"}),
-    ("takeoff_phase_bits", 322, "B", None),
+    ("takeoff_phase_bits", 322, "B", {"bit_field": True, "interpretation_status": "unconfirmed"}),
     ("link_ok", 324, "B", None),
     ("link_q", 325, "B", None),
     ("power_con_rate", 328, "B", None),

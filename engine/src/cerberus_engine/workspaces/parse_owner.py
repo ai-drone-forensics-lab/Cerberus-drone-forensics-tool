@@ -1,8 +1,23 @@
 """Track which CaseSession owns a parser attempt."""
+from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import os
 
 CURRENT = ContextVar("case_parse_owner", default=None)
+SESSION = ContextVar("case_parse_session", default=None)
+
+
+@contextmanager
+def snapshot_directory(case_id):
+    case = SESSION.get()
+    if case is not None and case.case_id == case_id:
+        with case.execution_context(), case.temporary_directory(case.workspace_root) as scratch:
+            yield scratch
+    else:
+        with TemporaryDirectory(prefix="cerberus-verified-") as scratch:
+            yield Path(scratch)
 
 
 def owner_for(case_id):
