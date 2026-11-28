@@ -8,9 +8,9 @@ import re
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
-from .mapping_rules import MAPPING_VERSIONS, PROFILE_PREFIX
-from .normalization import _bad_constant, _cancel_if_requested, _finite_json_number, _object, normalize_jsonl
-from .session_links import MobileSessionLinks
+from plugins.fimi_x8_se.mapping.rules import MAPPING_VERSIONS, PROFILE_PREFIX
+from plugins.fimi_x8_se.normalization.normalizer import _bad_constant, _cancel_if_requested, _finite_json_number, _object, normalize_jsonl
+from plugins.fimi_x8_se.normalization.session_links import MobileSessionLinks
 
 
 _PROCESSING = "cerberus.fimi.processing.v1"

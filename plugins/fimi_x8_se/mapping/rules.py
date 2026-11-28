@@ -2,8 +2,8 @@
 
 from dataclasses import dataclass
 
-from .profile_ids import PROFILE_PREFIX
-from .record_layouts import INSTALL_CACHE
+from plugins.fimi_x8_se.profile_ids import PROFILE_PREFIX
+from plugins.fimi_x8_se.parsing.record_layouts import INSTALL_CACHE
 
 
 LEGACY_MAPPING_VERSION = "fimi.mapping.v1"

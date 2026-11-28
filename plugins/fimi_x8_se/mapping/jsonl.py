@@ -15,8 +15,8 @@ from cerberus_engine.parsing.handoff import run_prepared_input
 from cerberus_engine.persistence.evidence_store import read_source, registered_work_entries
 from cerberus_engine.plugin_runtime import PluginRegistry
 
-from .mapping import map_record
-from .mapping_rules import PROFILE_PREFIX
+from plugins.fimi_x8_se.mapping.mapper import map_record
+from plugins.fimi_x8_se.mapping.rules import PROFILE_PREFIX
 
 
 _MOBILE_ROLES = {"android", "ios"}
@@ -220,8 +220,12 @@ def _attach_app_scope(row, record, member, input_id, input_role, external, scope
 
 
 def _mapping_status(cancel, outcomes, eligible, unconfirmed, partial_count):
-    if cancel is not None and cancel.is_set():
+    statuses = {target.result.status for target in outcomes if target.result is not None}
+    codes = {getattr(getattr(target, "error", None), "code", None) for target in outcomes}
+    if ((cancel is not None and cancel.is_set()) or "CANCELLED" in statuses or "PARSE_CANCELLED" in codes):
         return "canceled"
+    if "INTERRUPTED" in statuses or "PARSE_INTERRUPTED" in codes:
+        return "interrupted"
     failed = any(target.status == "failed" or (
         target.result is not None and target.result.persistence_confirmed is not True
     ) for target in outcomes)

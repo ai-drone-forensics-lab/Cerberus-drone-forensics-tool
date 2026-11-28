@@ -10,8 +10,8 @@ from cerberus_engine.parsing.errors import fail
 from cerberus_engine.parsing.models import ReadRecord
 from cerberus_engine.plugin_runtime.decoder import BinaryCursor
 
-from . import android_crypto
-from .mobile_frames import _range, _raw, _record_context, decode_additional_logs, decode_playback, decode_settings
+from plugins.fimi_x8_se.parsing import android_crypto as android_crypto
+from plugins.fimi_x8_se.parsing.mobile_frames import _range, _raw, _record_context, decode_additional_logs, decode_playback, decode_settings
 
 
 _MODULE = "plugin.fimi.mobile_decode"
@@ -148,7 +148,7 @@ def decode_protected_log(input):
     context = input.context
     platform = context.configuration["platform"]
     if platform == "ios":
-        from . import ios_crypto as crypto
+        from plugins.fimi_x8_se.parsing import ios_crypto as crypto
     else:
         crypto = android_crypto
     kind = PurePosixPath(context.logical_path.replace("\\", "/")).suffix.casefold().removeprefix(".")

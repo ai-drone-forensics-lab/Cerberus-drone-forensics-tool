@@ -8,10 +8,11 @@ from pathlib import Path
 import sqlite3
 from uuid import UUID
 from cerberus_engine.jobs import processing as jobs
-from .mapping_handoff import _source_metadata, _app_scopes, _app_scope_contexts
-from .mapping_rules import MAPPING_VERSION
-from .normalization import VERSION, _key, _number
-from .physical_evidence import index_physical_evidence
+from plugins.fimi_x8_se.mapping.jsonl import _source_metadata, _app_scopes, _app_scope_contexts
+from plugins.fimi_x8_se.mapping.rules import MAPPING_VERSION
+from plugins.fimi_x8_se.normalization.rules import VERSION
+from plugins.fimi_x8_se.normalization.validation import _key, _number
+from plugins.fimi_x8_se.normalization.physical_evidence import index_physical_evidence
 
 def plan(case, prepared, registry, output, scopes, proofs, session_tolerance, anchor_tolerance):
     metadata = _source_metadata(case, prepared, Path(output).absolute())
@@ -71,7 +72,7 @@ def _legacy_publications(candidates):
 
 
 def payload(result, manifest, final_path):
-    from cerberus_engine.persistence.fimi_common_ingestion import _job_payload
+    from plugins.fimi_x8_se.loading.metadata import _job_payload
     return _job_payload(result, manifest, final_path)
 
 
@@ -164,12 +165,28 @@ def _legacy_complete(case, db, job, candidates):
     manifest = json.loads(root.read_text(encoding="utf8"))
     if manifest.get("status") != "completed" or {t for i in manifest["inputs"] for t in i["prepared_target_ids"]} != {t["target_id"] for t in expected.values()}:
         return None
-    from cerberus_engine.persistence.fimi_common_ingestion import CommonIngestionResult
+    from plugins.fimi_x8_se.loading.models import CommonIngestionResult
     result = CommonIngestionResult(case.case_dir / "common.sqlite3", sum(m["counts"]["source_records"] for _, m in rows),
         sum(m["counts"]["result_rows"] for _, m in rows), len(rows), log=path.parent / f"{manifest['normalization_run_id']}.common_load.json")
     return payload(result, manifest, path), {r["common_run_id"] for r, _ in rows}
 
 
 def result_from(value):
-    from cerberus_engine.persistence.fimi_common_ingestion import _job_result
+    from plugins.fimi_x8_se.loading.metadata import _job_result
     return _job_result(value)
+
+
+def attempt_failure_state(cancel=None, *, error=None, mapping_status=None):
+    """Keep cancellation and interruption distinct from processing failures."""
+    from .loading.models import CommonIngestionCancelled
+    from .normalization.normalizer import FimiNormalizationCancelled
+
+    code = getattr(getattr(error, "diagnostic", None), "code", None)
+    if ((error is not None and not isinstance(error, Exception))
+            or code == "PARSE_INTERRUPTED" or mapping_status == "interrupted"):
+        return "INTERRUPTED"
+    if ((cancel is not None and cancel.is_set())
+            or isinstance(error, (CommonIngestionCancelled, FimiNormalizationCancelled))
+            or code == "PARSE_CANCELLED" or mapping_status in {"canceled", "cancelled"}):
+        return "CANCELLED"
+    return "FAILED"

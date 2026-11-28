@@ -4,19 +4,11 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 from math import isfinite
 
-from .mapping import _condition, _layout_evidence_matches
-from .mapping_rules import (
-    APP_SAMPLE_TIME_MAPPING_VERSIONS, FC_POSITION, LEGACY_MAPPING_VERSION,
-    MAPPING_VERSIONS, PROFILE_PREFIX, RECORD_KINDS, profile_rules,
-)
-from .normalization import (
-    BOX_ATTITUDE, BOX_POSITION, FC_HOME, GEO_FIELDS, HOME_POINT, LINKS, NATIVE_HEIGHT_ROWS, NATIVE_TRACK_ROWS,
-    SCOPED_SPATIAL_VERSIONS, VERSION,
-    _anchor_group, _app_position_time_basis, _basis, _box_file_session_key, _box_ground_speed, _check_observation,
-    _group, _height, _identity, _number, _within,
-    _original_order_known, _position, _profile_confirmed, _reference, _snapshot_fields, _source_location,
-    _valid_observation_layout,
-)
+from plugins.fimi_x8_se.mapping.mapper import _condition, _layout_evidence_matches
+from plugins.fimi_x8_se.mapping.rules import APP_SAMPLE_TIME_MAPPING_VERSIONS, FC_POSITION, LEGACY_MAPPING_VERSION, MAPPING_VERSIONS, PROFILE_PREFIX, RECORD_KINDS, profile_rules
+from plugins.fimi_x8_se.normalization.rules import BOX_ATTITUDE, FC_HOME, GEO_FIELDS, HOME_POINT, LINKS, NATIVE_HEIGHT_ROWS, NATIVE_TRACK_ROWS, SCOPED_SPATIAL_VERSIONS, VERSION
+from plugins.fimi_x8_se.normalization.validation import BOX_POSITION, _anchor_group, _check_observation, _identity, _number, _within, _original_order_known, _profile_confirmed, _reference, _snapshot_fields, _valid_observation_layout
+from plugins.fimi_x8_se.normalization.normalizer import _app_position_time_basis, _basis, _box_file_session_key, _box_ground_speed, _group, _height, _position, _source_location
 
 
 LEGACY_NORMALIZATION_VERSION = "fimi-x8-se-2022-v2-normalization-4"

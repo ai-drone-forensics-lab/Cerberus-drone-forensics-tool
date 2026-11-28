@@ -5,12 +5,7 @@ from collections import defaultdict
 from math import asin, cos, isfinite, radians, sin, sqrt
 from statistics import median
 
-from .normalization import (
-    BOX_POSITION, FC_HEART, FC_POSITION, _anchor_group, _check_observation,
-    _identity, _key, _original_order_known, _profile_confirmed, _reference,
-    _valid_observation_layout, _snapshot_fields, PROFILE_PREFIX, profile_rules,
-    _layout_evidence_matches,
-)
+from plugins.fimi_x8_se.normalization.validation import BOX_POSITION, FC_HEART, FC_POSITION, _anchor_group, _check_observation, _identity, _key, _original_order_known, _profile_confirmed, _reference, _valid_observation_layout, _snapshot_fields, PROFILE_PREFIX, profile_rules, _layout_evidence_matches
 
 
 def distance(a, b):
