@@ -28,7 +28,12 @@ _TYPES = {
 }
 _FC_LAYOUTS = {b"\x0a\x30": 77, b"\x0a\x31": 64, b"\x0a\x32": 104}
 _FC_MESSAGES = set(_FC_LAYOUTS)
-_PLAYBACK_FIXED_LENGTHS = {b"\x0e\x05": 23, b"\x0b\x12": 21}
+_PLAYBACK_FIXED_LENGTHS = {
+    b"\x0e\x05": 23, b"\x0b\x12": 21,
+    b"\x04\x17": 24, b"\x0c\x05": 44, b"\x11\x01": 52,
+    b"\x11\x03": 22, b"\x0b\x04": 22,
+}
+_REVIEWED_MESSAGES = {b"\x04\x17", b"\x0c\x05", b"\x11\x01", b"\x11\x03", b"\x0b\x04"}
 
 
 def _field(name, value, data_type, locator, *, context=None):
@@ -166,6 +171,32 @@ def _playback_layouts(platform):
                else {"unit": "0.1 deg", "usage": "aircraft_map_marker"})
     home_coordinate = {"unit": "deg", "coordinate_role": "home_point"}
     return {
+        b"\x04\x17": ("AckGetLowPowerOpt", "raw_record", (
+            ("lowPowerValue", 4, "B", {"unit": "%"}),
+            ("seriousLowPowerValue", 5, "B", {"unit": "%"}),
+            ("lowPowerOpt", 6, "B", None), ("seriousLowPowerOpt", 7, "B", None),
+        )),
+        b"\x0c\x05": ("FcBattery", "state_sample", (
+            *((f"cell{n+1}Voltage",4+n,"B",None) for n in range(4)),
+            ("currentCapacity",8,"h",None),("totalCapacity",10,"h",None),
+            ("current_encoded",12,"h",None),("temperature",14,"h",{"unit":"0.1 degC"}),
+            ("remainingTime",16,"h",None),("remainPercentage",18,"B",{"unit":"%"}),
+            ("uvc",19,"B",None),("rcNotUpdateCnt",20,"B",None),("battery_reserved",21,"B",None),
+            ("battery_u",22,"h",None),("battery_v",24,"h",None),("cc",26,"h",None),
+        )),
+        b"\x11\x01": ("NoFlyNormal", "raw_record", (
+            ("nfz_flags",4,"H",None),("nfz_id",6,"h",None),
+            ("nfz_lat",8,"f",{"coordinate_role":"restriction_geometry"}),
+            ("nfz_lon",12,"f",{"coordinate_role":"restriction_geometry"}),
+            ("nfz_radius_encoded",16,"h",None),("nfz_height_encoded",18,"H",None),
+            *((f"nfz_boundary_{n}",20+4*n,"f",{"coordinate_role":"restriction_geometry"}) for n in range(4)),
+        )),
+        b"\x11\x03": ("NfzState", "state_sample", (
+            ("nfz_state",4,"B",None),("nfz_reserved",5,"B",None),
+        )),
+        b"\x0b\x04": ("RcState", "state_sample", (
+            ("rc_state",4,"B",None),("rc_error_state",5,"B",None),
+        )),
         b"\x0e\x05": ("Relay", "raw_record", (("relay_body", 0, "7s", None),)),
         b"\x0c\x01": ("FcHeart", "state_sample", (
             ("flightTime", 4, word, decisecond),
@@ -400,14 +431,19 @@ def decode_playback(decoder):
                     expected = max(group_start + relative + struct.calcsize("<" + spec)
                                    for _, relative, spec, _ in definitions)
                     fixed_length = _PLAYBACK_FIXED_LENGTHS.get(group_message)
-                    if len(data) < expected or (fixed_length is not None and len(data) - message_start != fixed_length):
+                    nfz_shape = ((int.from_bytes(data[group_start+4:group_start+6], 'little') >> 4) & 7
+                                 if group_message == b'\x11\x01' and len(data) >= group_start+6 else None)
+                    if (len(data) < expected or (fixed_length is not None and len(data) - message_start != fixed_length)
+                            or (nfz_shape is not None and nfz_shape not in (0,1))):
+                        status = 'unsupported'
                         kind, reason = "raw_record", "FIMI_UNSUPPORTED_MESSAGE_LENGTH"
                         label = f"{prefix} / 미지원 길이"
                     else:
                         fields += tuple(_binary(field, data, offset, group_start + relative, spec, semantics=semantics)
                                         for field, relative, spec, semantics in definitions)
                         status = "ok"
-            if reason:
+            if reason or (message_start is not None and len(data) >= message_start+18
+                          and data[message_start+16:message_start+18] in _REVIEWED_MESSAGES):
                 fields += (_raw("raw_body", data[message_start:], offset + message_start),)
             context = _record_context(decoder_context, label, status=status, reason=reason,
                                       record_index=index, processed_record_length=len(data),
