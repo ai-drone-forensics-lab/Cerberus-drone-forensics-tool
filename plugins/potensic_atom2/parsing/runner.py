@@ -1,5 +1,6 @@
 # Builds ParsingTarget objects from an Evidence DB and runs the profile parser for one target.
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -118,6 +119,10 @@ class _Source:
 
     def has_role(self, role):
         return self._member(role) is not None
+
+    def snapshot_space(self):
+        """Folder for a copy of an app database (common.sqlite_snapshot): the system's temporary folder."""
+        return nullcontext()
 
     def member_data(self, role):
         m = self._member(role)

@@ -2,6 +2,7 @@
 import bisect
 import re
 import struct
+from contextlib import closing
 
 from .common import (MAX_RECORD_CHARS, FileRejected, TooDeep, Truncated, blen, leaves, lines, parse_object, span,
                      sqlite_snapshot, table_rows, text_line, typed)
@@ -369,26 +370,29 @@ def db_rows(tables, extra=None):
     class of the value when the column has none."""
     def parse(src):
         wal = src.member_data('WAL')
-        with sqlite_snapshot(src.data(), wal) as con:
+        with src.snapshot_space() as folder, sqlite_snapshot(src.data(), wal, folder) as con:
             for table, columns in tables.items():
                 declared, present, rows = table_rows(con, table, tuple(columns))
                 if not declared:
                     raise FileRejected(UNSUPPORTED, f'table {table} not found')
-                for row in rows:
-                    rec = RawRecord(f'{table}_row', {'table': table, 'rowid': row[0]})
-                    values = dict(zip(present, row[1:]))
-                    for c, rule_type in columns.items():
-                        path = f'{table}.{c}'
-                        if c not in declared:
-                            rec.fields.append(missing(path, rule_type, {'column': c}))
-                            continue
-                        v, decl = values[c], declared[c]
-                        loc = {'column': c} if decl else {'column': c, 'declared_type': ''}
-                        vtype = decl or ('null' if v is None else STORAGE_CLASS[type(v)])
-                        rec.add('fields', path, vtype, v, loc)
-                    if extra:
-                        extra(rec, table, values)
-                    yield rec
+                # A cursor stopped mid-table (a cancel, an error of the consumer) keeps the copy open after the
+                # connection is closed, and the folder of the copy could not be removed (issue #127).
+                with closing(rows):
+                    for row in rows:
+                        rec = RawRecord(f'{table}_row', {'table': table, 'rowid': row[0]})
+                        values = dict(zip(present, row[1:]))
+                        for c, rule_type in columns.items():
+                            path = f'{table}.{c}'
+                            if c not in declared:
+                                rec.fields.append(missing(path, rule_type, {'column': c}))
+                                continue
+                            v, decl = values[c], declared[c]
+                            loc = {'column': c} if decl else {'column': c, 'declared_type': ''}
+                            vtype = decl or ('null' if v is None else STORAGE_CLASS[type(v)])
+                            rec.add('fields', path, vtype, v, loc)
+                        if extra:
+                            extra(rec, table, values)
+                        yield rec
     return parse
 
 
