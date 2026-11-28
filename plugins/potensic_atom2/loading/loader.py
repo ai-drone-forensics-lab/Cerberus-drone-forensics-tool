@@ -410,16 +410,8 @@ class _Run:
         return out
 
 
-def load_file(manifest_path, common_db, parse_runs, *, report_dir=None):
-    """Stores the final JSONL described by manifest_path in the COMMON DB at common_db; returns the load report.
-
-    manifest_path: manifest of a final JSONL, next to the file and to the mapped manifest it names.
-    parse_runs: {target_id hex: parse_run_id hex}, the parsing attempt of each target the executor recorded in the
-    Evidence DB. Loading the same final JSONL for the same attempts again changes nothing: the runs are reused.
-    The report is also written to <normalization run id>.common_load.json in report_dir (default: the folder of
-    the manifest).
-    """
-    manifest_path = Path(manifest_path)
+def _handoff(manifest_path, parse_runs):
+    """The final and the mapped manifest of a final JSONL, checked against this loader, and the targets to load."""
     final = read_json(manifest_path, 'final manifest', LoadFailed)
     if final.get('manifest_version') != FINAL_MANIFEST or final.get('schema_version') != SCHEMA_VERSION:
         raise LoadFailed('UNSUPPORTED_VERSION', 'final manifest or JSONL version is not supported',
@@ -439,54 +431,53 @@ def load_file(manifest_path, common_db, parse_runs, *, report_dir=None):
     if missing:
         raise LoadFailed('STORE_WRITE_FAILED', 'no parse_run is given for a parsing target; common_run needs the '
                          'parsing attempt it was loaded from', target_ids=missing[:10], missing=len(missing))
-    name = final['file']['name']
-    con = open_common(common_db)
-    try:
-        con.execute('begin immediate')
-        ctx = _Context(con, final, mapped, manifest_path.name)
-        runs = {t['target_id']: _Run(ctx, t, parse_runs[t['target_id']]) for t in attempted}
-        ranges, at = target_ranges(mapped), 0
-        digest, size, seq = hashlib.sha256(), 0, 0
-        for number, raw, line in read_lines(manifest_path.with_name(name), name, LoadFailed):
-            digest.update(raw)
-            size += len(raw)
-            if line.get('schema_version') != SCHEMA_VERSION:
-                raise LoadFailed('UNSUPPORTED_VERSION', f'{name} line {number}: schema_version '
-                                 f'{line.get("schema_version")!r}', line=number)
-            while at < len(ranges) and ranges[at][1] < seq:
-                at += 1
-            if line.get('run_id') != final['run_id'] or line.get('record_seq') != seq or at == len(ranges) \
-                    or ranges[at][0] > seq:
-                raise LoadFailed('UNSUPPORTED_FORMAT', f'{name} line {number}: run_id or record_seq does not follow '
-                                 'the manifest', line=number)
-            run = runs[ranges[at][2]['target_id']]
-            if run.reused or run.target['status'] != 'parsed':
-                run.lines += 1          # a target that did not finish is not loaded (its run is FAILED)
-            else:
-                run.add(line)
-            seq += 1
-        read = {'sha256': digest.hexdigest(), 'size_bytes': size, 'record_count': seq}
-        if any(final['file'].get(k) != v for k, v in read.items()):
-            raise LoadFailed('INPUT_READ_FAILED', f'{name} is not the file its manifest describes',
-                             expected={k: final['file'].get(k) for k in read}, actual=read)
-        for run in runs.values():
-            run.finish()
-        entries = [run.report() for run in runs.values()]
-        con.execute('commit')
-    except BaseException as ex:
-        if con.in_transaction:
-            con.execute('rollback')
-        con.close()
-        if isinstance(ex, sqlite3.Error):
-            raise LoadFailed('STORE_WRITE_FAILED', f'COMMON DB: {type(ex).__name__}: {ex}', path=str(common_db)) from ex
-        raise
-    con.close()
+    return final, mapped, attempted
+
+
+def load_into(con, manifest_path, parse_runs):
+    """Stores the final JSONL described by manifest_path in the COMMON DB of con, inside the write transaction the
+    caller has begun, and returns the load report. Nothing is committed and no file is written here: a caller that
+    commits more in the same transaction, as the engine's processing jobs do (issue #106), uses this, and
+    load_file wraps it for a load on its own."""
+    manifest_path = Path(manifest_path)
+    final, mapped, attempted = _handoff(manifest_path, parse_runs)
+    norm, name = final['normalization'], final['file']['name']
+    ctx = _Context(con, final, mapped, manifest_path.name)
+    runs = {t['target_id']: _Run(ctx, t, parse_runs[t['target_id']]) for t in attempted}
+    ranges, at = target_ranges(mapped), 0
+    digest, size, seq = hashlib.sha256(), 0, 0
+    for number, raw, line in read_lines(manifest_path.with_name(name), name, LoadFailed):
+        digest.update(raw)
+        size += len(raw)
+        if line.get('schema_version') != SCHEMA_VERSION:
+            raise LoadFailed('UNSUPPORTED_VERSION', f'{name} line {number}: schema_version '
+                             f'{line.get("schema_version")!r}', line=number)
+        while at < len(ranges) and ranges[at][1] < seq:
+            at += 1
+        if line.get('run_id') != final['run_id'] or line.get('record_seq') != seq or at == len(ranges) \
+                or ranges[at][0] > seq:
+            raise LoadFailed('UNSUPPORTED_FORMAT', f'{name} line {number}: run_id or record_seq does not follow '
+                             'the manifest', line=number)
+        run = runs[ranges[at][2]['target_id']]
+        if run.reused or run.target['status'] != 'parsed':
+            run.lines += 1          # a target that did not finish is not loaded (its run is FAILED)
+        else:
+            run.add(line)
+        seq += 1
+    read = {'sha256': digest.hexdigest(), 'size_bytes': size, 'record_count': seq}
+    if any(final['file'].get(k) != v for k, v in read.items()):
+        raise LoadFailed('INPUT_READ_FAILED', f'{name} is not the file its manifest describes',
+                         expected={k: final['file'].get(k) for k in read}, actual=read)
+    for run in runs.values():
+        run.finish()
+    entries = [run.report() for run in runs.values()]
     rows, issues, statuses = Counter(), Counter(), Counter()
     for e in entries:
         rows.update(e['rows'])
         issues.update(e.get('issue_counts', {}))
         statuses[e['run_status']] += 1
-    report = {
+    common_db = next(row[2] for row in con.execute('pragma database_list') if row[1] == 'main')
+    return {
         'report_version': REPORT_VERSION, 'status': 'completed', 'load_version': R.LOAD_VERSION,
         'common_db': {'name': Path(common_db).name, 'schema_version': str(R.COMMON_SCHEMA)},
         'config_hash': ctx.config_hash, 'run_id': final['run_id'],
@@ -499,7 +490,41 @@ def load_file(manifest_path, common_db, parse_runs, *, report_dir=None):
                             for t in mapped['targets'] if t['status'] == 'skipped'],
         'runs': entries,
     }
-    out = Path(report_dir) if report_dir is not None else manifest_path.parent
+
+
+def write_report(report, manifest_path, report_dir=None):
+    """Writes the load report to <normalization run id>.common_load.json in report_dir (default: the folder of the
+    manifest); returns its path."""
+    out = Path(report_dir) if report_dir is not None else Path(manifest_path).parent
     out.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(out / f'{norm["run_id"]}.common_load.json', report)
+    path = out / f'{report["normalization"]["run_id"]}.common_load.json'
+    write_json_atomic(path, report)
+    return path
+
+
+def load_file(manifest_path, common_db, parse_runs, *, report_dir=None):
+    """Stores the final JSONL described by manifest_path in the COMMON DB at common_db; returns the load report.
+
+    manifest_path: manifest of a final JSONL, next to the file and to the mapped manifest it names.
+    parse_runs: {target_id hex: parse_run_id hex}, the parsing attempt of each target the executor recorded in the
+    Evidence DB. Loading the same final JSONL for the same attempts again changes nothing: the runs are reused.
+    The report is also written to <normalization run id>.common_load.json in report_dir (default: the folder of
+    the manifest).
+    """
+    manifest_path = Path(manifest_path)
+    _handoff(manifest_path, parse_runs)         # a handoff this loader refuses leaves the COMMON DB unopened
+    con = open_common(common_db)
+    try:
+        con.execute('begin immediate')
+        report = load_into(con, manifest_path, parse_runs)
+        con.execute('commit')
+    except BaseException as ex:
+        if con.in_transaction:
+            con.execute('rollback')
+        con.close()
+        if isinstance(ex, sqlite3.Error):
+            raise LoadFailed('STORE_WRITE_FAILED', f'COMMON DB: {type(ex).__name__}: {ex}', path=str(common_db)) from ex
+        raise
+    con.close()
+    write_report(report, manifest_path, report_dir)
     return report

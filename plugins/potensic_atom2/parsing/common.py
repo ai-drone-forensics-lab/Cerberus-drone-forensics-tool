@@ -6,6 +6,7 @@ import sqlite3
 import struct
 import tempfile
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .record import UNSUPPORTED
 
@@ -79,11 +80,26 @@ STRUCT = {'uint8': '<B', 'int8': '<b', 'uint16 LE': '<H', 'int16 LE': '<h', 'uin
 
 # ---- SQLite main file with its WAL ----
 
+# Folder for the copies sqlite_snapshot makes. processing.process_input sets it to a folder the open case owns
+# while the engine parses, so a copy a killed process leaves there is removed when the case is opened again
+# (issue #122). Unset, as for a decoder called outside a case, the copies go to the system's temporary folder.
+SNAPSHOT_FOLDER = ContextVar('atom2_sqlite_snapshot_folder', default=None)
+
+
+@contextmanager
+def snapshots_in(folder):
+    token = SNAPSHOT_FOLDER.set(os.fspath(folder))
+    try:
+        yield
+    finally:
+        SNAPSHOT_FOLDER.reset(token)
+
+
 @contextmanager
 def sqlite_snapshot(main, wal=None):
     """Opens a private copy of the database. With a WAL member the copy includes it; without one a WAL-mode
     header is switched to rollback mode so only the main file is read."""
-    tmp = tempfile.mkdtemp(prefix='atom2db_')
+    tmp = tempfile.mkdtemp(prefix='atom2db_', dir=SNAPSHOT_FOLDER.get())
     try:
         path = os.path.join(tmp, 'db')
         data = bytearray(main)
