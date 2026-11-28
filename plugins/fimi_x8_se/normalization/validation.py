@@ -28,8 +28,22 @@ RELAY = "relay / 0E:05 / 19B"
 MOBILE = frozenset(("android", "ios"))
 
 
+_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 def _json(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _JSON_ENCODER.encode(value)
+
+
+def _same_json_value(left, right):
+    if type(left) is type(right):
+        if type(left) in (str, bool) or left is None:
+            return left == right
+        if type(left) is int and -(2**63) <= left <= 2**64 - 1 and -(2**63) <= right <= 2**64 - 1:
+            return left == right
+        if type(left) is float and math.isfinite(left) and math.isfinite(right):
+            return left == right and (left != 0 or math.copysign(1, left) == math.copysign(1, right))
+    return _json(left) == _json(right)
 
 
 def _key(value):
@@ -475,7 +489,7 @@ def _check_observation(observation, snapshots):
         return "FIMI_OBSERVATION_TYPE_MISMATCH"
     if observation.get("raw_value_encoding") != encoding:
         return "FIMI_OBSERVATION_ENCODING_MISMATCH"
-    if _json(observation["raw_value"]) != _json(value):
+    if not _same_json_value(observation["raw_value"], value):
         return "FIMI_OBSERVATION_VALUE_MISMATCH"
     return None
 

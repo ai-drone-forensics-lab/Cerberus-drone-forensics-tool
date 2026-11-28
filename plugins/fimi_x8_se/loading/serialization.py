@@ -3,16 +3,18 @@
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
-from plugins.fimi_x8_se.normalization.normalizer import _bad_constant, _finite_json_number, _object
+from plugins.fimi_x8_se.normalization.normalizer import _load_json
+
+
+_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True)
 
 
 def _json(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True)
+    return _JSON_ENCODER.encode(value)
 
 
 def _load(value):
-    return json.loads(value, object_pairs_hook=_object, parse_constant=_bad_constant,
-                      parse_float=_finite_json_number)
+    return _load_json(value)
 
 
 def _digest(value):

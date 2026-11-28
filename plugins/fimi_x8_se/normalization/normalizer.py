@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 from statistics import median
 from tempfile import NamedTemporaryFile, TemporaryFile
+from threading import local
 from uuid import uuid4
 
 from plugins.fimi_x8_se.mapping.mapper import SCHEMA_VERSION, _component, _condition, _layout_evidence_matches, _valid_type, _value_kind
@@ -55,12 +56,32 @@ def _bad_constant(value):
     raise ValueError(f"Invalid JSON constant {value}")
 
 
+_JSON_NONZERO_SIGNIFICAND = re.compile(r"^[^eE]*[1-9]")
+
+
 def _finite_json_number(value):
     result = float(value)
-    significand = value.casefold().partition("e")[0]
-    if not math.isfinite(result) or (result == 0 and any(digit in "123456789" for digit in significand)):
+    if not math.isfinite(result):
+        raise ValueError("JSON number is outside the supported finite range")
+    if result == 0 and _JSON_NONZERO_SIGNIFICAND.match(value) is not None:
         raise ValueError("JSON number is outside the supported finite range")
     return result
+
+
+_JSON_DECODERS = local()
+
+
+def _load_json(value):
+    # Reuse configuration, never parsed data. Keep byte and BOM handling unchanged.
+    if type(value) is not str or value.startswith("\ufeff"):
+        return json.loads(value, object_pairs_hook=_object, parse_constant=_bad_constant,
+                          parse_float=_finite_json_number)
+    decoder = getattr(_JSON_DECODERS, "decoder", None)
+    if decoder is None:
+        decoder = json.JSONDecoder(object_pairs_hook=_object, parse_constant=_bad_constant,
+                                   parse_float=_finite_json_number)
+        _JSON_DECODERS.decoder = decoder
+    return decoder.decode(value)
 
 
 def _source_version(info):
@@ -75,8 +96,7 @@ def _rows(paths, versions):
                 raise ValueError(f"{path}: Mapped source changed before reading")
             for number, line in enumerate(source, 1):
                 try:
-                    document = json.loads(line, object_pairs_hook=_object, parse_constant=_bad_constant,
-                                          parse_float=_finite_json_number)
+                    document = _load_json(line)
                     row = _validate(document)
                     run = row["run_id"]
                     if row["record_seq"] != next_record_sequence[run]:
