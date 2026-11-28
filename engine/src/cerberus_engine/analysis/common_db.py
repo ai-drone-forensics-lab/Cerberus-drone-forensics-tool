@@ -429,6 +429,29 @@ class CommonDb:
             for record_id in roles.keys() | row_roles.keys() | positions.keys() | elapsed.keys()
         }
 
+    def home_points(self, run: CommonRun) -> dict[str, tuple[float, float]]:
+        """The home point a record of a run states, by source record: latitude and longitude of its time_position
+        rows of the role home_point, whose meaning spec 11.7 fixes (the point the aircraft returns to). A record
+        with two different home points, and a point at 0/0, give none (issue #115)."""
+        found: dict[str, set[tuple[float, float]]] = {}
+        for record_id, lat, lon in self._db.execute(
+            """SELECT source_record_id, latitude_deg, longitude_deg FROM time_position
+               WHERE common_run_id = ? AND observation_role = 'home_point' AND latitude_deg IS NOT NULL""",
+            (run.common_run_id,),
+        ):
+            if lat != 0 or lon != 0:
+                found.setdefault(record_id, set()).add((lat, lon))
+        return {record_id: next(iter(points)) for record_id, points in found.items() if len(points) == 1}
+
+    def horizontal_speeds(self, run: CommonRun) -> dict[str, float]:
+        """behavior.horizontal_speed_m_s of a run as COMMON holds it, by source record; of several rows the highest
+        (issue #115). No speed is computed from positions."""
+        return dict(self._db.execute(
+            """SELECT source_record_id, max(horizontal_speed_m_s) FROM behavior
+               WHERE common_run_id = ? AND horizontal_speed_m_s IS NOT NULL GROUP BY source_record_id""",
+            (run.common_run_id,),
+        ).fetchall())
+
     def position_frames(self, run: CommonRun) -> dict[str, str]:
         """coordinate_frame of the position bases of a run, by basis_id."""
         rows = self._db.execute(

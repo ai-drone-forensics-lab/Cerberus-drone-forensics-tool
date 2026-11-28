@@ -15,8 +15,14 @@ is a takeoff or a motor start when an inactive record precedes it, the end a lan
 opens or closes a file is bounded by first_observed or last_observed, with the column in "state". A confirmed
 reset of a clock between two readings of the file (step 1) is treated the same way where the state changes
 across it: no takeoff, landing or motor change is drawn across a reset, and the reading on its other side is kept
-with the boundary (reset_record_id). Runs of one
-source that overlap, a motor run around a flight among them, are one session.
+with the boundary (reset_record_id). The reset is one of the readings' own clock: a counter of another device in the
+same file that restarts between them parts nothing (issue #115). Runs of one source that overlap, a motor run around
+a flight among them, are one session.
+
+A landing is the first record the source wrote on the ground (on_ground 1) after a run in the air: a change of that
+state, not a landing procedure. How the flight ended (a landing manoeuvre, a hand catch, a direct change from flying
+to idle) is in the state events around it (step 4), whose texts the engine does not read; a run whose end the file
+does not show ends as last_observed, an end not observed (issue #115). The same holds for takeoff and the motor.
 
 Where a source has runs and keys, a key group that overlaps exactly one session of runs is part of it. A key
 group that overlaps several is split by them. A key group that overlaps no run but a key group already part of one
