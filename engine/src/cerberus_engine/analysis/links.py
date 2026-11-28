@@ -4,7 +4,8 @@ The same grounds are checked for every aircraft, from COMMON values only. A pair
 sessions come from the same plugin and their times overlap or their session keys are equal. The grounds are
 checked in this order and written to matched or mismatched:
 
-    aircraft_serial  serial numbers the aircraft evidence carries against those in the device session
+    aircraft_serial  serial numbers the aircraft evidence carries against those in the device session; on a match
+                     aircraft_serial_records names the records that carry it on each side (issue #109)
     group_key        equal session keys
     time_range       overlap of the two spans; spans that only touch (0 s shared) do not overlap (issue #101)
     boundary_order   only where both sessions have the same kind of boundary: motor start, takeoff, landing or
@@ -13,6 +14,7 @@ checked in this order and written to matched or mismatched:
                      those records are not checked on this; one pair alone is marked partial.
     position         GNSS samples of the two tracks taken within POSITION_PAIR_S of each other lie within
                      POSITION_AGREE_M (median). It agrees when at least POSITION_MIN_PAIRS such pairs do.
+                     position.records holds the aircraft and device record_id of each pair (issue #109).
 
     linked    the times overlap, and the keys are equal or the positions agree; no ground disagrees; and
               each other candidate of either session lies apart in time from this one: one flight recorded as
@@ -79,7 +81,7 @@ from .records import UTC, Rec
 from .sessions import Session
 from .track import MAX_GAP_S, track_stream
 
-RULE_VERSION = "0.11.0"
+RULE_VERSION = "0.12.0"
 RELATION_MIN_SAMPLES = 2
 RELATION_TOLERANCE_S = 1.0
 TRACK_CELL_M = 5.0          # fixes this close vote for a shift between two tracks
@@ -243,16 +245,18 @@ def _position(aircraft: list[Fix], device: list[Fix]) -> dict | None:
     if not aircraft or not device:
         return None
     times = [fix[0] for fix in aircraft]
-    distances = []
-    for utc_s, lat, lon, _ in device:
+    distances, records = [], []
+    for utc_s, lat, lon, record_id in device:
         index = bisect.bisect_left(times, utc_s)
         near = [aircraft[i] for i in (index - 1, index) if 0 <= i < len(aircraft)]
         best = min(near, key=lambda fix: abs(fix[0] - utc_s))
         if abs(best[0] - utc_s) <= POSITION_PAIR_S:
             distances.append(distance_m(lat, lon, best[1], best[2]))
+            records.append([best[3], record_id])
     if not distances:
         return None
-    return {"pairs": len(distances), "median_m": round(statistics.median(distances), 1)}
+    # the aircraft and device records of each pair, so the trace reaches them (issue #109)
+    return {"pairs": len(distances), "median_m": round(statistics.median(distances), 1), "records": records}
 
 
 def _shift_cost(aircraft: list[Fix], times: list[float], device: list[Fix],
@@ -444,6 +448,10 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
     linked pair becomes both.
     """
     found, refused = relations(list(recs))
+    carried: dict[str, dict[str, list[int]]] = {}      # input -> serial hash -> its records that carry it
+    for rec in recs:
+        for serial in serials.get(rec.record_id, ()):
+            carried.setdefault(rec.input_ref, {}).setdefault(serial, []).append(rec.record_id)
     rel = {id(s): found.get(s.rel_clock) for s in sessions if s.lo is None and s.rel_clock is not None}
     utc_views = {id(s): _utc_view(s, rel.get(id(s))) for s in sessions}
     links: list[Link] = []
@@ -489,7 +497,13 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
             seen = set().union(*(serials.get(rec.record_id, set()) for rec in device.members))
             if own and seen:
                 if own & seen:
-                    link.matched["aircraft_serial"] = sorted(masks[h] for h in own & seen)
+                    both = own & seen
+                    link.matched["aircraft_serial"] = sorted(masks[h] for h in both)
+                    # the records that carry the shared serial on each side, so the trace reaches them (issue #109)
+                    link.matched["aircraft_serial_records"] = {
+                        "aircraft": sorted({r for h in both for r in carried.get(aircraft.input_ref, {}).get(h, ())}),
+                        "device": sorted(rec.record_id for rec in device.members
+                                         if serials.get(rec.record_id, set()) & both)}
                 else:
                     link.mismatched["aircraft_serial"] = {"aircraft": sorted(masks[h] for h in own),
                                                           "device": sorted(masks[h] for h in seen)}

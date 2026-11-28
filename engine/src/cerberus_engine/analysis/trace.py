@@ -93,9 +93,11 @@ class Tracer:
         """The records a session link rests on, and the grounds whose records are not there.
 
         The clock offset pairs; for a session without a UTC span the records its time relation rests on: the aircraft
-        and device pairs of a track relation and the clock samples of a relation of samples (issue #94); for a link
-        on equal session keys, the key_start and key_end records of each session that still holds the link's key
-        (issue #104). A link written without them (schema 2, or before #94) has none; none are made up."""
+        and device pairs of a track relation and the clock samples of a relation of samples (issue #94); the aircraft
+        and device records of each position pair and the records that carry a shared aircraft serial on each side
+        (issue #109); for a link on equal session keys, the key_start and key_end records of each session that still
+        holds the link's key (issue #104). A link written without them (schema 2, or before those issues) has none;
+        none are made up, and a ground whose records were not stored is named in missing."""
         roles = [(role, record_id) for pair in _json(found["offset_records"]) or []
                  for role, record_id in zip(("aircraft", "device"), pair)]
         relation = _json(found.get("time_relation")) or {}
@@ -105,7 +107,20 @@ class Tracer:
             roles += [(f"{side}_clock_sample", record_id)
                       for record_id in (relation.get(side) or {}).get("records") or []]
         missing = []
-        key = (_json(found["matched"]) or {}).get("group_key")
+        matched = _json(found["matched"]) or {}
+        position = matched.get("position") or (_json(found["mismatched"]) or {}).get("position")
+        if position is not None:
+            if "records" not in position:
+                missing.append({"ground": "position", "reason": "records_not_stored"})
+            roles += [(f"position_{role}", record_id) for pair in position.get("records") or []
+                      for role, record_id in zip(("aircraft", "device"), pair)]
+        if "aircraft_serial" in matched:
+            carriers = matched.get("aircraft_serial_records")
+            if carriers is None:
+                missing.append({"ground": "aircraft_serial", "reason": "records_not_stored"})
+            for side in ("aircraft", "device"):
+                roles += [(f"{side}_serial", record_id) for record_id in (carriers or {}).get(side) or []]
+        key = matched.get("group_key")
         if key is not None:
             for side in ("aircraft", "device"):
                 session = _row(self._analysis.execute("SELECT group_key, boundary FROM flight_session WHERE session_id = ?",
