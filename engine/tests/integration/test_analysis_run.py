@@ -3060,14 +3060,18 @@ class TraceTest(EngineCase):
         self.assertEqual(roles("flight_session", aircraft_session), [   # boundaries in time order, then the points
             ("key_start", ids["a0"]), ("takeoff", ids["a1"]), ("landing", ids["a3"]), ("key_end", ids["a3"])])
         self.assertEqual(roles("session_link", 1), [("aircraft", ids["a1"]), ("device", ids["p1"]),
-                                                    ("aircraft", ids["a3"]), ("device", ids["p3"])])
+                                                    ("aircraft", ids["a3"]), ("device", ids["p3"]),
+                                                    ("aircraft_key_start", ids["a0"]), ("aircraft_key_end", ids["a3"]),
+                                                    ("device_key_start", ids["p0"]), ("device_key_end", ids["p3"])])
         self.assertEqual(roles("action", action), [("step 0 request", ids["a1"]), ("step 1 state_change", ids["a3"]),
                                                    ("step 1 before_change", ids["a2"])])
         self.assertEqual(roles("event", event + 1), [("event", ids["a3"]), ("before_change", ids["a2"])])
         self.assertEqual(roles("time_basis", 1), [("basis", ids["p0"]), ("basis", ids["p1"])])
         traced = tracer.trace_row("session_link", 1)
         self.assertEqual([(r["role"], r["analysis"]["source_record_id"], r["evidence"]) for r in traced["records"]],
-                         [("aircraft", "a1", None), ("device", "p1", None), ("aircraft", "a3", None), ("device", "p3", None)])
+                         [("aircraft", "a1", None), ("device", "p1", None), ("aircraft", "a3", None), ("device", "p3", None),
+                          ("aircraft_key_start", "a0", None), ("aircraft_key_end", "a3", None),
+                          ("device_key_start", "p0", None), ("device_key_end", "p3", None)])
         self.assertTrue(all(r["missing"].startswith("No Evidence DB was given") for r in traced["records"]))
         for table, row, code in (("norm_record", 999, "INPUT_NOT_FOUND"), ("flight_session", 999, "INPUT_NOT_FOUND"),
                                  ("source_record", 1, "UNSUPPORTED_FORMAT")):
@@ -3087,6 +3091,35 @@ class TraceTest(EngineCase):
         with self.assertRaises(AnalysisError) as raised:
             self.tracer().trace(self.record_ids()["r1"])
         self.assertEqual(raised.exception.code, "PARSE_CHECKSUM_MISMATCH")
+
+    def test_a_link_on_equal_session_keys_traces_the_key_ends_of_both_sessions(self):
+        # issue #104: the link had no offset pairs, track or clock samples, and its trace was empty
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        for name, utc_s in (("a0", 100.0), ("a1", 150.0), ("a2", 200.0)):
+            c.sample(aircraft, c.record(aircraft, name, "aircraft"), utc_s, key="K1")
+        for name, utc_s in (("p0", 110.0), ("p1", 190.0)):
+            c.sample(phone, c.record(phone, name, "android", input_ref=INPUT_B), utc_s, key="K1")
+        self.analyse()
+        ids = self.record_ids()
+        link_id, state, offset_records, matched = self.rows("SELECT link_id, state, offset_records, matched FROM session_link")[0]
+        self.assertEqual((state, offset_records, json.loads(matched)["group_key"]), ("linked", None, "K1"))
+
+        traced = self.tracer().trace_row("session_link", link_id)
+        self.assertEqual([(r["role"], r["analysis"]["record_id"]) for r in traced["records"]],
+                         [("aircraft_key_start", ids["a0"]), ("aircraft_key_end", ids["a2"]),
+                          ("device_key_start", ids["p0"]), ("device_key_end", ids["p1"])])
+        self.assertTrue(all(r["common"] is not None for r in traced["records"]))
+        self.assertNotIn("missing", traced)
+
+        db = sqlite3.connect(self.analysis)         # a session that no longer holds the link's key gives no records
+        with db:
+            db.execute("UPDATE flight_session SET group_key = 'K2' WHERE source_type = 'android'")
+        db.close()
+        traced = self.tracer().trace_row("session_link", link_id)
+        self.assertEqual([r["role"] for r in traced["records"]], ["aircraft_key_start", "aircraft_key_end"])
+        self.assertEqual(traced["missing"], [{"ground": "group_key", "side": "device", "reason": "session_key_differs"}])
 
     def test_a_change_only_in_the_wal_after_the_analysis_is_refused(self):
         # issue #93: the DB file is unchanged, the commit is only in the -wal

@@ -81,13 +81,48 @@ class Tracer:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
-    def records_of(self, table: str, row_id: int) -> list[tuple[str, int]]:
-        """The norm_record rows an analysis row rests on, each with its role in that row."""
+    def _found(self, table: str, row_id: int) -> dict:
         if table not in ROW_KEYS:
             raise AnalysisError("UNSUPPORTED_FORMAT", f"{table} is not an analysis table that names records.")
         found = _row(self._analysis.execute(f"SELECT * FROM {table} WHERE {ROW_KEYS[table]} = ?", (row_id,)))  # noqa: S608
         if found is None:
             raise AnalysisError("INPUT_NOT_FOUND", f"{table} {row_id} is not in the analysis DB.")
+        return found
+
+    def _link_records(self, found: dict) -> tuple[list[tuple[str, int]], list[dict]]:
+        """The records a session link rests on, and the grounds whose records are not there.
+
+        The clock offset pairs; for a session without a UTC span the records its time relation rests on: the aircraft
+        and device pairs of a track relation and the clock samples of a relation of samples (issue #94); for a link
+        on equal session keys, the key_start and key_end records of each session that still holds the link's key
+        (issue #104). A link written without them (schema 2, or before #94) has none; none are made up."""
+        roles = [(role, record_id) for pair in _json(found["offset_records"]) or []
+                 for role, record_id in zip(("aircraft", "device"), pair)]
+        relation = _json(found.get("time_relation")) or {}
+        roles += [(f"track_{role}", record_id) for pair in (relation.get("track") or {}).get("records") or []
+                  for role, record_id in zip(("aircraft", "device"), pair)]
+        for side in ("aircraft", "device"):
+            roles += [(f"{side}_clock_sample", record_id)
+                      for record_id in (relation.get(side) or {}).get("records") or []]
+        missing = []
+        key = (_json(found["matched"]) or {}).get("group_key")
+        if key is not None:
+            for side in ("aircraft", "device"):
+                session = _row(self._analysis.execute("SELECT group_key, boundary FROM flight_session WHERE session_id = ?",
+                                                      (found[f"{side}_session_id"],)))
+                if session is None or session["group_key"] != key:
+                    missing.append({"ground": "group_key", "side": side, "reason": "session_key_differs"})
+                    continue
+                ends = [(f"{side}_{entry['kind']}", entry["record_id"]) for entry in _json(session["boundary"]) or []
+                        if entry.get("kind") in ("key_start", "key_end")]
+                if not ends:
+                    missing.append({"ground": "group_key", "side": side, "reason": "no_key_boundary"})
+                roles += ends
+        return roles, missing
+
+    def records_of(self, table: str, row_id: int) -> list[tuple[str, int]]:
+        """The norm_record rows an analysis row rests on, each with its role in that row."""
+        found = self._found(table, row_id)
         if table == "norm_record":
             return [("record", row_id)]
         if table == "identity":
@@ -116,18 +151,7 @@ class Tracer:
                     roles.append((role, found[column]))
             return roles
         if table == "session_link":
-            # the clock offset pairs, and for a session without a UTC span the records its time relation rests on:
-            # the aircraft and device pairs of a track relation and the clock samples of a relation of samples
-            # (issue #94). A link written without them (schema 2, or before #94) has none; none are made up.
-            roles = [(role, record_id) for pair in _json(found["offset_records"]) or []
-                     for role, record_id in zip(("aircraft", "device"), pair)]
-            relation = _json(found.get("time_relation")) or {}
-            roles += [(f"track_{role}", record_id) for pair in (relation.get("track") or {}).get("records") or []
-                      for role, record_id in zip(("aircraft", "device"), pair)]
-            for side in ("aircraft", "device"):
-                roles += [(f"{side}_clock_sample", record_id)
-                          for record_id in (relation.get(side) or {}).get("records") or []]
-            return roles
+            return self._link_records(found)[0]
         return [("basis", record_id) for record_id in _json(found["basis_records"]) or []]    # time_basis
 
     def trace(self, record_id: int) -> dict:
@@ -203,8 +227,13 @@ class Tracer:
 
     def trace_row(self, table: str, row_id: int) -> dict:
         records = self.records_of(table, row_id)
-        return {"table": table, "row": row_id,
-                "records": [{"role": role, **self.trace(record_id)} for role, record_id in records]}
+        result = {"table": table, "row": row_id,
+                  "records": [{"role": role, **self.trace(record_id)} for role, record_id in records]}
+        if table == "session_link":         # a ground the link names whose records are not there (issue #104)
+            missing = self._link_records(self._found(table, row_id))[1]
+            if missing:
+                result["missing"] = missing
+        return result
 
 
 def main(argv: list[str] | None = None) -> int:
