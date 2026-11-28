@@ -2,18 +2,19 @@
 
 from cerberus_engine.plugin_runtime.contracts import DetectionBinding, ExtractionDefinition, PluginSpec
 
-from .aircraft import decode_blackbox
-from .mobile import get_mobile_plugins
-from .sd_media import decode_sd_media
+from plugins.fimi_x8_se.parsing.aircraft import decode_blackbox
+from plugins.fimi_x8_se.parsing.mobile import get_mobile_plugins
+from plugins.fimi_x8_se.profile_ids import PLUGIN_ID, PROFILE_PREFIX
+from plugins.fimi_x8_se.parsing.sd_media import decode_sd_media
 
 
 def _aircraft_profile(name, artifact_key, decoder, record_kind):
     return PluginSpec(
-        plugin_id="fimi_x8_se",
+        plugin_id=PLUGIN_ID,
         plugin_version="1",
-        profile_key="fimi.x8_se_2022_v2.aircraft." + name,
+        profile_key=f"{PROFILE_PREFIX}.aircraft.{name}",
         profile_version="1",
-        parser_ruleset_version="fimi-" + name + "-v1",
+        parser_ruleset_version="fimi-" + name + ("-v2" if name == "blackbox" else "-v1"),
         output_contract_version="cerberus-parsed-record-draft-v1",
         extractions=(
             ExtractionDefinition("primary", "decoder-v1", record_kind, file_decoder=decoder),
@@ -30,3 +31,9 @@ def get_plugins():
         _aircraft_profile("sd_media", "FIM08", decode_sd_media, "media_file"),
         *get_mobile_plugins(),
     )
+
+
+def get_pipeline():
+    """Return the FIMI workflow for registered prepared inputs."""
+    from plugins.fimi_x8_se.pipeline import process_prepared_inputs
+    return process_prepared_inputs

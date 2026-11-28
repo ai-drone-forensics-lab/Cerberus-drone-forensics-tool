@@ -13,9 +13,7 @@ import re
 
 from cerberus_engine.parsing.models import ParsedRecord
 
-from .mapping_rules import (
-    BOX_LAYOUTS, HELD_FIELDS, MAPPING_VERSION, MOBILE_LAYOUTS, PROFILE_PREFIX, RECORD_KINDS, RULES,
-)
+from plugins.fimi_x8_se.mapping.rules import BOX_LAYOUTS, HELD_FIELDS, MAPPING_VERSION, MOBILE_LAYOUTS, PROFILE_PREFIX, RECORD_KINDS, RULES
 
 
 SCHEMA_VERSION = "cerberus.mapped.v4"

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import re
 
-from .mapping_rules import PROFILE_PREFIX
+from plugins.fimi_x8_se.mapping.rules import PROFILE_PREFIX
 
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")

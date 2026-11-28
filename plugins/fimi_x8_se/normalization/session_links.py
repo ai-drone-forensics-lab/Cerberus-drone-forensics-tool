@@ -3,10 +3,8 @@
 from collections import defaultdict
 import re
 
-from .mapping import _original_file_path
-from .normalization import (
-    _MobileLogPairs, _anchor_group, _anchor_kind, _clock_alignment, _identity, _number, _profile_confirmed,
-)
+from plugins.fimi_x8_se.mapping.mapper import _original_file_path
+from plugins.fimi_x8_se.normalization.validation import _MobileLogPairs, _anchor_group, _anchor_kind, _clock_alignment, _identity, _number, _profile_confirmed
 
 
 _ANDROID_SDK_STEM = re.compile(r"[0-9]{4}(?:-[0-9]{2}){5}-[0-9]{3}")

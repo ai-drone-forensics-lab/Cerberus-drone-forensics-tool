@@ -1,6 +1,6 @@
 """Decode Android FD flight logs through the shared FIMI codec."""
 
-from cerberus_engine.formats.fimi_fd import (
+from .fd_codec import (
     DecodedFrame,
     FlightLogDecodeError,
     UndecodedFrame,

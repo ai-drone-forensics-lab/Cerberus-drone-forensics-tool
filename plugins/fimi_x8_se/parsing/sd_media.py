@@ -7,7 +7,7 @@ from cerberus_engine.parsing.errors import Diagnostic, fail
 from cerberus_engine.parsing.models import ParsedField, ReadRecord
 from cerberus_engine.parsing.readers.box_reader import IsoBmffReader
 
-from .reader_source import DecoderReaderSource
+from plugins.fimi_x8_se.parsing.reader_source import DecoderReaderSource
 
 
 _MODULE = "plugin.fimi.sd_media"

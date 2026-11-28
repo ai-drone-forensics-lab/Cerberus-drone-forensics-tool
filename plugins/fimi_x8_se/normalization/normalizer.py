@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -20,68 +20,18 @@ from pathlib import Path
 import re
 from statistics import median
 from tempfile import NamedTemporaryFile, TemporaryFile
+from threading import local
 from uuid import uuid4
 
-from .mapping import SCHEMA_VERSION, _component, _condition, _layout_evidence_matches, _valid_type, _value_kind
-from .mapping_rules import (
-    BOX_TIME_ROWS, FC_BAROMETRIC, FC_LOG_ROWS, FC_VELOCITY, FC_YAW, HOME_INFO, INSTALL_CACHE, PROFILE_PREFIX,
-    RECORD_KINDS, RULES,
+from plugins.fimi_x8_se.mapping.mapper import SCHEMA_VERSION, _component, _condition, _layout_evidence_matches, _valid_type, _value_kind
+from plugins.fimi_x8_se.mapping.rules import BOX_TIME_ROWS, FC_BAROMETRIC, FC_LOG_ROWS, FC_POSITION, FC_VELOCITY, FC_YAW, HOME_INFO, INSTALL_CACHE, PROFILE_PREFIX, RECORD_KINDS, RULES, profile_rules, _REVIEWED_LAYOUTS
+from plugins.fimi_x8_se.normalization.physical_evidence import BOX_GROUND_STATES, index_physical_evidence
+from plugins.fimi_x8_se.normalization.validation import BOX_POSITION, FC_HEART, MOBILE, PLAYBACK_RELAY, RELAY, _AnchorPoint, _Log, _MobileLogPairs, _anchor_group, _anchor_kind, _anchor_reference, _byte_range, _check_observation, _clock_alignment, _clock_value, _decoded_location, _field_entries, _field_kind, _identity, _int_range, _json, _key, _number, _original_order_issues, _original_order_known, _present, _profile_confirmed, _reference, _relay_bytes, _semantic_matches, _snapshot_fields, _unit_matches, _valid_observation_layout, _within
+
+
+from .rules import (
+    VERSION, SCOPED_SPATIAL_VERSIONS, COMPACT_CLOCK_VERSIONS, PREVIOUS_VERSIONS, SCHEMA, BOX_ATTITUDE, MEDIA, SETTING, FC_HOME, HOME_POINT, NATIVE_TRACK_ROWS, NATIVE_HEIGHT_ROWS, PLAYBACK_ROWS, GEO_FIELDS, ATTITUDE_AXES, MOTION_COLUMNS, FC_MOTION, TARGET_COLUMNS, DECIMAL_TEXT, EXIF_UTC_OFFSET, LINKS
 )
-from .physical_evidence import BOX_GROUND_STATES, index_physical_evidence
-
-
-VERSION = "fimi-x8-se-2022-v2-normalization-11"
-COMPACT_CLOCK_VERSIONS = frozenset((VERSION, "fimi-x8-se-2022-v2-normalization-9",
-                                    "fimi-x8-se-2022-v2-normalization-10"))
-PREVIOUS_VERSIONS = COMPACT_CLOCK_VERSIONS - {VERSION} | {"fimi-x8-se-2022-v2-normalization-8"}
-SCHEMA = SCHEMA_VERSION
-BOX_POSITION = "BOX / 0x0A / 431B"
-BOX_ATTITUDE = "BOX / 0x32 / 519B"
-MEDIA = "촬영물 / 파일"
-SETTING = "setting / JSON 객체"
-FC_HEART = "playback / 0C:01 / FcHeart"
-FC_POSITION = "playback / 0C:02 / FcSportState"
-FC_HOME = HOME_INFO
-HOME_POINT = "home_point"
-NATIVE_TRACK_ROWS = frozenset((BOX_POSITION, BOX_ATTITUDE, FC_POSITION, FC_YAW, FC_VELOCITY))
-NATIVE_HEIGHT_ROWS = frozenset((FC_POSITION, FC_BAROMETRIC, FC_VELOCITY))
-PLAYBACK_RELAY = "playback / 0E:05 / Relay"
-RELAY = "relay / 0E:05 / 19B"
-PLAYBACK_ROWS = frozenset((
-    FC_HEART, FC_POSITION, FC_HOME, PLAYBACK_RELAY,
-    "playback / 0C:03 / FcSignalState", "playback / 0C:04 / FcErrCode",
-    "playback / 0B:02 / RC", "playback / 0B:12 / RC 모드",
-))
-MOBILE = frozenset(("android", "ios"))
-GEO_FIELDS = {
-    "raw_latitude": ("latitude_deg", 90, ("GPS.GPSLatitude", "GPS.GPSLatitudeRef"), "NS"),
-    "raw_longitude": ("longitude_deg", 180, ("GPS.GPSLongitude", "GPS.GPSLongitudeRef"), "EW"),
-}
-ATTITUDE_AXES = {"roll": "body_x", "pitch": "body_y"}
-MOTION_COLUMNS = {
-    "horizontal_speed": "horizontal_speed_m_s", "vertical_speed": "vertical_speed_m_s",
-    "heading": "heading_deg", "roll": "roll_deg", "pitch": "pitch_deg",
-    "yaw": "yaw_deg", "velocity_x": "velocity_x_m_s", "velocity_y": "velocity_y_m_s",
-    "velocity_z": "velocity_z_m_s",
-}
-FC_MOTION = {
-    "yaw": (FC_YAW, "yaw_true", "deg", {"reference": "true_north", "direction": "clockwise"}),
-    "velocity_x": (FC_VELOCITY, "vel_n", "m/s", {"axis": "north"}),
-    "velocity_y": (FC_VELOCITY, "vel_e", "m/s", {"axis": "east"}),
-    "velocity_z": (FC_VELOCITY, "vel_d", "m/s", {"axis": "down"}),
-}
-TARGET_COLUMNS = {
-    "app_version": "app_version",
-    "raw_boot_elapsed": "boot_elapsed_s", "raw_flight_elapsed": "flight_elapsed_s",
-    "raw_log_elapsed": "log_elapsed_s", "raw_sample_time": "sample_time_utc_s",
-    "media_starttime": "media_start_utc_s",
-    "raw_latitude": "latitude_deg", "raw_longitude": "longitude_deg",
-    "raw_altitude": "height_m", "on_ground": "on_ground", "flight_state": "on_ground", **MOTION_COLUMNS,
-}
-DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
-EXIF_UTC_OFFSET = re.compile(r"([+-])([01][0-9]|2[0-3]):([0-5][0-9])")
-LINKS = ("aircraft_result_ref", "device_result_ref", "session_key",
-         "time_basis_ref", "pos_basis_ref", "height_basis_ref")
 
 
 class FimiNormalizationCancelled(Exception):
@@ -91,14 +41,6 @@ class FimiNormalizationCancelled(Exception):
 def _cancel_if_requested(cancel):
     if cancel is not None and cancel.is_set():
         raise FimiNormalizationCancelled("FIMI normalization was cancelled.")
-
-
-def _json(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def _key(value):
-    return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
 
 
 def _object(pairs):
@@ -114,12 +56,32 @@ def _bad_constant(value):
     raise ValueError(f"Invalid JSON constant {value}")
 
 
+_JSON_NONZERO_SIGNIFICAND = re.compile(r"^[^eE]*[1-9]")
+
+
 def _finite_json_number(value):
     result = float(value)
-    significand = value.casefold().partition("e")[0]
-    if not math.isfinite(result) or (result == 0 and any(digit in "123456789" for digit in significand)):
+    if not math.isfinite(result):
+        raise ValueError("JSON number is outside the supported finite range")
+    if result == 0 and _JSON_NONZERO_SIGNIFICAND.match(value) is not None:
         raise ValueError("JSON number is outside the supported finite range")
     return result
+
+
+_JSON_DECODERS = local()
+
+
+def _load_json(value):
+    # Reuse configuration, never parsed data. Keep byte and BOM handling unchanged.
+    if type(value) is not str or value.startswith("\ufeff"):
+        return json.loads(value, object_pairs_hook=_object, parse_constant=_bad_constant,
+                          parse_float=_finite_json_number)
+    decoder = getattr(_JSON_DECODERS, "decoder", None)
+    if decoder is None:
+        decoder = json.JSONDecoder(object_pairs_hook=_object, parse_constant=_bad_constant,
+                                   parse_float=_finite_json_number)
+        _JSON_DECODERS.decoder = decoder
+    return decoder.decode(value)
 
 
 def _source_version(info):
@@ -134,8 +96,7 @@ def _rows(paths, versions):
                 raise ValueError(f"{path}: Mapped source changed before reading")
             for number, line in enumerate(source, 1):
                 try:
-                    document = json.loads(line, object_pairs_hook=_object, parse_constant=_bad_constant,
-                                          parse_float=_finite_json_number)
+                    document = _load_json(line)
                     row = _validate(document)
                     run = row["run_id"]
                     if row["record_seq"] != next_record_sequence[run]:
@@ -205,52 +166,6 @@ def _validate(row):
     return row
 
 
-def _int_range(value, start, end):
-    return type(value) is int and start <= value <= end
-
-
-def _number(value):
-    if type(value) is int and abs(value) <= 2**53:
-        return value
-    if type(value) is float and math.isfinite(value):
-        return value
-    return None
-
-
-def _field_entries(row):
-    for section in ("fields", "captures", "auxiliary"):
-        for index, item in enumerate(row["parsed_snapshot"].get(section, ())):
-            if isinstance(item, dict):
-                yield item, f"/parsed_snapshot/{section}/{index}"
-
-
-def _snapshot_fields(row):
-    indexed = defaultdict(list)
-    for item, _ in _field_entries(row):
-        name = item.get("field_path")
-        if isinstance(name, str):
-            indexed[name].append(item)
-    return indexed
-
-
-def _present(row, name):
-    candidates = [(item, pointer) for item, pointer in _field_entries(row) if item.get("field_path") == name]
-    if len(candidates) == 1:
-        item, pointer = candidates[0]
-        if item.get("field_status") == "ok" and item.get("presence") == "present":
-            return item, pointer
-    return None, None
-
-
-def _identity(locator):
-    if isinstance(locator, dict):
-        source = locator.get("source_input_ref")
-        file = locator.get("file_entry_id", locator.get("evidence_file_id"))
-        if isinstance(source, str) and source and isinstance(file, str) and file:
-            return source, file
-    return None
-
-
 def _box_file_session_key(row, table):
     """Use the BOX session key if it matches the registered file."""
     if (table not in ("time_position", "behavior", "control")
@@ -264,27 +179,6 @@ def _box_file_session_key(row, table):
     return None
 
 
-def _decoded_location(ref):
-    decoded = ref.get("decoded")
-    return decoded.get("locator") if isinstance(decoded, dict) else None
-
-
-def _reference(row, pointer=None, observation=None):
-    ref = row["record_ref"]
-    source, file = _identity(ref["locator"])
-    return {
-        "source_input_ref": source,
-        "source_file_ref": file,
-        "run_id": row["run_id"],
-        "record_id": ref["record_id"],
-        "profile_id": row["profile_id"],
-        "profile_revision": row["profile_revision"],
-        "snapshot_id": ref.get("snapshot_id"),
-        "observation_id": observation,
-        "path": pointer,
-    }
-
-
 def _basis(kind, unit, definition, *, time_basis=None, coordinate_frame=None,
            reference_key=None, anchor_record_ref=None):
     basis = {
@@ -294,81 +188,6 @@ def _basis(kind, unit, definition, *, time_basis=None, coordinate_frame=None,
     }
     digest = _key(basis)
     return {**basis, "key": f"fimi.{kind}.{digest}", "basis_ref": f"fimi.basis.{digest}"}
-
-
-def _anchor_group(row):
-    structure = row["record_ref"]["structure"]
-    scope = structure.get("app_evidence_scope")
-    label = structure.get("recording_label")
-    if all(isinstance(item, str) and item for item in (scope, label)):
-        return scope, row["platform"], label
-    return None
-
-
-def _anchor_kind(row):
-    structure = row["record_ref"]["structure"]
-    name = structure.get("record_structure", "")
-    profile = row["profile_id"].rsplit(".", 1)[-1]
-    if profile in ("playback", "playback_mapped", "playback_encrypted"):
-        if isinstance(name, str) and name.startswith("playback / "):
-            return "playback"
-    if profile in ("additional_log", "additional_log_encrypted"):
-        if name == RELAY or structure.get("log_kind") == "relay":
-            return "relay"
-    return None
-
-
-def _profile_confirmed(row):
-    prefix = f"{PROFILE_PREFIX}.{row['platform']}."
-    return (row["profile_id"].startswith(prefix) and row["profile_revision"] == "1"
-            and row["profile_id"].removeprefix(f"{PROFILE_PREFIX}.") in RULES)
-
-
-def _field_kind(item):
-    value_type = item.get("value_type") if item else None
-    return _value_kind(value_type) if isinstance(value_type, str) else None
-
-
-def _relay_bytes(item):
-    if (_field_kind(item) == "bytes"
-            and item.get("value_encoding") == "binary_base64" and isinstance(item.get("value"), str)):
-        try:
-            body = base64.b64decode(item["value"], validate=True)
-        except (ValueError, binascii.Error):
-            return None
-        if len(body) == 7 and body[:2] == b"\x0e\x05":
-            return body
-
-
-def _clock_value(item, kind):
-    value_type = "int32" if kind == "playback" else "uint64"
-    clocks = ("elapsed", "relative", "app_record") if kind == "playback" else ("app_record",)
-    semantics = (item.get("source_semantics"),) if item else ()
-    if (_field_kind(item) == value_type
-            and _unit_matches(semantics, ("ms", "millisecond", "milliseconds"))
-            and _semantic_matches(semantics, "time_basis", clocks)
-            and item.get("value_encoding") in ("native", "int_decimal")):
-        value = item.get("value")
-        if item["value_encoding"] == "int_decimal" and isinstance(value, str):
-            if re.fullmatch(r"-?[0-9]{1,16}", value):
-                value = int(value)
-        low, high = (-2**31, 2**31 - 1) if kind == "playback" else (0, 2**52 - 1)
-        if _int_range(value, low, high):
-            return value
-    return None
-
-
-def _anchor_reference(row, item, pointer):
-    ref = row["record_ref"]
-    field_locator = item["locator"]
-    evidence = _reference(row, pointer=pointer)
-    for name, locator in (("record_locator", ref["locator"]),
-                          ("field_locator", field_locator), ("decoded_locator", _decoded_location(ref))):
-        if isinstance(locator, dict) and locator:
-            evidence[name] = locator
-    return {**evidence, "record_no": ref["source_sequence"],
-            "sequence_space": ref["structure"].get("source_sequence_space", "source"),
-            "field": item["field_path"]}
 
 
 def _ios_cache_reason(elapsed, sequence, definition):
@@ -382,235 +201,6 @@ def _ios_cache_reason(elapsed, sequence, definition):
                 or sequence < definition["first_matched_playback_sequence"]):
             return "APP_ANCHOR_IOS_NEGATIVE_CACHE_UNCONFIRMED"
     return None
-
-
-def _original_order_issues(row):
-    return [item["issue_id"] for item in row["issues"]
-            if item.get("code") == "SOURCE_SEQUENCE_UNCONFIRMED"
-            and isinstance(item.get("issue_id"), str)]
-
-
-def _original_order_known(row):
-    ref = row["record_ref"]
-    return (ref.get("locator_space") == "source" and ref["structure"].get("source_sequence_space") != "decoded"
-            and not _original_order_issues(row))
-
-
-@dataclass
-class _AnchorPoint:
-    body: bytes
-    value: int
-    sequence: int
-    field_ref: dict
-    body_ref: dict
-
-
-@dataclass
-class _Log:
-    points: list[_AnchorPoint] = field(default_factory=list)
-    failure: str | None = None
-    order: int = -1
-    last_time: int | None = None
-    nonnegative_clock_seen: bool = False
-    leading_negative_reversal_count: int = 0
-    last_leading_negative_reversal_sequence: int | None = None
-    rows: int = 0
-    original_ids: set[tuple[str, str]] = field(default_factory=set)
-    content_signature: object = field(default_factory=hashlib.sha256)
-    original_order_confirmed: bool = True
-    last_original_sequence: int = -1
-    negative_playback_clocks: list[tuple[int, int]] = field(default_factory=list)
-
-    def add(self, row, kind):
-        ref = row["record_ref"]
-        structure = ref["structure"]
-        sequence = structure.get("decoded_source_sequence", ref["source_sequence"])
-        original_sequence = ref["source_sequence"]
-        if not _original_order_known(row) or original_sequence <= self.last_original_sequence:
-            self.original_order_confirmed = False
-        self.last_original_sequence = original_sequence
-        if not _int_range(sequence, self.order + 1, self.order + 1):
-            self.failure = "APP_ANCHOR_ORDER_UNCONFIRMED"
-        else:
-            self.order = sequence
-        self.rows += 1
-
-        if ref.get("locator_space") == "source" and (original := _identity(ref["locator"])) is not None:
-            self.original_ids.add(original)
-        snapshot = row["parsed_snapshot"]
-        problems = {problem.get("code") for problem in snapshot.get("errors", ()) if isinstance(problem, dict)}
-        recognized_boundary = problems == {"FIMI_UNSUPPORTED_MESSAGE"} and structure.get("file_complete") is True
-        status = snapshot["parse_status"]
-        if (structure.get("file_complete") is not True
-                or (status != "ok" and not recognized_boundary)):
-            self.failure = "APP_ANCHOR_INCOMPLETE_LOG"
-        if structure.get("clock_conflict") or structure.get("clock_changed"):
-            self.failure = "APP_ANCHOR_CLOCK_CONFLICT"
-
-        name = structure.get("record_structure")
-        is_point = name == (PLAYBACK_RELAY if kind == "playback" else RELAY)
-        expected_kind = RECORD_KINDS.get(name) if isinstance(name, str) else None
-        if name == RELAY:
-            expected_kind = "raw_record"
-        if expected_kind and ref["record_kind"] != expected_kind:
-            self.failure = "APP_ANCHOR_RECORD_KIND_MISMATCH"
-        clock_name = "경과시간" if kind == "playback" else "app_record_time_ms"
-        clock_field, clock_pointer = _present(row, clock_name)
-        clock = _clock_value(clock_field, kind)
-        self.content_signature.update(_json([name, clock]).encode("utf-8"))
-        if clock is not None:
-            if row["platform"] == "ios" and kind == "playback" and clock < 0:
-                self.negative_playback_clocks.append((sequence, clock))
-            if self.last_time is not None and clock < self.last_time:
-                if row["platform"] == "ios" and kind == "playback" and not self.nonnegative_clock_seen:
-                    self.leading_negative_reversal_count += 1
-                    self.last_leading_negative_reversal_sequence = sequence
-                else:
-                    self.failure = "APP_ANCHOR_CLOCK_CONFLICT"
-            self.nonnegative_clock_seen |= clock >= 0
-            self.last_time = clock
-
-        if is_point:
-            body_field, body_pointer = _present(row, "relay_body")
-            body = _relay_bytes(body_field)
-            if clock is None or body is None or _identity(ref["locator"]) is None:
-                self.failure = "APP_ANCHOR_INVALID_FIELDS"
-                return
-            if not all(_within(row, item) for item in (clock_field, body_field)):
-                self.failure = "APP_ANCHOR_INVALID_LOCATOR"
-                return
-            self.points.append(_AnchorPoint(body, clock, sequence,
-                                            _anchor_reference(row, clock_field, clock_pointer),
-                                            _anchor_reference(row, body_field, body_pointer)))
-
-    def signature(self):
-        return self.rows, self.content_signature.digest(), [(point.body, point.value) for point in self.points]
-
-
-def _byte_range(locator):
-    return (isinstance(locator, dict) and _int_range(locator.get("offset"), 0, 2**63 - 1)
-            and _int_range(locator.get("length"), 1, 2**63 - 1))
-
-
-def _within(row, item):
-    locator = item.get("locator")
-    if not isinstance(locator, dict):
-        return False
-    ref = row["record_ref"]
-    structure = ref["structure"]
-    original = ref["locator"]
-    profile = row["profile_id"].rsplit(".", 1)[-1]
-    protected = profile in ("playback_encrypted", "additional_log_encrypted") and ref["decoded"] is None
-    relative_keys = ("relative_byte_offset", "relative_byte_length")
-    if protected:
-        if (not _original_order_known(row)
-                or not _identity(original) or not _byte_range(original)
-                or "decoded_source_sequence" in structure
-                or not _int_range(structure.get("record_index"), ref["source_sequence"], ref["source_sequence"])):
-            return False
-        receipt = structure.get("internal_decode")
-        if (not isinstance(receipt, dict) or receipt.get("ciphertext_reproduced") is not True
-                or receipt.get("decoder_name") != f"fimi-{row['platform']}-flight-log"
-                or receipt.get("decoder_version") not in ("1", "2")):
-            return False
-        digest = receipt.get("output_sha256")
-        record_length = receipt.get("record_length")
-        if (not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-                or not _int_range(record_length, 1, original["length"])):
-            return False
-        outer_elapsed = profile == "playback_encrypted" and item.get("field_path") == "경과시간"
-        if outer_elapsed and receipt["decoder_version"] == "2":
-            offset = original["offset"] + 4
-            return (locator.get("basis") in (None, "source")
-                    and not any(key in locator for key in relative_keys)
-                    and _byte_range(locator) and original["length"] >= 8
-                    and locator["offset"] == offset and locator["length"] == 4
-                    and structure.get("original_elapsed_offset") == offset
-                    and receipt.get("original_elapsed_offset") == offset)
-        if (locator.get("basis") != "decoded_record"
-                or any(key in locator for key in ("offset", "length", "byte_offset", "byte_length"))):
-            return False
-        offset, length = (locator.get(key) for key in relative_keys)
-        return _int_range(offset, 0, record_length - 1) and _int_range(length, 1, record_length - offset)
-
-    if locator.get("basis") == "decoded_record" or any(key in locator for key in relative_keys):
-        return False
-    record = _decoded_location(ref) or original
-    return (_byte_range(record) and _byte_range(locator)
-            and record["offset"] <= locator["offset"]
-            and locator["offset"] + locator["length"] <= record["offset"] + record["length"])
-
-
-class _MobileLogPairs:
-    def __init__(self):
-        self.groups = defaultdict(dict)
-        self.failures = {}
-
-    def observe(self, row, group):
-        kind = _anchor_kind(row)
-        if row["platform"] not in MOBILE or group is None or kind is None or not _profile_confirmed(row):
-            return
-        ref = row["record_ref"]
-        representation = _identity(_decoded_location(ref)) or _identity(ref["locator"])
-        if representation is None:
-            self.failures[group] = "APP_ANCHOR_SOURCE_UNCONFIRMED"
-            return
-        # Merge copies only when the registered source and ordered anchor records agree.
-        key = kind, representation, row["run_id"], row["profile_id"], row["profile_revision"]
-        if key not in self.groups[group]:
-            self.groups[group][key] = _Log()
-        self.groups[group][key].add(row, kind)
-
-    def match(self, group, platform):
-        if group in self.failures:
-            return None, self.failures[group]
-        grouped_files = {"playback": defaultdict(list), "relay": defaultdict(list)}
-        for (kind, representation, *_), log in self.groups.get(group, {}).items():
-            if len(log.original_ids) > 1:
-                return None, "APP_ANCHOR_CONFLICTING_SOURCES"
-            original = next(iter(log.original_ids), representation)
-            grouped_files[kind][original].append(log)
-        candidates = {}
-        if not all(grouped_files.values()):
-            return None, "APP_ANCHOR_MISSING_COUNTERPART"
-        for kind, files in grouped_files.items():
-            if len(files) != 1:
-                return None, "APP_ANCHOR_AMBIGUOUS_FILES"
-            representations = next(iter(files.values()))
-            for log in representations:
-                if log.failure:
-                    return None, log.failure
-                if not log.original_order_confirmed:
-                    return None, "APP_ANCHOR_ORIGINAL_ORDER_UNCONFIRMED"
-            first = representations[0]
-            if any(log.signature() != first.signature() for log in representations[1:]):
-                return None, "APP_ANCHOR_CONFLICTING_COPIES"
-            candidates[kind] = first
-
-        playback, relay = candidates["playback"].points, candidates["relay"].points
-        excluded = 0
-        if (platform == "ios" and len(playback) == len(relay) + 1 and playback[0].value < 0):
-            playback = playback[1:]
-            excluded = 1
-        if len(playback) != len(relay):
-            return None, "APP_ANCHOR_COUNT_MISMATCH"
-        if len(relay) < 2:
-            return None, "APP_ANCHOR_INSUFFICIENT_PAIRS"
-        cache = candidates["playback"]
-        last_cache_reversal = cache.last_leading_negative_reversal_sequence
-        if last_cache_reversal is not None and (playback[0].value < 0 or playback[0].sequence <= last_cache_reversal):
-            return None, "APP_ANCHOR_CLOCK_CONFLICT"
-        if any(left.body != right.body for left, right in zip(playback, relay, strict=True)):
-            return None, "APP_ANCHOR_BODY_MISMATCH"
-        if len({(left.body, left.value, right.value) for left, right in zip(playback, relay, strict=True)}) < 2:
-            return None, "APP_ANCHOR_AMBIGUOUS_PAIRS"
-        return (playback, relay, candidates, excluded), None
-
-
-def _clock_alignment(playback, relay):
-    origins = [right.value - left.value for left, right in zip(playback, relay, strict=True)]
-    origin = median(origins)
-    return origin, [abs(value - origin) for value in origins]
 
 
 def _compact_clock_proof(row, evidence):
@@ -646,11 +236,14 @@ class _Anchors:
         group = _anchor_group(row)
         if group is None:
             return None, "APP_ANCHOR_SCOPE_UNCONFIRMED"
-        if self.tolerance is None:
+        if self._tolerance(row["platform"]) is None:
             return None, "APP_ANCHOR_TOLERANCE_REQUIRED"
         if group not in self.results:
             self.results[group] = self._resolve(group)
         return self.results[group]
+
+    def _tolerance(self, platform):
+        return self.tolerance.get(platform) if isinstance(self.tolerance, dict) else self.tolerance
 
     def _resolve(self, group):
         match, error = self.pairs.match(group, group[1])
@@ -662,7 +255,8 @@ class _Anchors:
 
         origin, residuals = _clock_alignment(playback, relay)
         residuals.sort()
-        if residuals[-1] > self.tolerance:
+        tolerance = self._tolerance(group[1])
+        if residuals[-1] > tolerance:
             return None, "APP_ANCHOR_RESIDUAL_EXCEEDED"
         pairs = [{"playback_clock": left.field_ref, "playback_body": left.body_ref,
                   "relay_clock": right.field_ref, "relay_body": right.body_ref}
@@ -675,7 +269,7 @@ class _Anchors:
             "A_ms": origin,
             "pair_count": len(pairs),
             "evidence_refs": pairs,
-            "anchor_tolerance_ms": self.tolerance,
+            "anchor_tolerance_ms": tolerance,
             "max_residual_ms": residuals[-1],
             "p95_residual_ms": residuals[math.ceil(0.95 * len(residuals)) - 1],
             "excluded_leading_relay_count": excluded,
@@ -748,17 +342,6 @@ def _relative_basis(row, origin, source_field, divisor):
     }
     return _basis("time", "s", definition, time_basis="relative",
                   reference_key=f"fimi.{origin}.{_key(scope)}")
-
-
-def _semantic_matches(semantics, name, expected):
-    for source in semantics:
-        if source is not None and (not isinstance(source, dict) or source.get(name) not in (*expected, None)):
-            return False
-    return True
-
-
-def _unit_matches(semantics, expected):
-    return _semantic_matches(semantics, "unit", expected)
 
 
 def _elapsed(row, observation, origin, divisor, input_limits=None):
@@ -879,6 +462,9 @@ def _position(row, observation, media, *, proof=None, home=False):
         if not _semantic_matches(semantic_sources, "coordinate_role", (coordinate_role,)):
             return _unavailable(column, "SOURCE_SEMANTICS_CONFLICT", rule=rule)
         context["coordinate_role"] = coordinate_role
+        if structure in (BOX_ATTITUDE, FC_YAW):
+            return _unavailable(column, "FIMI_CONTROL_COORDINATE_NOT_NAVIGATION", unit="deg",
+                                context=context, rule="control_coordinate_withheld")
         definition = _scoped_spatial_basis(row, _group(observation)[0], {
             "description": "Reported FIMI angular coordinates",
             "datum_status": context["datum_status"], "coordinate_role": coordinate_role, "formula": formula,
@@ -1206,6 +792,11 @@ def _convert(row, observation, anchors, proofs):
         if common == "raw_sample_time" and structure == FC_HEART and paths == (boot_field,):
             return [_unavailable("sample_time_utc_s", "FIMI_FC_UTC_UNCONFIRMED",
                                  rule="fc_relative_only")], None
+        if common == "raw_sample_time" and structure == FC_POSITION and paths == ("경과시간",):
+            # Its paired position and verified app clock are resolved together.
+            return [_unavailable("sample_time_utc_s", "APP_ANCHOR_ELAPSED_UNCONFIRMED", unit="s",
+                                 time_basis="UTC", rule="app_position_sample_time",
+                                 context={"clock_role": "app_record"})], None
         if common == "raw_log_elapsed" and structure in PLAYBACK_ROWS and paths == ("경과시간",):
             result = _elapsed(row, observation, "app_log", 1000, (-2**31, 2**31 - 1))
             return [result], _app_time(row, result, observation, anchors)
@@ -1248,7 +839,6 @@ def _convert(row, observation, anchors, proofs):
     return [_unavailable(TARGET_COLUMNS[common], "FIMI_NORMALIZATION_RULE_UNCONFIRMED", rule="unconfirmed")], None
 
 
-
 def _issue(row, prefix, issues, code, observation=None, *, severity="warning",
            stage="normalization", result_id=None, rule_id=None, causes=()):
     ref = row["record_ref"]
@@ -1277,81 +867,6 @@ def _issue(row, prefix, issues, code, observation=None, *, severity="warning",
     if result_id:
         issue["result_id"] = result_id
     issues.append(issue)
-
-
-def _check_observation(observation, snapshots):
-    presence = observation.get("presence")
-    sources = observation.get("source_fields")
-    roles_valid = all(isinstance(observation.get(key), str) and observation[key]
-                      for key in ("role", "observation_id", "mapping_rule_id", "mapping_condition_id"))
-    if (not roles_valid or presence not in ("present", "explicit_null")
-            or observation.get("mapping_status") not in ("mapped", "partial")
-            or not isinstance(sources, list) or not sources):
-        return "FIMI_INVALID_OBSERVATION"
-    for source in sources:
-        if not isinstance(source, dict):
-            return "FIMI_OBSERVATION_SNAPSHOT_MISMATCH"
-        name = source.get("field_path")
-        if not isinstance(name, str) or not isinstance(source.get("value_type"), str):
-            return "FIMI_INVALID_SOURCE_FIELD"
-        signature = _json(source)
-        if not any(signature == _json(candidate) for candidate in snapshots.get(name, ())):
-            return "FIMI_OBSERVATION_SNAPSHOT_MISMATCH"
-    if (not isinstance(observation.get("source_semantics", {}), dict)
-            or any(not isinstance(source.get("source_semantics", {}), dict)
-                   or not isinstance(source.get("parent_ref"), (dict, str, type(None)))
-                   or (source.get("array_index") is not None
-                       and not _int_range(source["array_index"], 0, 2**63 - 1)) for source in sources)):
-        return "FIMI_INVALID_SOURCE_CONTEXT"
-    if presence == "explicit_null":
-        if (len(sources) != 1 or "raw_value" not in observation or observation["raw_value"] is not None
-                or observation.get("raw_value_encoding") != "native"
-                or sources[0].get("presence") != "explicit_null" or sources[0].get("field_status") != "ok"
-                or sources[0].get("value_encoding") != "native"
-                or "value" not in sources[0] or sources[0]["value"] is not None
-                or observation.get("raw_type") != sources[0]["value_type"]):
-            return "FIMI_INVALID_ORIGINAL_NULL"
-        return None
-    if observation["mapping_status"] == "partial" or any(
-        source.get("field_status") != "ok" or source.get("presence") != "present" for source in sources
-    ):
-        return "FIMI_SOURCE_FIELD_UNAVAILABLE"
-    if "raw_value" not in observation:
-        return "FIMI_MISSING_RAW_VALUE"
-    if any("value" not in source or source.get("value_encoding") not in (
-        "native", "int_decimal", "ieee754_bits", "binary_base64", "component_object", "external_ref"
-    ) for source in sources):
-        return "FIMI_INVALID_SOURCE_FIELD"
-    if len(sources) == 1:
-        source = sources[0]
-        value_type, encoding, value = source["value_type"], source["value_encoding"], source["value"]
-    else:
-        scopes = {(_json(source.get("parent_ref")), source.get("array_index")) for source in sources}
-        if len(scopes) != 1:
-            return "FIMI_INCONSISTENT_COMPONENT_SCOPE"
-        value_type = "array"
-        encoding = "native" if all(source["value_encoding"] == "native" for source in sources) else "component_object"
-        value = [_component(source["value_encoding"], source["value"]) for source in sources]
-    if observation.get("raw_type") != value_type:
-        return "FIMI_OBSERVATION_TYPE_MISMATCH"
-    if observation.get("raw_value_encoding") != encoding:
-        return "FIMI_OBSERVATION_ENCODING_MISMATCH"
-    if _json(observation["raw_value"]) != _json(value):
-        return "FIMI_OBSERVATION_VALUE_MISMATCH"
-    return None
-
-
-def _valid_observation_layout(rules, observation, *, require_role=False):
-    sources = observation["source_fields"]
-    paths = tuple(field["field_path"] for field in sources)
-    return any(
-        rule.common_field == observation["common_field"]
-        and (not require_role or observation["role"] == rule.role)
-        and paths == tuple(path for path, _ in rule.inputs)
-        and (observation["presence"] == "explicit_null"
-             or all(_valid_type(field, value_type) for field, (_, value_type) in zip(sources, rule.inputs, strict=True)))
-        for rule in rules
-    )
 
 
 def _group(observation):
@@ -1420,10 +935,41 @@ def _set_bases(result, bases, links):
         link = {"time": "time_basis_ref", "position": "pos_basis_ref", "height": "height_basis_ref"}[
             result.basis["kind"]
         ]
-        if links[link] is None:
+        if links[link] is None or (result.column == "sample_time_utc_s" and result.time_basis == "UTC"):
             links[link] = ref
         return [ref]
     return []
+
+
+def _bind_app_position_sample_time(grouped, sample, observation):
+    coordinates = ("latitude_deg", "longitude_deg")
+    if any(column not in grouped or grouped[column][0].value is None for column in coordinates):
+        sample.reason = "FIMI_APP_POSITION_PAIR_UNAVAILABLE"
+        return
+    elapsed = grouped.get("log_elapsed_s")
+    if elapsed is None or elapsed[1]["source_fields"] != observation["source_fields"]:
+        return
+    clock = elapsed[0]
+    context = clock.context
+    if clock.value is None or context.get("app_record_time_status") != "confirmed":
+        sample.reason = context.get("app_record_time_reason_code") or clock.reason or sample.reason
+        return
+
+    proof = context["app_record_time_evidence"]
+    sample.basis = _app_position_time_basis(proof)
+    sample.context["app_anchor_key"] = proof["key"]
+    sample.value, sample.status, sample.reason = context["app_record_time_utc_s"], "valid", None
+
+
+def _app_position_time_basis(proof):
+    # The relay is in another Common run. Keep its reference as basis evidence.
+    definition = {key: value for key, value in proof["definition"].items() if key != "evidence_refs"}
+    definition.update(
+        evidence_refs=[proof["anchor_record_ref"]],
+        app_anchor_key=proof["key"],
+        manifest_path=f"/fimi_timing/app_record_anchors/{proof['key']}",
+    )
+    return _basis("time", "s", definition, time_basis="UTC", reference_key=proof["key"])
 
 
 def _record_result(row, grouped, table, role, occurrence, result_id, prefix, bases, issues):
@@ -1449,6 +995,12 @@ def _record_result(row, grouped, table, role, occurrence, result_id, prefix, bas
                 value.reason = ("SOURCE_SEMANTICS_CONFLICT" if conflicting_frames
                                 else "FIMI_PAIRED_COORDINATE_UNAVAILABLE")
 
+    sample_time = grouped.get("sample_time_utc_s")
+    app_position_sample = sample_time is not None and sample_time[0].rule == "app_position_sample_time"
+    if app_position_sample:
+        _bind_app_position_sample_time(grouped, *sample_time[:2])
+    app_utc_stored = app_position_sample and sample_time[0].value is not None
+
     for column, (result, observation, index) in grouped.items():
         rule = f"fimi.normalize.{result.rule}"
         if result.direct:
@@ -1470,7 +1022,7 @@ def _record_result(row, grouped, table, role, occurrence, result_id, prefix, bas
         }
         if result.reason:
             _issue(row, prefix, issues, result.reason, observation, result_id=result_id, rule_id=rule)
-        if result.context.get("app_record_time_status") == "confirmed":
+        if result.context.get("app_record_time_status") == "confirmed" and not app_utc_stored:
             _issue(row, prefix, issues, "APP_RECORD_UTC_NO_FINAL_STORAGE_ROLE", observation,
                    severity="info", rule_id="fimi.normalize.app_clock_anchor")
     if not values:
@@ -1515,7 +1067,7 @@ def _normalize(row, ordinal, run_id, config_hash, anchors, physical_evidence=Non
     snapshots = _snapshot_fields(row)
     grouped = {}
     profile = row["profile_id"].removeprefix(f"{PROFILE_PREFIX}.")
-    mapped_rows = RULES[profile] if _profile_confirmed(row) else {}
+    mapped_rows = profile_rules(profile, row["mapping_version"]) if _profile_confirmed(row) else {}
     structure = ref["structure"].get("record_structure")
     reviewed_ground = row["platform"] in MOBILE and structure == FC_HEART and BOX_GROUND_STATES.keys() & proofs.keys()
     verified_layout = (isinstance(structure, str) and structure in mapped_rows
@@ -1543,7 +1095,8 @@ def _normalize(row, ordinal, run_id, config_hash, anchors, physical_evidence=Non
                                           for field in observation["source_fields"])
         if (not failure and verified_layout and not _valid_observation_layout(
             layout_rules, observation, require_role=structure == FC_HOME or home_fields
-            or structure == FC_YAW and common in GEO_FIELDS,
+            or structure == FC_YAW and common in GEO_FIELDS
+            or structure == FC_POSITION and common == "raw_sample_time",
         )):
             failure = "FIMI_OBSERVATION_PROFILE_MISMATCH"
         if not failure and verified_layout and ref["record_kind"] != RECORD_KINDS[structure]:
@@ -1624,11 +1177,27 @@ def _normalize(row, ordinal, run_id, config_hash, anchors, physical_evidence=Non
 
 
 def normalize_records(records: Iterable[dict], *, run_id: str | None = None,
-                      anchor_tolerance_ms: int | float | None = None,
+                      anchor_tolerance_ms: int | float | Mapping[str, int | float | None] | None = None,
                       physical_evidence: Iterable = ()) -> Iterator[dict]:
     """Add normalization results to mapped records and retain their source observations."""
     validated = ((_validate(row), None) for row in records)
     yield from _normalize_records(validated, run_id, anchor_tolerance_ms, physical_evidence)
+
+
+def _anchor_tolerances(value):
+    if isinstance(value, Mapping):
+        if set(value) - {"android", "ios"}:
+            raise ValueError("App clock tolerances only accept android and ios keys.")
+        result = {}
+        for platform in ("android", "ios"):
+            limit = value.get(platform)
+            number = _number(limit)
+            if limit is not None and (number is None or number < 0):
+                raise ValueError("App clock tolerances must be finite nonnegative milliseconds or None.")
+            result[platform] = number
+        return result
+    tolerance = value if type(value) is int else _number(value)
+    return None if tolerance is not None and tolerance < 0 else tolerance
 
 
 def _normalize_records(records, run_id, anchor_tolerance_ms, physical_evidence, *, compact_clocks=False,
@@ -1637,9 +1206,7 @@ def _normalize_records(records, run_id, anchor_tolerance_ms, physical_evidence, 
         run_id = str(uuid4())
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("A normalization run ID must be a nonempty string")
-    tolerance = anchor_tolerance_ms if type(anchor_tolerance_ms) is int else _number(anchor_tolerance_ms)
-    if tolerance is not None and tolerance < 0:
-        tolerance = None
+    tolerance = _anchor_tolerances(anchor_tolerance_ms)
     sources = index_physical_evidence(physical_evidence)
     config = {"version": VERSION, "anchor_tolerance_ms": tolerance}
     if handoff is not None and handoff.collects_sessions:
@@ -1656,6 +1223,9 @@ def _normalize_records(records, run_id, anchor_tolerance_ms, physical_evidence, 
                 receipt["source_sequences"] = frozenset(receipt["source_sequences"])
 
     anchors = _Anchors(tolerance, compact_clocks=compact_clocks)
+    from plugins.fimi_x8_se.normalization.flight_correspondence import FlightCorrespondence
+    flights = FlightCorrespondence()
+    published_flights = set()
 
     def input_rows():
         source = handoff.rows(records) if handoff is not None else records
@@ -1681,6 +1251,8 @@ def _normalize_records(records, run_id, anchor_tolerance_ms, physical_evidence, 
                 if not line.endswith("\n"):
                     spool.write("\n")
             anchors.observe(row)
+            flights.observe(row)
+        flights.confirm(anchors)
         spool.seek(0)
         for ordinal, line in enumerate(spool):
             _cancel_if_requested(cancel)
@@ -1688,12 +1260,22 @@ def _normalize_records(records, run_id, anchor_tolerance_ms, physical_evidence, 
             output = _normalize(row, ordinal, run_id, config_hash, anchors, sources)
             if handoff is not None and (link := handoff.session_link(row)) is not None:
                 output["normalization"]["session_link"] = link
+            proof = flights.proof_for(row, output["normalization"].get("session_link"))
+            if proof is not None:
+                claim = {"key": proof["key"]}
+                # Publish each source's full claim once; later rows carry a key.
+                publication = (proof["key"], tuple(proof["device"]["identity"]))
+                claim["device_identity"] = proof["device"]["identity"]
+                if publication not in published_flights:
+                    claim["proof"] = proof
+                    published_flights.add(publication)
+                output["normalization"]["flight_correspondence"] = claim
             yield output
 
 
 def normalize_jsonl(sources: Sequence[Path] | Path, destination: Path, *,
                     run_id: str | None = None,
-                    anchor_tolerance_ms: int | float | None = None,
+                    anchor_tolerance_ms: int | float | Mapping[str, int | float | None] | None = None,
                     physical_evidence: Iterable = (), cancel=None, _handoff=None) -> int:
     """Normalize mapped JSONL and publish the result atomically."""
     paths = [Path(sources)] if isinstance(sources, (str, os.PathLike)) else [Path(path) for path in sources]
