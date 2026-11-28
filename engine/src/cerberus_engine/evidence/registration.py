@@ -27,6 +27,7 @@ def registered_file(case, plan, source_kind, original_file=None):
     if plan.input_format == "fs":
         return None
     original = {tuple(map(str, original_file))} if original_file is not None else set()
+    expected_metadata = {**plan.metadata, "retry_fat_by_path": True} if plan.input_format == "img" else plan.metadata
     candidates = []
     for path in sorted(case.evidence_dir.glob("*.sqlite3")):
         try:
@@ -55,7 +56,7 @@ def registered_file(case, plan, source_kind, original_file=None):
             sha256, raw_metadata, manifest_hash = rows[0]
             metadata = json.loads(raw_metadata)
             image_identity = metadata.pop("image_source_identity", None)
-            if not sha256 or metadata != plan.metadata:
+            if not sha256 or metadata != expected_metadata:
                 continue
         try:
             recorded_inventory(path, case.case_id, manifest_hash)
