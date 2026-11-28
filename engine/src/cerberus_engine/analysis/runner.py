@@ -124,6 +124,7 @@ def run_analysis(
                         rec = Rec(record_id, source_id, run.source_input_ref, run.plugin_id, record.platform,
                                   record.source_file_ref, record.source_sequence, when.utc_s, when.end_utc_s,
                                   sample.roles, sample.elapsed, position, keys.get(source_id), models.get(source_id))
+                        rec.run_ref = run.common_run_id
                         if source_id in clocks:
                             rec.clock = f"{run.source_input_ref}:{clocks[source_id]}"
                         rel = step_time.record_rel(relative.get(source_id))

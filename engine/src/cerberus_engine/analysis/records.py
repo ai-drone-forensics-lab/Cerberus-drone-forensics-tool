@@ -30,6 +30,7 @@ class Rec:
     rel_s: float | None = None      # seconds on a relative clock (step 1), for a record of one such clock
     rel_base: str | None = None     # the relative clock: one counter of one source (common_db.record_rel_times)
     rel_seg: int = 0                # the stretch of that counter in its file: resets before it, in source order
+    run_ref: str | None = None      # COMMON common_run_id of the record: value_basis ids are per run
 
     @property
     def when(self) -> float | None:

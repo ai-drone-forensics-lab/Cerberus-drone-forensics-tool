@@ -37,7 +37,7 @@ BASES = {   # (basis_kind, variant) -> unit, time_basis, coordinate_frame
     ("time", "CAMBAD"): ("s", "UTC", None),         # a clock whose bounds are given the wrong way round
     ("time", "BOOTA"): ("s", "relative", None), ("time", "BOOTB"): ("s", "relative", None),   # two named counters
     ("position", "WGS84"): ("deg", None, "WGS84"), ("position", "NEU"): ("m", None, "NEU"),
-    ("position", "NEU2"): ("m", None, "NEU"), ("height", "takeoff"): ("m", None, None),
+    ("position", "NEU2"): ("m", None, "NEU"), ("height", "takeoff"): ("m", None, None), ("height", "second"): ("m", None, None),
     ("position", "GNSS_NATIVE"): ("deg", None, "GNSS_NATIVE"), ("position", "SOURCE_LOCAL"): ("m", None, "SOURCE_LOCAL"),
 }
 
@@ -102,7 +102,7 @@ class CommonFixture:
         return basis_id
 
     def sample(self, run_id, record_id, utc_s=None, occurrence=0, *, role=None, lat=None, lon=None, x=None, y=None,
-               height=None, height_ref=None, status=None, key=None, elapsed=None, frame=None, clock=None):
+               height=None, height_ref=None, status=None, key=None, elapsed=None, frame=None, clock=None, origin="takeoff"):
         """One time_position row. elapsed is (column, seconds); frame names the position basis; clock names the
         time basis variant of a row without a UTC time (relative by default)."""
         columns = {"boot_elapsed_s": None, "log_elapsed_s": None, "flight_elapsed_s": None}
@@ -114,7 +114,7 @@ class CommonFixture:
         time_basis = self._basis(run_id, "time", variant) if timed else None
         placed = lat is not None or x is not None or y is not None
         pos_basis = self._basis(run_id, "position", frame or ("WGS84" if lat is not None else "NEU")) if placed else None
-        height_basis = self._basis(run_id, "height", "takeoff") if height is not None else None
+        height_basis = self._basis(run_id, "height", origin) if height is not None else None
         self.db.execute(
             """INSERT INTO time_position (common_run_id, source_record_id, occurrence, observation_role,
                    evidence_file_id, source_location, quality_json, session_key, time_basis_id, pos_basis_id,
@@ -1266,6 +1266,8 @@ class TrackTest(EngineCase):
         axis, mean_lat, m_per_deg = bounds.pop("axis_m"), bounds.pop("mean_lat"), bounds.pop("m_per_deg")
         self.assertEqual(bounds, {"lat": [37.0, 37.009], "lon": [127.0, 127.0], "alt_m": [0.0, 6.0],
                                   "height_ref": "relative", "observation_role": "Gps",
+                                  "height_basis": {"common_run_id": "run-android", "basis_id": "run-android.height.takeoff"},
+                                  "heights_left_out": 1,            # p5: a height of an unknown reference
                                   "other_streams": [{"pos_kind": "vio", "observation_role": "Vio", "records": 1}]})
         self.assertAlmostEqual(mean_lat, sum(lats) / len(lats), places=12)
         self.assertAlmostEqual(m_per_deg, math.pi * 6_371_000 / 180, places=9)
@@ -1330,6 +1332,20 @@ class TrackTest(EngineCase):
         bounds = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
         self.assertEqual((bounds["height_ref"], bounds["alt_m"], bounds["axis_m"]["alt"]), ("relative", [2.0, 4.0], 2.0))
         self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE segment_no IS NOT NULL"), [(6,)])
+
+    def test_relative_heights_of_two_origins_are_not_one_scale(self):
+        # issue #87: two relative height bases (first valid fixes 0.9 m apart) were mixed into one height range
+        c = self.common
+        run = c.run("run-ios")
+        for n, (height, origin) in enumerate([(0.0, "takeoff"), (1.0, "takeoff"), (2.0, "takeoff"),
+                                              (10.0, "second"), (11.0, "second")]):
+            c.sample(run, c.record(run, f"g{n}", "ios"), 10.0 + n, key="K", role="Gps", lat=37.0, lon=127.0 + n * 1e-4,
+                     height=height, height_ref="takeoff_relative", origin=origin)
+        self.analyse()
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
+        self.assertEqual((bounds["height_ref"], bounds["alt_m"], bounds["height_basis"], bounds["heights_left_out"]),
+                         ("relative", [0.0, 2.0], {"common_run_id": "run-ios", "basis_id": "run-ios.height.takeoff"}, 2))
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE alt_m IS NOT NULL"), [(5,)])  # all kept
 
     def test_equal_height_references_are_chosen_by_name(self):
         c = self.common

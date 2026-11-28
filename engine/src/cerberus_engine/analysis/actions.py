@@ -121,7 +121,7 @@ carried out, and a step found by time alone that was not accepted does not eithe
 and, when none of those is seen, at position_end (the last track record of the session after the start) or
 last_record (the last record of the session). movement measures the session's track between the two times: the
 path along the track (within its segments), the straight distance and the height change (heights of the track's
-reference). position_gap is 1 when the track has a break in the execution or leaves more than MAX_GAP_S of it
+origin, issue #87). position_gap is 1 when the track has a break in the execution or leaves more than MAX_GAP_S of it
 without a record, also when it has no record there at all.
 
 Clocks of the course. The execution span is on UTC (the action's clock, moved by the clock offset of a linked
@@ -141,9 +141,9 @@ from .links import LINKED as LINK_LINKED
 from .links import Link, distance_m
 from .records import Rec, order_key
 from .sessions import Session
-from .track import MAX_GAP_S, Track
+from .track import MAX_GAP_S, Track, height_origin
 
-RULE_VERSION = "0.8.0"
+RULE_VERSION = "0.9.0"
 NO_LINKED_DEVICE, NO_LINKED_AIRCRAFT = "no_linked_device_session", "no_linked_aircraft_session"
 STATUS_REPORT = "status_report"
 EVENT_ATTACH_S = 5.0
@@ -715,8 +715,10 @@ def _movement(action: Action, track: Track | None) -> None:
                            point.rec.position.lon)
     first, last = points[0].rec, points[-1].rec
     height_ref = None if track.bounds is None else track.bounds.get("height_ref")
-    heights = [(p.rec.position.alt_m, p.rec) for p in points
-               if p.rec.position.alt_m is not None and p.rec.position.height_ref == height_ref]
+    basis = None if track.bounds is None else track.bounds.get("height_basis")
+    origin = None if basis is None else (height_ref, basis["common_run_id"], basis["basis_id"])
+    heights = [(p.rec.position.alt_m, p.rec) for p in points        # heights of the track's one origin (issue #87)
+               if p.rec.position.alt_m is not None and height_origin(p.rec) == origin]
     action.movement = {
         "points": len(points), "from_record_id": first.record_id, "to_record_id": last.record_id,
         "path_m": round(path, 2),
