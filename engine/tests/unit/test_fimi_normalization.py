@@ -467,6 +467,25 @@ class FimiNormalizationTest(unittest.TestCase):
         no_tolerance = result(next(normalize_records([*pts, sport, *relays])))
         self.assertIsNone(no_tolerance["quality"]["log_elapsed_s"]["context"]["app_record_time_utc_s"])
 
+    def test_platform_clock_limits_are_applied_independently_and_recorded(self):
+        epoch = 1793505600000
+        inputs = []
+        for platform in ("android", "ios"):
+            inputs.extend([playback(platform, 0, 0, 5), playback(platform, 1, 1000, 6),
+                           relay(platform, 0, epoch, 5), relay(platform, 1, epoch + 1004, 6)])
+        output = list(normalize_records(inputs, anchor_tolerance_ms={"android": 1, "ios": 5}))
+        android = result(output[0])["quality"]["log_elapsed_s"]["context"]
+        ios = result(output[4])["quality"]["log_elapsed_s"]["context"]
+        self.assertIsNone(android["app_record_time_utc_s"])
+        self.assertEqual(ios["app_record_time_utc_s"], (epoch + 2) / 1000)
+        self.assertEqual(ios["app_record_time_evidence"]["definition"]["anchor_tolerance_ms"], 5)
+        self.assertIn("APP_ANCHOR_RESIDUAL_EXCEEDED", str(output[0]["normalization"]["issues"]))
+
+    def test_invalid_platform_clock_settings_do_not_publish_time(self):
+        for limits in ({"android": -1}, {"ios": float("nan")}, {"ios": True}, {"io": 5}):
+            with self.subTest(limits=limits), self.assertRaises(ValueError):
+                list(normalize_records([playback("ios", 0, 0, 5)], anchor_tolerance_ms=limits))
+
     def test_internal_decode_keeps_app_clock_and_source_ranges_distinct(self):
         epoch = 1793505600000
         for platform in ("android", "ios"):

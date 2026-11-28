@@ -8,7 +8,7 @@ import re
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
-from .mapping_rules import MAPPING_VERSION, PROFILE_PREFIX
+from .mapping_rules import MAPPING_VERSIONS, PROFILE_PREFIX
 from .normalization import _bad_constant, _cancel_if_requested, _finite_json_number, _object, normalize_jsonl
 from .session_links import MobileSessionLinks
 
@@ -168,15 +168,20 @@ class _MappingHandoff:
         spans = iter(self.spans)
         span = next(spans)
         count = 0
+        mapping_version = None
         for row, line in records:
             if count == span.start + span.count:
                 span = next(spans, None)
             if (span is None or row["record_seq"] != count or not line.endswith("\n")
-                    or row["run_id"] != self.run_id or row["mapping_version"] != MAPPING_VERSION
+                    or row["run_id"] != self.run_id or row["mapping_version"] not in MAPPING_VERSIONS
                     or row["normalization"] is not None
                     or (row["profile_id"], row["profile_revision"], row["parser_version"])
                     != (span.profile, span.revision, span.parser_version)):
                 raise ValueError("A mapped record does not match its confirmed parser range.")
+            if mapping_version is None:
+                mapping_version = row["mapping_version"]
+            elif row["mapping_version"] != mapping_version:
+                raise ValueError("The mapping version changed within the same artifact.")
             if self.sessions is not None:
                 self.sessions.observe(row, span.run_id)
             count += 1
@@ -207,7 +212,7 @@ def _write_manifest(path, document):
 
 
 def normalize_mapped_handoff(mapped_manifest: Path, output_dir: Path, *, anchor_tolerance_ms=None,
-                             session_tolerance_ms=0, physical_evidence=(), cancel=None) -> FimiNormalizationResult:
+                             session_tolerance_ms=0, physical_evidence=(), cancel=None, case=None) -> FimiNormalizationResult:
     """Normalize confirmed mapped records and publish a new results directory."""
     _cancel_if_requested(cancel)
     try:
@@ -227,7 +232,9 @@ def normalize_mapped_handoff(mapped_manifest: Path, output_dir: Path, *, anchor_
     run_id = str(uuid4())
     normalized_name = f"{run_id}.normalized.jsonl"
     normalized_manifest = f"{run_id}.normalized.manifest.json"
-    with TemporaryDirectory(prefix=".fimi-normalize-", dir=output_dir.parent) as temporary:
+    temporary_context = (case.temporary_directory(output_dir.parent) if case is not None else
+                         TemporaryDirectory(prefix=".fimi-normalize-", dir=output_dir.parent))
+    with temporary_context as temporary:
         private = Path(temporary) / "result"
         private.mkdir()
         for artifact in (mapped, partial):

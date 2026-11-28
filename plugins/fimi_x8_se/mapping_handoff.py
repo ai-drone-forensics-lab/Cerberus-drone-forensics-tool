@@ -3,10 +3,9 @@
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 from uuid import UUID, uuid4
@@ -65,7 +64,7 @@ def _spool_mapping(destination, parse_run, row):
     destination.write(_json(header) + "\t" + _json(body) + "\n")
 
 
-def _publish_mapping(spool, eligible, mapped, partial, expected, aircraft_only):
+def _publish_mapping(spool, eligible, mapped, partial, expected):
     count = partial_count = 0
     ranges = {}
     with ExitStack() as stack:
@@ -77,8 +76,7 @@ def _publish_mapping(spool, eligible, mapped, partial, expected, aircraft_only):
             run, profile, reference = json.loads(header)
             if run in eligible:
                 artifact, destination = "mapped", complete
-                if aircraft_only:
-                    _group_box_file(profile, reference)
+                _group_box_file(profile, reference)
                 sequence = count
                 count += 1
             else:
@@ -164,9 +162,37 @@ def _app_scopes(metadata, supplied):
     return scopes
 
 
-def _attach_app_scope(row, record, member, input_id, input_role, external, scope):
+def _android_package_root(path):
+    parts = PurePosixPath(path.replace("\\", "/")).parts
+    package = "com.fimi.app.x8h"
+    if parts.count(package) != 1 or ".." in parts:
+        return None
+    end = parts.index(package) + 1
+    return PurePosixPath(*parts[:end]).as_posix()
+
+
+def _app_scope_contexts(prepared_inputs, scopes):
+    """Keep independently registered Android representations in separate matching scopes."""
+    contexts = {}
+    for prepared in prepared_inputs:
+        if prepared.input_source_id not in scopes:
+            continue
+        roots = {}
+        for target in prepared.targets:
+            if target.profile_key.startswith(PROFILE_PREFIX + ".android."):
+                for member in target.files:
+                    root = _android_package_root(member.original_path)
+                    if root is not None:
+                        roots[member.file_entry_id] = root
+        if len(set(roots.values())) > 1:
+            contexts.update({(prepared.input_source_id, file_id): root for file_id, root in roots.items()})
+    return contexts
+
+
+def _attach_app_scope(row, record, member, input_id, input_role, external, scope, context=None):
     reference = row["record_ref"]
     prior = reference["structure"].pop("app_evidence_scope", None)
+    reference["structure"].pop("app_evidence_scope_basis", None)
     if scope is None and prior is None:
         return
     original = reference["locator"]
@@ -182,7 +208,15 @@ def _attach_app_scope(row, record, member, input_id, input_role, external, scope
         prior = _nonempty_scope(prior)
         if scope is not None and scope != prior:
             raise ValueError("The supplied and parsed app evidence scopes conflict.")
-    reference["structure"]["app_evidence_scope"] = scope or prior
+    scope = scope or prior
+    if context is not None and row["platform"] == "android":
+        digest = sha256(_json([str(input_id), context]).encode("utf-8")).hexdigest()
+        reference["structure"]["app_evidence_scope_basis"] = {
+            "rule": "fimi.android_registered_package_root.v1", "acquisition_scope": scope,
+            "source_input_ref": str(input_id), "package_root": context,
+        }
+        scope = f"{scope}/fimi-representation:{digest}"
+    reference["structure"]["app_evidence_scope"] = scope
 
 
 def _mapping_status(cancel, outcomes, eligible, unconfirmed, partial_count):
@@ -210,10 +244,10 @@ def map_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,
     output_dir = output_dir.resolve()
     metadata = _source_metadata(case, prepared_inputs, output_dir)
     app_scopes = _app_scopes(metadata, app_evidence_scopes)
-    aircraft_only = bool(metadata) and all(item.get("input_role") == "aircraft" for item in metadata.values())
+    scope_contexts = _app_scope_contexts(prepared_inputs, app_scopes)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     mapping_run = str(uuid4())
-    with TemporaryDirectory(prefix=".fimi-mapping-", dir=output_dir.parent) as temp:
+    with case.temporary_directory(output_dir.parent) as temp:
         temporary = Path(temp)
         stage = temporary / "result"
         stage.mkdir()
@@ -240,7 +274,8 @@ def map_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,
                             evidence_entries = registered_work_entries(prepared.database_path, prepared.input_source_id)
                         record = _with_registered_file(record, member, evidence_entries, external)
                     row = map_record(record, run_id=mapping_run, record_seq=0)
-                    _attach_app_scope(row, record, member, prepared.input_source_id, input_role, external, scope)
+                    _attach_app_scope(row, record, member, prepared.input_source_id, input_role, external, scope,
+                                      scope_contexts.get((prepared.input_source_id, member.file_entry_id)))
                     parse_run = str(record.parse_run_id)
                     if row["record_ref"]["source_sequence"] is None:
                         sequence_unconfirmed.add(parse_run)
@@ -262,7 +297,7 @@ def map_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,
         partial = stage / "partial.jsonl"
         expected = sum(target.records for target in outcomes
                        if target.result is not None and str(target.result.parse_run_id) in eligible)
-        count, partial_count, ranges = _publish_mapping(spool, eligible, mapped, partial, expected, aircraft_only)
+        count, partial_count, ranges = _publish_mapping(spool, eligible, mapped, partial, expected)
         if count != expected:
             raise ValueError("The mapped line count differs from the confirmed parser records.")
         status = _mapping_status(cancel, outcomes, eligible, sequence_unconfirmed & confirmed, partial_count)
@@ -285,6 +320,7 @@ def map_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,
             "schema_version": "cerberus.fimi.processing.v1", "case_id": str(case.case_id),
             "mapping_run_id": mapping_run, "normalization_run_id": None, "status": status,
             "requested_inputs": [str(item.input_source_id) for item in prepared_inputs],
+            "app_evidence_scopes": {str(key): value for key, value in app_scopes.items()},
             "normalization_error": None, "confirmed_parse_runs": sorted(confirmed),
             "unconfirmed_source_sequence_parse_runs": sorted(sequence_unconfirmed),
             "record_ranges_by_parse_run": ranges, "inputs": inputs, "artifacts": artifacts,

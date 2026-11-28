@@ -2,12 +2,17 @@
 
 from dataclasses import dataclass
 
+from .profile_ids import PROFILE_PREFIX
 from .record_layouts import INSTALL_CACHE
 
 
-PROFILE_PREFIX = "fimi.x8_se_2022_v2"
-MAPPING_VERSION = "fimi.mapping.v1"
+LEGACY_MAPPING_VERSION = "fimi.mapping.v1"
+PREVIOUS_MAPPING_VERSION = "fimi.mapping.v2"
+MAPPING_VERSION = "fimi.mapping.v3"
+MAPPING_VERSIONS = frozenset((LEGACY_MAPPING_VERSION, PREVIOUS_MAPPING_VERSION, MAPPING_VERSION))
+APP_SAMPLE_TIME_MAPPING_VERSIONS = frozenset((PREVIOUS_MAPPING_VERSION, MAPPING_VERSION))
 HOME_INFO = "playback / 0C:06 / HomeInfo"
+FC_POSITION = "playback / 0C:02 / FcSportState"
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,7 @@ _HOME_POSITION = (
     _field("home_lat", "float64", "raw_latitude", role="home_point.raw_latitude"),
     _field("home_lon", "float64", "raw_longitude", role="home_point.raw_longitude"),
 )
+_APP_SAMPLE_TIME = _field("경과시간", "int32", "raw_sample_time", role="state_sample.raw_sample_time")
 _BOX = {
     "BOX / 0x0A / 431B": (
         *_BOX_TIME,
@@ -129,8 +135,9 @@ def _playback(platform):
             _field(task_mode, byte_type, "flight_mode"),
             _field("ctrlType", byte_type, "raw_position_status"),
         ),
-        "playback / 0C:02 / FcSportState": (
+        FC_POSITION: (
             elapsed,
+            _APP_SAMPLE_TIME,
             _field("latitude", "float64", "raw_latitude"),
             _field("longitude", "float64", "raw_longitude"),
             _field("height", "float32", "raw_altitude"),
@@ -255,10 +262,45 @@ for _platform in ("android", "ios"):
         RULES[f"{_platform}.{_format}_encrypted"] = RULES[f"{_platform}.{_format}"]
 
 
+
+_PREVIOUS_RULES = {profile:dict(layouts) for profile,layouts in RULES.items()}
+RULES = {profile:dict(layouts) for profile,layouts in RULES.items()}
+RULES['aircraft.blackbox']['BOX / 0x0A / 431B'] = tuple(
+    rule for rule in RULES['aircraft.blackbox']['BOX / 0x0A / 431B'] if rule.common_field != 'flight_action')
+_REVIEWED_LAYOUTS = {
+    'playback / 04:17 / AckGetLowPowerOpt': (0x04,0x17,24),
+    'playback / 0C:05 / FcBattery': (0x0C,0x05,44),
+    'playback / 11:01 / NoFlyNormal': (0x11,0x01,52),
+    'playback / 11:03 / NfzState': (0x11,0x03,22),
+    'playback / 0B:04 / RcState': (0x0B,0x04,22),
+}
+for profile,layouts in RULES.items():
+    if profile.startswith(('android.','ios.')) and '.playback' in profile:
+        for label in _REVIEWED_LAYOUTS:
+            layouts[label] = (_field('경과시간','int32','raw_log_elapsed'),)
+        layouts['playback / 04:17 / AckGetLowPowerOpt'] += (
+            _group('request_result', ('lowPowerValue','uint8'),('seriousLowPowerValue','uint8'),
+                   ('lowPowerOpt','uint8'),('seriousLowPowerOpt','uint8')),)
+MOBILE_LAYOUTS.update({label:(g,m,None) for label,(g,m,_) in _REVIEWED_LAYOUTS.items()})
+
+_LEGACY_RULES = {
+    profile: {**layouts, FC_POSITION: tuple(rule for rule in layouts[FC_POSITION] if rule is not _APP_SAMPLE_TIME)}
+    if FC_POSITION in layouts else layouts for profile, layouts in _PREVIOUS_RULES.items()
+}
+_RULES_BY_VERSION = {MAPPING_VERSION:RULES, PREVIOUS_MAPPING_VERSION:_PREVIOUS_RULES, LEGACY_MAPPING_VERSION:_LEGACY_RULES}
+
+
+def profile_rules(profile, version):
+    return _RULES_BY_VERSION.get(version, _LEGACY_RULES).get(profile, {})
+
+
 RECORD_KINDS = {
     **dict.fromkeys(_BOX, "state_sample"),
     **dict.fromkeys(_IOS_PLAYBACK, "state_sample"),
     **dict.fromkeys(FC_LOG_ROWS, "raw_record"),
+    **dict.fromkeys(_REVIEWED_LAYOUTS, "state_sample"),
+    "playback / 04:17 / AckGetLowPowerOpt":"raw_record",
+    "playback / 11:01 / NoFlyNormal":"raw_record",
     HOME_INFO: "raw_record",
     "playback / 0B:02 / RC": "control_sample",
     "playback / 0B:12 / RC 모드": "raw_record",
@@ -274,6 +316,7 @@ RECORD_KINDS = {
 
 # Raw fields omitted from the mapping table.
 HELD_FIELDS = {
+    "takeoff_phase_bits": "Raw phase flags are not a request or a verified execution command; keep the byte without promoting it to flight_action.",
     "auto_takeoff_cap": "The aircraft value indicates whether automatic takeoff is permitted.",
     "autoTakeOffCap": "The Android value indicates takeoff capability.",
     "autoCapability": "The iOS value indicates takeoff capability.",

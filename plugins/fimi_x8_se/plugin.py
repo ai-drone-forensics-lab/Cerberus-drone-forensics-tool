@@ -4,16 +4,17 @@ from cerberus_engine.plugin_runtime.contracts import DetectionBinding, Extractio
 
 from .aircraft import decode_blackbox
 from .mobile import get_mobile_plugins
+from .profile_ids import PLUGIN_ID, PROFILE_PREFIX
 from .sd_media import decode_sd_media
 
 
 def _aircraft_profile(name, artifact_key, decoder, record_kind):
     return PluginSpec(
-        plugin_id="fimi_x8_se",
+        plugin_id=PLUGIN_ID,
         plugin_version="1",
-        profile_key="fimi.x8_se_2022_v2.aircraft." + name,
+        profile_key=f"{PROFILE_PREFIX}.aircraft.{name}",
         profile_version="1",
-        parser_ruleset_version="fimi-" + name + "-v1",
+        parser_ruleset_version="fimi-" + name + ("-v2" if name == "blackbox" else "-v1"),
         output_contract_version="cerberus-parsed-record-draft-v1",
         extractions=(
             ExtractionDefinition("primary", "decoder-v1", record_kind, file_decoder=decoder),
