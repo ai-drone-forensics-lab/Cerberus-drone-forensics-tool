@@ -421,18 +421,23 @@ class AnalysisRunTest(EngineCase):
 
 
 class PositionTest(EngineCase):
-    def test_records_whose_rows_hold_a_time_alone_count_for_the_main_role(self):
+    def test_rows_with_a_time_alone_do_not_outweigh_the_navigation_fix(self):
+        # issue #83: a clock role written in more records than the navigation role took the fix away
         c = self.common
         run = c.run("run-aircraft")
         new = lambda name: c.record(run, name, "aircraft")  # noqa: E731
-        for n in range(2):
-            c.sample(run, new(f"a{n}"), 100.0 + n, role="A", lat=37.0, lon=127.0)
-        c.sample(run, new("m"), 103.0, role="A", lat=37.5, lon=127.0)
-        c.sample(run, "m", 103.0, 1, role="B", lat=38.0, lon=127.0)
-        for n in range(3):                                  # role B rows with a time alone: B has four records
-            c.sample(run, new(f"b{n}"), 110.0 + n, role="B")
+        c.sample(run, new("nav"), 100.0, role="navigation", lat=37.0, lon=127.0)
+        c.sample(run, "nav", 100.0, 1, role="clock")
+        for n in range(5):
+            c.sample(run, new(f"clock{n}"), 101.0 + n, role="clock")
+        for n in range(2):                  # a second position role in more records still decides, as before
+            c.sample(run, new(f"b{n}"), 110.0 + n, role="B", lat=36.0, lon=127.0)
+        c.sample(run, new("m"), 120.0, role="navigation", lat=37.5, lon=127.0)
+        c.sample(run, "m", 120.0, 1, role="B", lat=38.0, lon=127.0)
         self.analyse()
-        self.assertEqual(self.rows("SELECT lat FROM norm_record WHERE source_record_id = 'm'"), [(38.0,)])
+        self.assertEqual(self.rows("SELECT source_record_id, lat, pos_status FROM norm_record "
+                                   "WHERE source_record_id IN ('nav', 'm') ORDER BY 1"),
+                         [("m", 38.0, "valid"), ("nav", 37.0, "valid")])
 
     def test_position_kind_status_and_height_reference(self):
         c = self.common
