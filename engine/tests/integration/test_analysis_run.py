@@ -1617,6 +1617,10 @@ class RelativeClockTest(EngineCase):
                           "tolerance_s": 1.0})
         self.assertEqual(self.rows("SELECT source_type, acquisition, start_utc_s, rel_start_s FROM flight_session "
                                    "ORDER BY source_type"), [("aircraft", "both", None, 1.0), ("android", "both", 1001.0, None)])
+        from cerberus_engine.analysis.trace import Tracer
+        with Tracer(self.analysis, self.common.path, []) as tracer:     # the samples the relation rests on (#94)
+            self.assertEqual(tracer.records_of("session_link", 1),
+                             [("aircraft_clock_sample", ids["c0"]), ("aircraft_clock_sample", ids["c1"])])
 
     def test_the_trace_of_a_track_relation_reaches_the_records_it_rests_on(self):
         # issue #94: a link related on its tracks kept no record_id, so its trace was empty
