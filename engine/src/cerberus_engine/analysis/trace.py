@@ -106,7 +106,11 @@ class Tracer:
                     roles.append((f"step {step_no} before_change", prev_record_id))
             return roles
         if table == "flight_session":
-            roles = [(entry["kind"], entry["record_id"]) for entry in _json(found["boundary"]) or []]
+            roles = []
+            for entry in _json(found["boundary"]) or []:
+                roles.append((entry["kind"], entry["record_id"]))
+                if entry.get("reset_record_id") is not None:     # the reading across a reset (issue #96)
+                    roles.append((f"{entry['kind']}_reset", entry["reset_record_id"]))
             for column, role in (("takeoff_record_id", "takeoff_point"), ("landing_record_id", "landing_point")):
                 if found[column] is not None:
                     roles.append((role, found[column]))
