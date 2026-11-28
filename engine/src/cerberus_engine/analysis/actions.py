@@ -123,6 +123,12 @@ last_record (the last record of the session). movement measures the session's tr
 path along the track (within its segments), the straight distance and the height change (heights of the track's
 reference). position_gap is 1 when the track has a break in the execution or leaves more than MAX_GAP_S of it
 without a record, also when it has no record there at all.
+
+Clocks of the course. The execution span is on UTC (the action's clock, moved by the clock offset of a linked
+pair). A stretch of control input joins it only when both its first and its last record have a UTC time; a
+stretch on a relative clock has no relation to the span that is checked here, so it stays an event and is not
+taken as a fact of the execution (issue #85). Movement likewise reads only track records with a UTC
+time: a track on a relative clock gives no movement and position_gap 1.
 """
 
 import json
@@ -137,7 +143,7 @@ from .records import Rec, order_key
 from .sessions import Session
 from .track import MAX_GAP_S, Track
 
-RULE_VERSION = "0.7.0"
+RULE_VERSION = "0.8.0"
 NO_LINKED_DEVICE, NO_LINKED_AIRCRAFT = "no_linked_device_session", "no_linked_aircraft_session"
 STATUS_REPORT = "status_report"
 EVENT_ATTACH_S = 5.0
@@ -695,7 +701,7 @@ def _ends(action: Action, events_of: dict[int, list[Event]], track: Track | None
 
 def _movement(action: Action, track: Track | None) -> None:
     lo, hi = action.exec_from, action.exec_to
-    points = [] if track is None else [p for p in track.points if lo <= p.rec.when <= hi]
+    points = [] if track is None else [p for p in track.points if p.rec.when is not None and lo <= p.rec.when <= hi]
     if not points:
         action.position_gap = 1
         return
@@ -818,6 +824,8 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
                 if shift is None:
                     continue
                 for event in inputs_of.get((side.input_ref, side.platform), []):
+                    if event.utc_s is None or event.until.when is None:
+                        continue        # a stretch on a relative clock: no checked relation to the UTC span
                     if event.utc_s + shift <= action.exec_to and event.until.when + shift >= action.exec_from:
                         action.inputs.append((event, shift))
 
