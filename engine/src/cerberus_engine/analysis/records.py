@@ -69,3 +69,10 @@ def order_key(rec: Rec) -> tuple[bool, int, int]:
 def time_key(rec: Rec) -> tuple:
     """Order on one timeline: by time, then file and source order."""
     return rec.at, rec.file_ref, order_key(rec)
+
+
+def reset_between(a: Rec, b: Rec) -> bool:
+    """A confirmed reset of a clock lies between two records of one file: both hold seconds of one clock, on two of
+    its stretches (step 1: the seconds went back between them)."""
+    return (a.file_ref == b.file_ref and a.rel_base is not None and a.rel_base == b.rel_base
+            and a.rel_seg != b.rel_seg)

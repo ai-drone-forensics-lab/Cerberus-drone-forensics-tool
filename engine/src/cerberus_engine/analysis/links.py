@@ -6,7 +6,7 @@ checked in this order and written to matched or mismatched:
 
     aircraft_serial  serial numbers the aircraft evidence carries against those in the device session
     group_key        equal session keys
-    time_range       overlap of the two spans
+    time_range       overlap of the two spans; spans that only touch (0 s shared) do not overlap (issue #101)
     boundary_order   only where both sessions have the same kind of boundary: motor start, takeoff, landing or
                      motor stop (behavior.on_ground, behavior.motor_state). The two clocks differ by one offset, so
                      the differences of the paired boundaries agree within BOUNDARY_TOLERANCE_S. Sessions without
@@ -79,7 +79,7 @@ from .records import UTC, Rec
 from .sessions import Session
 from .track import MAX_GAP_S, track_stream
 
-RULE_VERSION = "0.10.0"
+RULE_VERSION = "0.11.0"
 RELATION_MIN_SAMPLES = 2
 RELATION_TOLERANCE_S = 1.0
 TRACK_CELL_M = 5.0          # fixes this close vote for a shift between two tracks
@@ -479,7 +479,8 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
             overlap = None
             if pair is not None and pair.a_span is not None and pair.d_span is not None:
                 overlap = min(pair.a_span[1], pair.d_span[1]) - max(pair.a_span[0], pair.d_span[0])
-            if not same_key and area is None and (overlap is None or overlap < 0):
+            # two spans that only touch share no time (issue #101): such a pair is apart, not a candidate
+            if not same_key and area is None and (overlap is None or overlap <= 0):
                 continue
             link = Link(aircraft, device, PENDING, time_relation=relation or None)
             if area is not None and not timed:
@@ -495,10 +496,10 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
             if same_key:
                 link.matched["group_key"] = aircraft.group_key
             if overlap is not None:
-                if overlap >= 0:
+                if overlap > 0:
                     link.matched["time_range"] = {"overlap_s": round(overlap, 3)}
                 else:
-                    link.mismatched["time_range"] = {"gap_s": round(-overlap, 3)}
+                    link.mismatched["time_range"] = {"gap_s": round(max(-overlap, 0.0), 3)}
             diffs, boundary_pairs = _boundaries(aircraft, device, pair.a_view, pair.d_view) if pair else ({}, [])
             if diffs:
                 spread = max(diffs.values()) - min(diffs.values())
@@ -510,7 +511,7 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
                     link.matched["boundary_order"] = entry
                 else:                       # one boundary alone cannot disagree
                     link.matched["boundary_order"] = {**entry, "partial": True}
-            if overlap is not None and overlap >= 0:
+            if overlap is not None and overlap > 0:
                 pair.a_fixes, pair.d_fixes = _fixes(aircraft, pair.a_view), _fixes(device, pair.d_view)
                 position = _position(pair.a_fixes, pair.d_fixes)
                 if position is not None:
