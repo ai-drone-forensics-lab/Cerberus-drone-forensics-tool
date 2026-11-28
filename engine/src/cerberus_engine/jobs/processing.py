@@ -94,7 +94,7 @@ def completed(db, job):
     if not matches:
         return None
     metadata = matches[0][1]
-    if metadata['request'] != job['request']:
+    if canonical(metadata['request']) != canonical(job['request']):
         raise ValueError('The processing job identity has conflicting metadata.')
     if metadata['state'] != 'COMPLETE':
         return None
