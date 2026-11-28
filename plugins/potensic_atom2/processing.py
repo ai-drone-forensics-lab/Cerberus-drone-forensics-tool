@@ -8,7 +8,8 @@
 #   2. jobs.plan with the settings that change Atom2's results; a completion jobs.lookup finds is given back
 #      without parsing, mapping or loading again
 #   3. jobs.begin_attempt, then parsing (engine; the records go to pipeline.EngineRecords) and normalization, in
-#      a folder of its own when the output folder is already there
+#      a folder of its own when the output folder is already there. The decoders copy the app databases into
+#      case.temporary_directory, which the case removes when it is opened again after a killed process
 #   4. one transaction on jobs.connection(case), the COMMON DB of the case: jobs.prepare (a completion committed
 #      meanwhile is reused, and the runs of an earlier result of the same targets are removed), the load
 #      (loading.load_into) and jobs.record; then the commit
@@ -18,9 +19,11 @@
 # Runs the Atom2 loader wrote before this flow carry no processing metadata: they are neither adopted nor removed,
 # and an input that has them is refused (ATOM2_LEGACY_RUNS) instead of being loaded a second time; so is an input
 # whose earlier result covers other targets (ATOM2_SCOPE_CHANGED). Process it into a new case instead.
+import importlib
+import inspect
 import json
 import uuid
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from .loading import LoadFailed, load_into, parse_runs_from_evidence, write_report
@@ -87,6 +90,18 @@ def _prepare(case, input_source_id, registry):
     return runner, detection, prepared
 
 
+@contextmanager
+def _snapshots_in(registry, folder):
+    """The decoders of the registry copy the app databases into folder. The engine loads plugin.py as a package of
+    its own, so the parsing.common its decoders use is another module than the one of this package."""
+    modules = {importlib.import_module('.parsing.common', inspect.getmodule(extraction.file_decoder).__package__)
+               for spec in registry.available() if spec.plugin_id == PLUGIN_ID for extraction in spec.extractions}
+    with ExitStack() as stack:
+        for module in modules:
+            stack.enter_context(module.snapshots_in(folder))
+        yield
+
+
 def _result(detection, prepared, job, **more):
     return {'detection': detection, 'prepared_targets': len(prepared.targets) if prepared else 0,
             'job_key': job['job_key'] if job else None, 'reused': False, **more}
@@ -138,7 +153,9 @@ def _execute(case, prepared, registry, runner, out_dir, run_id, cancel, job, det
     evidence = sqlite3.connect(f'file:{Path(prepared.database_path).as_posix()}?mode=ro', uri=True)
     try:
         sink = EngineRecords(evidence, out_dir, run_id)
-        targets = run_prepared_input(prepared, registry, sink.consume, runner=runner, cancel=cancel)
+        # The copies of the app databases go to a folder of the case's workspace recovery (issue #122).
+        with case.temporary_directory(case.workspace_root) as scratch, _snapshots_in(registry, scratch):
+            targets = run_prepared_input(prepared, registry, sink.consume, runner=runner, cancel=cancel)
         mapped = sink.close()
         if cancel is not None and cancel.is_set():
             raise ProcessingCancelled('processing was cancelled during parsing')
