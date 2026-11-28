@@ -3,6 +3,8 @@
 import hashlib
 import json
 import sqlite3
+import struct
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +13,18 @@ from .errors import AnalysisError
 
 # The engine reads COMMON schema 5 (migration 0005: coordinate frames GNSS_NATIVE and SOURCE_LOCAL).
 COMMON_SCHEMA_VERSION = 5
+# The SQLite WAL file and its wal-index (-shm), as sqlite.org/fileformat2.html and walformat.html give them: a
+# 32-byte WAL header, then frames of a 24-byte header and one page; the wal-index starts with two equal copies
+# of a 48-byte header (mxFrame at 16, the salts at 32) and keeps nBackfill at 96.
+WAL_MAGIC = (0x377F0682, 0x377F0683)
+WAL_HEADER_SIZE = 32
+WAL_FRAME_HEADER_SIZE = 24
+WAL_INDEX_HEADER_SIZE = 48
+WAL_INDEX_READ = 100
+SNAPSHOT_TRIES = 20
+SNAPSHOT_WAIT_S = 0.05
+HASH_CHUNK_PAGES = 256
+UNREADABLE = object()       # a wal-index that could not be read as one header
 # Runs that hold stored rows. A FAILED, CANCELLED or INTERRUPTED run has none the analysis may use.
 USABLE_STATUS = ("SUCCEEDED", "PARTIAL")
 PLATFORMS = ("aircraft", "android", "ios")
@@ -166,16 +180,66 @@ def _form_is_boolean(values: list[str]) -> bool:
     return bool(scalars) and all(value in ("0", "1") for value in scalars)
 
 
+def _wal_index(path: Path) -> tuple[bytes, int] | None | object:
+    """The wal-index header and nBackfill of the DB at path, None when its -wal holds nothing, or UNREADABLE."""
+    try:
+        if path.with_name(path.name + "-wal").stat().st_size == 0:
+            return None
+    except FileNotFoundError:
+        return None
+    try:
+        with path.with_name(path.name + "-shm").open("rb") as stream:
+            data = stream.read(WAL_INDEX_READ)
+    except FileNotFoundError:
+        return UNREADABLE
+    size = WAL_INDEX_HEADER_SIZE
+    if len(data) < WAL_INDEX_READ or data[:size] != data[size:2 * size] or data[12] != 1:
+        return UNREADABLE
+    return data[:size], struct.unpack_from("=I", data, 96)[0]
+
+
 class CommonDb:
+    """The COMMON DB as one read snapshot (issue #93).
+
+    The connection begins one read transaction and keeps it until close, so every query of an analysis run or
+    of a trace reads the same committed state, commits that are only in the -wal file included, whatever is
+    committed meanwhile. sha256() hashes the pages of that state. The connection is read-only and does not
+    checkpoint on close: the DB file and its -wal are left as they are, and no copy of the DB is made.
+    """
+
     def __init__(self, path: Path):
         self.path = Path(path)
         if not self.path.is_file():
             raise AnalysisError("INPUT_NOT_FOUND", f"The COMMON DB {self.path} does not exist.")
-        self._db = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True)
-        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        self._db = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True, isolation_level=None)
+        try:
+            self._db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            self._wal = self._begin_snapshot()
+            version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        except BaseException:
+            self._db.close()
+            raise
         if version != COMMON_SCHEMA_VERSION:
             self._db.close()
             raise AnalysisError("UNSUPPORTED_VERSION", f"The COMMON DB has schema version {version}.")
+
+    def _begin_snapshot(self) -> tuple[bytes, int] | None:
+        """Begin the read transaction. Gives the wal-index header it reads with and the frames then in the DB
+        file (nBackfill), or None when the -wal holds nothing. The wal-index is read before and after the
+        transaction begins; when it did not change between the two, it is the header the transaction took."""
+        for _ in range(SNAPSHOT_TRIES):
+            before = _wal_index(self.path)
+            self._db.execute("BEGIN")
+            self._db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+            wal_mode = self._db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            after = _wal_index(self.path)
+            if after is not UNREADABLE and before == after:
+                return after if wal_mode else None
+            self._db.execute("ROLLBACK")
+            time.sleep(SNAPSHOT_WAIT_S)
+        raise AnalysisError("INPUT_READ_FAILED",
+                            f"No stable read snapshot of the COMMON DB {self.path}: its -wal index kept changing "
+                            "or could not be read.")
 
     def close(self) -> None:
         self._db.close()
@@ -187,11 +251,77 @@ class CommonDb:
         self.close()
 
     def sha256(self) -> str:
+        """SHA-256 of the pages the read snapshot holds, in page order (issue #93). A page a commit put only in
+        the -wal is taken from its newest frame the snapshot sees, every other page from the DB file. When the
+        -wal holds nothing the DB file has not taken in, this is the SHA-256 of the DB file, the value runs before
+        #93 recorded, so their trace still matches."""
+        page_size = self._db.execute("PRAGMA page_size").fetchone()[0]
+        pages = self._db.execute("PRAGMA page_count").fetchone()[0]
+        frames = self._wal_frames(page_size, pages)
         digest = hashlib.sha256()
-        with self.path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
+        wal = self.path.with_name(self.path.name + "-wal").open("rb") if frames else None
+        try:
+            with self.path.open("rb") as stream:
+                for first in range(1, pages + 1, HASH_CHUNK_PAGES):
+                    count = min(HASH_CHUNK_PAGES, pages - first + 1)
+                    stream.seek((first - 1) * page_size)
+                    data = stream.read(count * page_size)
+                    whole = len(data) // page_size          # pages of the chunk the DB file has
+                    if whole == count and not any(first + i in frames for i in range(count)):
+                        digest.update(data)
+                        continue
+                    chunk = bytearray(data[:whole * page_size]) + bytearray((count - whole) * page_size)
+                    for index in range(count):
+                        offset = frames.get(first + index)
+                        if offset is None:
+                            if index >= whole:
+                                raise AnalysisError("INPUT_READ_FAILED",
+                                                    f"Page {first + index} of the COMMON DB {self.path} is in "
+                                                    "neither the DB file nor its -wal.")
+                            continue
+                        wal.seek(offset)
+                        page = wal.read(page_size)
+                        if len(page) != page_size:
+                            raise AnalysisError("INPUT_READ_FAILED", f"The -wal of {self.path} ends inside a frame.")
+                        chunk[index * page_size:(index + 1) * page_size] = page
+                    digest.update(chunk)
+        finally:
+            if wal is not None:
+                wal.close()
         return digest.hexdigest()
+
+    def _wal_frames(self, page_size: int, pages: int) -> dict[int, int]:
+        """The pages the snapshot reads from the -wal: page number -> file offset of its newest frame up to the
+        snapshot's last frame (mxFrame). Empty when the DB file holds every frame the snapshot sees; no
+        checkpoint can then change those pages while the transaction is open. While the snapshot reads from
+        the -wal, SQLite does not restart the -wal, so the frames it sees stay where they are."""
+        if self._wal is None:
+            return {}
+        header, backfilled = self._wal
+        last_frame = struct.unpack_from("=I", header, 16)[0]
+        if backfilled >= last_frame:
+            return {}
+        salts = header[32:40]
+        unreadable = f"The -wal of the COMMON DB {self.path} does not match its wal-index."
+        found: dict[int, int] = {}
+        with self.path.with_name(self.path.name + "-wal").open("rb") as stream:
+            head = stream.read(WAL_HEADER_SIZE)
+            if len(head) < WAL_HEADER_SIZE or struct.unpack_from(">I", head)[0] not in WAL_MAGIC \
+                    or struct.unpack_from(">I", head, 8)[0] != page_size or head[16:24] != salts:
+                raise AnalysisError("INPUT_READ_FAILED", unreadable)
+            commit = 0
+            for index in range(last_frame):
+                offset = WAL_HEADER_SIZE + index * (WAL_FRAME_HEADER_SIZE + page_size)
+                stream.seek(offset)
+                frame = stream.read(WAL_FRAME_HEADER_SIZE)
+                if len(frame) < WAL_FRAME_HEADER_SIZE or frame[8:16] != salts:
+                    raise AnalysisError("INPUT_READ_FAILED", unreadable)
+                page, commit = struct.unpack_from(">II", frame)
+                if page <= pages:
+                    found[page] = offset + WAL_FRAME_HEADER_SIZE
+        if commit != pages:     # the last frame seen is the commit of the state read, of that many pages
+            raise AnalysisError("INPUT_READ_FAILED", unreadable)
+        return found
 
     def runs(self) -> list[CommonRun]:
         rows = self._db.execute(

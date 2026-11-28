@@ -227,7 +227,55 @@ class EngineCase(unittest.TestCase):
             self.state(run, name, platform, utc_s, in_air, input_ref=input_ref, file_ref=file_ref, key=key)
 
 
+def wal_mode(common):
+    """Put the fixture's COMMON DB in WAL mode with every later commit kept in its -wal."""
+    assert common.db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    common.db.execute("PRAGMA wal_autocheckpoint=0").fetchall()
+
+
 class AnalysisRunTest(EngineCase):
+    def test_a_commit_only_in_the_wal_is_read_and_hashed_and_both_files_are_left_alone(self):
+        # issue #93: the input hash covered the DB file alone
+        c = self.common
+        wal_mode(c)
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        wal = c.path.with_name(c.path.name + "-wal")
+        files = (c.path.read_bytes(), wal.read_bytes())
+        self.assertGreater(len(files[1]), 0)
+        self.assertEqual(self.analyse().records, 1)
+        self.assertEqual((c.path.read_bytes(), wal.read_bytes()), files)       # no checkpoint, no write
+        (recorded,) = self.rows("SELECT common_db_sha256 FROM analysis_run")[0]
+        self.assertNotEqual(recorded, hashlib.sha256(files[0]).hexdigest())
+        c.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()       # the same state, now in the file
+        self.assertEqual(recorded, hashlib.sha256(c.path.read_bytes()).hexdigest())
+
+    def test_a_commit_during_the_run_is_not_read(self):
+        c = self.common
+        wal_mode(c)
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        start = self.folder / "start"                   # the DB file and -wal as the run starts
+        start.mkdir()
+        for name in (c.path.name, c.path.name + "-wal"):
+            (start / name).write_bytes((c.path.parent / name).read_bytes())
+        from cerberus_engine.analysis import acquisition
+        original = acquisition.acquisition
+
+        def commit_meanwhile(*args):
+            c.sample(run, c.record(run, "r2", "ios"), 11.0)
+            return original(*args)
+
+        with mock.patch.object(acquisition, "acquisition", commit_meanwhile):
+            self.assertEqual(self.analyse().records, 1)
+        self.assertEqual(list(self.record_ids()), ["r1"])
+        self.assertEqual(c.db.execute("SELECT count(*) FROM source_record").fetchone()[0], 2)
+        copy = sqlite3.connect(start / c.path.name)
+        copy.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        copy.close()
+        (recorded,) = self.rows("SELECT common_db_sha256 FROM analysis_run")[0]
+        self.assertEqual(recorded, hashlib.sha256((start / c.path.name).read_bytes()).hexdigest())
+
     def test_run_writes_the_run_row_and_one_record_row_per_source_record(self):
         c = self.common
         aircraft = c.run("run-aircraft", parse_run=1)
@@ -245,7 +293,7 @@ class AnalysisRunTest(EngineCase):
                         "length(common_db_sha256), previous_analysis_run_id FROM analysis_run")
         self.assertEqual(len(run), 1)
         status, finished, scope, acquisition, version, rules, sha_length, previous = run[0]
-        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.4.0", 64, None))
+        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.5.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
         self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
@@ -2949,6 +2997,22 @@ class TraceTest(EngineCase):
         c.sample(run, c.record(run, "r1", "ios"), 10.0)
         self.analyse()
         c.sample(run, c.record(run, "r2", "ios"), 11.0)
+        with self.assertRaises(AnalysisError) as raised:
+            self.tracer().trace(self.record_ids()["r1"])
+        self.assertEqual(raised.exception.code, "PARSE_CHECKSUM_MISMATCH")
+
+    def test_a_change_only_in_the_wal_after_the_analysis_is_refused(self):
+        # issue #93: the DB file is unchanged, the commit is only in the -wal
+        c = self.common
+        wal_mode(c)
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        self.analyse()
+        traced = self.tracer().trace(self.record_ids()["r1"])          # an unchanged DB is traced
+        self.assertEqual(traced["analysis"]["source_record_id"], "r1")
+        file_sha = hashlib.sha256(c.path.read_bytes()).hexdigest()
+        c.sample(run, c.record(run, "r2", "ios"), 11.0)
+        self.assertEqual(hashlib.sha256(c.path.read_bytes()).hexdigest(), file_sha)
         with self.assertRaises(AnalysisError) as raised:
             self.tracer().trace(self.record_ids()["r1"])
         self.assertEqual(raised.exception.code, "PARSE_CHECKSUM_MISMATCH")

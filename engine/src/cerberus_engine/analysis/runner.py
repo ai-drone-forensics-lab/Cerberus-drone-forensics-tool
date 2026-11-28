@@ -31,7 +31,7 @@ from .records import Rec
 from .store import (add_events_and_actions, add_identities, add_link, add_record, add_session, begin_run, finish_run,
                     open_analysis_db, set_acquisition, set_members, set_relative)
 
-ENGINE_VERSION = "0.4.0"
+ENGINE_VERSION = "0.5.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
