@@ -52,6 +52,7 @@ class RunSummary:
     acquisition: dict
     positions: dict = field(default_factory=dict)       # records by pos_status
     position_ambiguous: int = 0
+    session_ambiguous: int = 0                          # records whose UTC lies in several sessions: in none (#97)
     sessions: dict = field(default_factory=dict)        # sessions by source
     links: dict = field(default_factory=dict)           # session links by state
     offsets: int = 0                                    # linked pairs with a clock offset
@@ -161,7 +162,7 @@ def run_analysis(
                         own_serials.setdefault(rec.input_ref, set()).update(serials[rec.record_id])
                 masks = {row.id_hash: row.id_masked for row in identities if row.id_kind == "aircraft"}
 
-                sessions = step_sessions.build_sessions(recs, readings)
+                sessions, session_ambiguous = step_sessions.build_sessions(recs, readings)
                 links = step_links.build_links(sessions, serials, own_serials, masks, recs)
                 track_points = 0
                 tracks: dict[int, step_track.Track] = {}
@@ -197,7 +198,7 @@ def run_analysis(
                 time_relative=sum(1 for rec in recs if rec.rel_base is not None),
                 positions=dict(Counter(rec.position.pos_status for rec in recs
                                        if rec.position is not None and rec.position.pos_status is not None)),
-                position_ambiguous=position_ambiguous,
+                position_ambiguous=position_ambiguous, session_ambiguous=session_ambiguous,
                 sessions=dict(Counter(session.platform or "unconfirmed" for session in sessions)),
                 links=dict(Counter(link.state for link in links)),
                 offsets=sum(1 for link in links if link.offset_s is not None),
