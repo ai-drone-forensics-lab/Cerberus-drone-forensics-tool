@@ -5,7 +5,7 @@ import re
 import shutil
 from collections.abc import Iterable
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 from ..cases.session import CaseSession
 from ..persistence.evidence_store import (
     Inventory, RegisteredWorkEntry, create_evidence, find_original_file, has_active_workspace, read_source,
-    record_working_file_recovery, recorded_inventory, registered_work_entries, restore_workspace,
+    record_working_file_recovery, recorded_inventory, registered_work_entries, restore_workspace, record_input_reused,
 )
 from ..workspaces.workspace import local_path, publish_missing_workspace_file, workspace_member_path
 from .entry_identity import EntryIndex
@@ -25,6 +25,7 @@ from .format_probe import SIGNATURE_READ_BYTES, detect_image
 from .image_source import capture_image_source, verify_image_source, verify_registered_image_source
 from .limits import ResourceLimitError, WorkspaceBudget
 from .preflight import EvidencePreflight, inspect_inputs
+from .registration import registered_file, source_identity
 from .readers import (
     ZIP_PACKAGE_POLICY, EvidenceEntry, EvidenceReadError, RecoveryTar, StageSelection, _archive_candidate,
     _stat_signature, iter_entries,
@@ -309,7 +310,11 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
             f"Estimated workspace size is {preflight.estimated_workspace_bytes} bytes. "
             f"The workspace volume has {preflight.free_bytes} free bytes before the reserve.",
         )
-    case.activate()
+    with case.execution_context():
+        return _register_inputs(case, plans, missing_inputs, preflight)
+
+
+def _register_inputs(case, plans, missing_inputs, preflight):
     budget = WorkspaceBudget(case.workspace_path)
     space = {
         "free_bytes": preflight.free_bytes, "estimated_workspace_bytes": preflight.estimated_workspace_bytes,
@@ -317,9 +322,29 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
         "workspace_error": preflight.workspace_error,
     }
 
-    results = []
-    for plan, source_preflight in zip(plans, preflight.sources, strict=True):
+    results = {}
+    input_ids = {plan.role: plan.input_id for plan in plans}
+    source_preflights = {plan.role: source for plan, source in zip(plans, preflight.sources, strict=True)}
+    pending = {plan.role: plan for plan in plans}
+    while pending:
+        plan = next((item for item in pending.values() if item.item.original_input_role not in pending),
+                    next(iter(pending.values())))
+        pending.pop(plan.role)
+        source_preflight = source_preflights[plan.role]
+        if plan.item.original_input_role is not None:
+            plan = replace(plan, metadata={**plan.metadata,
+                "original_evidence_id": str(input_ids[plan.item.original_input_role])})
         original = _original_file(case, plan)
+        matched = registered_file(case, plan, INPUT_KINDS[plan.input_format], original)
+        if matched is not None:
+            input_id, identity = matched
+            restored = restore_input(case, input_id)
+            if source_identity(plan.source, plan.input_format) != identity:
+                raise OSError("The original changed while restoring its registered input.")
+            record_input_reused(restored.database_path, case.case_id, input_id)
+            input_ids[plan.role] = input_id
+            results[plan.role] = restored
+            continue
         metadata = plan.metadata
         verify_source = None
         if plan.input_format == "img":
@@ -350,9 +375,9 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
                 expand_cpio=metadata.get("expand_cpio") is True,
             ),
         )
-        results.append(_result(plan.input_id, plan.role, plan.input_format, database, workspace, inventory))
+        results[plan.role] = _result(plan.input_id, plan.role, plan.input_format, database, workspace, inventory)
 
-    return EvidenceBatchResult(tuple(results), missing_inputs, preflight)
+    return EvidenceBatchResult(tuple(results[plan.role] for plan in plans), missing_inputs, preflight)
 
 
 def _registered_source(case: CaseSession, original_uri: str) -> Path:
