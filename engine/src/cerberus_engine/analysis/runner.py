@@ -6,9 +6,13 @@ offset of linked sessions), step 2 (position check), step 3 (sessions, session l
 reads COMMON columns whose meaning is the same for all aircraft and applies one rule to all of them; nothing is
 decided per manufacturer or per plugin.
 The rows of a run are written in one transaction. A run that fails keeps its analysis_run row with the status
-failed and none of its other rows.
+failed and none of its other rows. The error that stopped the run is the one raised: SQLite may have rolled the
+transaction back by itself (a full disk, say), so only an open transaction is rolled back, and when the failed
+status cannot be written either, that second error is added to the first as a note (issue #86). A full disk
+leaves the run row as running; the run can be started again once there is space, with nothing of it kept.
 """
 
+import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -178,9 +182,14 @@ def run_analysis(
 
                 finish_run(db, run_id, "done")
                 db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                finish_run(db, run_id, "failed")
+            except BaseException as error:
+                # SQLite may have rolled the transaction back already (disk full); the first error is the one raised
+                try:
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
+                    finish_run(db, run_id, "failed")
+                except sqlite3.Error as second:
+                    error.add_note(f"The run could not be marked failed: {second}")
                 raise
             return RunSummary(
                 run_id, "done", len(runs), len(recs), confirmed, ambiguous, acquired,
