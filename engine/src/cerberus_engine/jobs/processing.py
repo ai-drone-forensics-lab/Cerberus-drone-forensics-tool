@@ -204,8 +204,8 @@ def prepare(db, job):
         return value
     ids = [row[0] for row, _, metadata in _entries(db, job['request']['case_id'])
            if metadata and metadata.get('scope_key') == job['scope_key']]
-    job['_replaced_publications'] = replace_runs(
-        db, job['request']['case_id'], [*ids, *job.get('legacy_run_ids', ())])
+    replaced = replace_runs(db, job['request']['case_id'], [*ids, *job.get('legacy_run_ids', ())])
+    job['_replaced_publications'] = sorted(set(replaced) | set(job.get('legacy_publication_ids', ())))
     return None
 
 
