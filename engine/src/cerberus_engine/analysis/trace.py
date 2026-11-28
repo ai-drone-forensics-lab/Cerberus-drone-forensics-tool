@@ -185,6 +185,7 @@ class Tracer:
             raise AnalysisError("PARSE_CHECKSUM_MISMATCH",
                                 f"The COMMON DB is not the one analysis run {record['analysis_run_id']} read.")
         common = self._common.source_record(record["source_record_id"])
+        self._common.unchanged()        # the hash above is of the state these rows were read from
         if common is None:
             raise AnalysisError("INPUT_NOT_FOUND", f"COMMON source_record {record['source_record_id']} is missing.")
         result = {"analysis": record, "common": common, "evidence": None, "missing": None}

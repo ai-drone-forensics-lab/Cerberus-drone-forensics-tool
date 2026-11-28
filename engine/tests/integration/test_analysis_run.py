@@ -285,6 +285,28 @@ class AnalysisRunTest(EngineCase):
         (recorded,) = self.rows("SELECT common_db_sha256 FROM analysis_run")[0]
         self.assertEqual(recorded, hashlib.sha256((start / c.path.name).read_bytes()).hexdigest())
 
+    def test_in_rollback_mode_a_load_during_the_run_is_not_blocked_and_the_run_stops(self):
+        # issue #106: the read transaction kept for the whole run blocked every load into the same COMMON DB
+        c = self.common
+        self.assertEqual(c.db.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        c.db.execute("PRAGMA busy_timeout = 0").fetchall()     # a blocked commit fails at once
+        from cerberus_engine.analysis import acquisition
+        original = acquisition.acquisition
+
+        def commit_meanwhile(*args):
+            c.sample(run, c.record(run, "r2", "ios"), 11.0)
+            return original(*args)
+
+        with mock.patch.object(acquisition, "acquisition", commit_meanwhile), self.assertRaises(AnalysisError) as raised:
+            self.analyse()
+        self.assertEqual(raised.exception.code, "INPUT_READ_FAILED")
+        self.assertEqual(c.db.execute("SELECT count(*) FROM source_record").fetchone()[0], 2)   # the load went on
+        self.assertEqual(self.rows("SELECT status FROM analysis_run"), [("failed",)])
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record"), [(0,)])
+        self.assertEqual(self.analyse().records, 2)                     # again, once the load is done
+
     def test_run_writes_the_run_row_and_one_record_row_per_source_record(self):
         c = self.common
         aircraft = c.run("run-aircraft", parse_run=1)
@@ -3174,6 +3196,21 @@ class TraceTest(EngineCase):
         traced = self.tracer().trace_row("session_link", link_id)
         self.assertEqual([r["role"] for r in traced["records"]], ["aircraft_key_start", "aircraft_key_end"])
         self.assertEqual(traced["missing"], [{"ground": "group_key", "side": "device", "reason": "session_key_differs"}])
+
+    def test_in_rollback_mode_an_open_trace_does_not_block_a_load_and_sees_it(self):
+        # issue #106: a trace kept open held a read lock that blocked loads into the COMMON DB
+        c = self.common
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        self.analyse()
+        tracer = self.tracer()
+        record_id = self.record_ids()["r1"]
+        self.assertEqual(tracer.trace(record_id)["analysis"]["source_record_id"], "r1")
+        c.db.execute("PRAGMA busy_timeout = 0").fetchall()
+        c.sample(run, c.record(run, "r2", "ios"), 11.0)                 # not blocked by the open trace
+        with self.assertRaises(AnalysisError) as raised:
+            tracer.trace(record_id)
+        self.assertEqual(raised.exception.code, "INPUT_READ_FAILED")
 
     def test_a_change_only_in_the_wal_after_the_analysis_is_refused(self):
         # issue #93: the DB file is unchanged, the commit is only in the -wal
