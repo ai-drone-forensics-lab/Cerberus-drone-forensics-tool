@@ -1481,6 +1481,23 @@ class RelativeClockTest(EngineCase):
         self.assertEqual(self.rows("SELECT group_key, rel_clock, rel_start_s, rel_end_s, duration_s FROM flight_session"),
                          [("M", None, None, None, None)])
 
+    def test_control_input_on_a_relative_clock_is_no_fact_of_a_utc_execution(self):
+        # issue #85: a UTC execution span and control input with seconds alone stopped the run with a TypeError
+        c = self.common
+        run = c.run("run-android")
+        for name, utc_s in (("s0", 100.0), ("s1", 110.0)):
+            c.record(run, name, "android")
+            c.sample(run, name, utc_s, key="F", lat=37.0, lon=127.0)
+        c.record(run, "fly", "android")
+        c.control(run, "fly", 102.0, event_role="action", action="TAKEOFF")
+        self.rel(run, "rc", 5.0, platform="android")
+        c.control(run, "rc", event_role="control_input", role="Rc", stick=(1.0, 0.0, 0.0, 0.0))
+        self.analyse()
+        facts = json.loads(self.rows("SELECT confirmed_facts FROM action")[0][0])
+        self.assertNotIn("control_input", facts)
+        self.assertEqual(json.loads(self.rows("SELECT value FROM event WHERE event_type = 'control_input'")[0][0])
+                         ["until_rel_s"], 5.0)
+
     def test_states_and_control_input_follow_one_relative_clock(self):
         c = self.common
         run = c.run("run-aircraft")
