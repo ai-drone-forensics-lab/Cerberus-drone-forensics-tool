@@ -4,9 +4,11 @@ from functools import lru_cache
 import json
 from pathlib import Path
 
-VERSION = "fimi.semantic.android-box.v1"
+VERSION = "fimi.semantic.android-box.v2"
 APK_SHA256 = "3e8e8af37ca8934a20fa697e58c28eecb3ad226ef45282570eeeca8dd1d36093"
 _MODES = {1:"NORMAL",2:"AUTO_TAKE_OFF",3:"AUTO_LANDING",7:"AUTO_RETURN",11:"FOLLOW"}
+_ANDROID_EMERGENCY = {8:("EMERGENCY_RETURN","VCM_EMERGENCY_RTH","DISCONNECT_RETURN_HOME"),
+                      9:("EMERGENCY_LANDING","VCM_EMERGENCY_LANDING","LOW_POWER_RETURN_HOME")}
 _PHASES = {1:"GROUND",2:"TAKE_OFF",3:"AIRBORNE",4:"LANDING"}
 _ANDROID_PROFILES = frozenset("fimi.x8_se_2022_v2.android."+p for p in ("playback","playback_mapped","playback_encrypted"))
 _BOX_PROFILE = "fimi.x8_se_2022_v2.aircraft.blackbox"
@@ -39,20 +41,24 @@ def source_interpretation(row, observation):
     if scope is None or layout != (_HEART if scope=="android" else _BOX_NAV):
         return None
     common=observation["common_field"]
+    modes = _MODES if scope=="box" else {**_MODES, **{k:v[0] for k,v in _ANDROID_EMERGENCY.items()}}
     field,values = {
-        "flight_mode":("ctrlModel" if scope=="android" else "task_mode",_MODES),
+        "flight_mode":("ctrlModel" if scope=="android" else "task_mode",modes),
         "flight_state":("flightPhase" if scope=="android" else "flight_phase",_PHASES),
     }.get(common,(None,{}))
     if field is None or not _scalar(observation,field) or observation["raw_value"] not in values:
         return None
     # BOX phase timings differ from app phase timings. Keep a separate enum and
     # explicitly mark reference/correlation support rather than SDK verification.
-    return {"version":VERSION,"code":observation["raw_value"],"label":values[observation["raw_value"]],
+    emergency = _ANDROID_EMERGENCY.get(observation["raw_value"]) if scope=="android" and common=="flight_mode" else None
+    extra = ({"native_label":emergency[1],"ui_wording_candidate":emergency[2],
+              "ui_wording_is_protocol_name":False} if emergency else {})
+    return {"version":VERSION,"code":observation["raw_value"],"label":values[observation["raw_value"]], **extra,
             "status":"reference_app_supported" if scope=="android" else "cross_source_supported",
             "scope":scope+"_reported_state_profile_revision_1",
             "enum":("AndroidFcHeart" if scope=="android" else "BoxNavigation")+"."+common,
             "assertion":"reported_state_code_meaning",
-            "evidence":{"apk_sha256":APK_SHA256,"methods":["h6/u2.t,toString","d6/b","p6/c.W,f","i1/n.s,x","i1/m.g0"],
+            "evidence":{"apk_sha256":APK_SHA256,"methods":["h6/u2.t,toString","d6/b","p6/c.W,f","i1/n.s,x","i1/m.g0","z5/m.<clinit>","i1/f:Enum.ordinal->g6/f.P2"],
                         "review":"ANDROID_BOX_SEMANTICS.md"}}
 
 
@@ -103,22 +109,35 @@ def tracking_assessment(row, observation):
                else {1:"TARGET_ACQUIRED",20:"TARGET_NOT_ACQUIRED"}).get(code)
     return {"version":VERSION,"code":code,"status":"unconfirmed",
             "candidate_label":candidate,"assertion":"scenario_hypothesis_only",
-            "reason":"BOX internal state enum and applicability not independently recovered",
+            "reason":"BOX internal state enum not recovered; SDK FollowCVErrorCode raw domain 0..12,255 excludes BOX code20",
             "not_proven":["active_follow_mode","target_identity","physical_target_loss","request_actor"],
             "evidence":{"document":"fimi.md","sha256":"97363e1ab9a4e1364cd406b12eaca87d1133560ada8152e98115fb154c57459a",
                         "source_field":field}}
 
 
 def assess_height(row, result):
-    """An SDK float decoder and cross-source agreement cannot alone grant a datum."""
-    if (_scope(row)!="android" or result["table"]!="time_position"
-            or row["record_ref"]["structure"].get("record_structure")!="playback / 0C:02 / FcSportState"
-            or "height_m" not in result["quality"]):
+    """Separate the three mobile height fields; none grants an origin by its name."""
+    platform=row["platform"]
+    profiles={"fimi.x8_se_2022_v2."+p+"."+kind for p in ("android","ios")
+              for kind in ("playback","playback_mapped","playback_encrypted","additional_log","additional_log_encrypted")}
+    fields={"playback / 0C:02 / FcSportState":("height","reported_aircraft_height"),
+            "fc / 0A:31 / 64B":("baro_alt","barometric_height"),
+            "fc / 0A:32 / 104B":("gnss_alt","gnss_height")}
+    source=fields.get(row["record_ref"]["structure"].get("record_structure"))
+    if (platform not in ("android","ios") or row["profile_revision"]!="1"
+            or row["profile_id"] not in profiles or source is None
+            or result["table"]!="time_position" or "height_m" not in result["quality"]):
         return
+    field,kind=source
     q=result["quality"]["height_m"]
+    evidence=({"apk_sha256":APK_SHA256,"methods":["h6/x2.s,n,toString"]}
+              if platform=="android" else {"sdk_sha256":"6e37eeda400ee565f9c5adaf41970b97b225dc30fbb14e7e9c6b9ea09caa458d",
+                                         "field_descriptor":"FCStatusMessage0x02.height@0x12d18c"})
+    if field!="height":
+        evidence={"source":"reviewed_native_field_layout","source_field":field}
     # Copy rather than mutate a context shared with another projected column.
     result["quality"]["height_m"]={**q,"context":{**q.get("context",{}),"fimi_height_assessment":{
-        "version":VERSION,"reported_field":"height","unit":"m",
+        "version":VERSION,"reported_field":field,"height_kind":kind,"unit":"m",
         "origin_status":"as_explicit_physical_evidence" if result["values"].get("height_ref")=="takeoff_relative" else "unconfirmed",
-        "assessment":"float decoding and metre-scale agreement do not establish takeoff or MSL origin",
-        "evidence":{"apk_sha256":APK_SHA256,"methods":["h6/x2.s,n,toString"]}}}}
+        "assessment":"field kind, float decoding and metre-scale agreement do not establish takeoff or MSL origin",
+        "evidence":evidence}}}

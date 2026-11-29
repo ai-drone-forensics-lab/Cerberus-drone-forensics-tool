@@ -13,7 +13,7 @@ The elapsed counter remains on its verified source clock; a session's UTC bounds
 do not establish an individual response's UTC time.
 
 Numeric codes remain with their field locations. For the reviewed iOS FcHeart
-profile, loader v4 adds independently checked reference-SDK mode/phase labels
+profile, loader v5 adds independently checked reference-SDK mode/phase labels
 to quality context; see [the codebook](VERIFIED_SEMANTICS.md). This is the
 meaning of a reported code in that SDK, not proof of a request or physical event.
 Other task, substate, navigation, tracking and unsupported-profile codes have no
@@ -56,7 +56,7 @@ v0.5.0 does not consume this context, so its generic event meaning remains unkno
 No request, execution, actor, crash or tracking-loss event is synthesized here.
 
 
-## Android/BOX reference candidates (loader v4)
+## Android/BOX reference candidates (loader v5)
 
 See [the separate evidence review](ANDROID_BOX_SEMANTICS.md). Android mode/phase
 labels have status reference_app_supported; BOX equivalents have the distinct
@@ -66,3 +66,10 @@ No condition evaluation or displayed-warning claim is made. Tracking candidate
 labels stay under fimi_tracking_assessment/status=unconfirmed and are not decoded
 state meanings. Android height remains unknown unless explicit independent
 physical evidence supplies its origin. These annotations create no actions.
+
+
+Codebook v2 adds independently recovered Android X8Task emergency enum labels,
+with native enum names separate from UI wording. This does not establish a BOX
+emergency code's applicability or an actual emergency event. Mobile height
+assessment covers both platforms and distinguishes playback/barometric/GNSS
+fields while preserving unknown origins. See REMAINING_PLUGIN_EVIDENCE.md.

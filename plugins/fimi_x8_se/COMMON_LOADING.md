@@ -15,11 +15,11 @@ The Common rows preserve source locations, value bases, reported-home observatio
 
 ## Projection version and existing cases
 
-Loader `fimi.common.v4` records its version in each run's handoff metadata and in
-its processing request. Completed v1/v2/v3 jobs cannot be adopted as v4 completion:
-v4 adds Android/BOX reference meanings and conditional warning candidates to quality context. Use the processing
+Loader `fimi.common.v5` records its version in each run's handoff metadata and in
+its processing request. Completed v1/v2/v3/v4 jobs cannot be adopted as v5 completion:
+v5 adds Android/BOX reference meanings and conditional warning candidates to quality context. Use the processing
 pipeline's replacement flow or a fresh case/evidence snapshot. Directly loading
-v4 alongside old runs leaves both publications visible to analysis.
+v5 alongside old runs leaves both publications visible to analysis.
 The BOX v2 navigation and clock rules are unchanged.
 See [BOX navigation](README.md#box-navigation-and-receipt-clock-extent-130) and
 [verified code meanings](VERIFIED_SEMANTICS.md).

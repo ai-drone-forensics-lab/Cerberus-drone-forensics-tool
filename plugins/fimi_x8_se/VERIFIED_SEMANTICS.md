@@ -1,6 +1,6 @@
 # Verified FIMI reference-SDK semantics
 
-Loader: `fimi.common.v4` (iOS codebook unchanged). Codebook: `fimi.semantic.ios-fc-heart.v1`.
+Loader: `fimi.common.v5` (iOS codebook unchanged). Codebook: `fimi.semantic.ios-fc-heart.v1`.
 
 ## Evidence checked
 
