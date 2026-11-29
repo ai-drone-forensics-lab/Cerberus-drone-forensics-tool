@@ -8,7 +8,11 @@ A stream is the usable records of the session that share a kind of position (GNS
 observation role, the role of the time_position row the record's position comes from (step 2), and a timeline:
 UTC, or one relative clock (step 1) for records that have no UTC time. The track is drawn from one GNSS stream:
 a UTC stream before a relative one, then the one with the most records (by role name when equal, a role-less
-stream last). A source may write its position in several streams, an app log, a flight file and a camera log for
+stream last). Streams equal in all that are put in order by what they hold: their points in order on their own
+timeline (stretch, time, position, place in the file), compared as values only. The name of a relative clock
+carries the input and file references a registration gives (step 1), so the same evidence registered again would
+otherwise rank its streams, and draw its track, another way (issue #129); the name only parts streams of the same
+points. A source may write its position in several streams, an app log, a flight file and a camera log for
 one; they are not mixed, and two clocks are never mixed. A local (VIO) stream is never drawn: a session without a
 usable GNSS stream has no track. Every stream not drawn, the VIO ones included, is listed in bounds.other_streams
 with its kind, role, record count and, for a relative one, its clock, GNSS ones first, so a reader sees what the
@@ -48,7 +52,10 @@ The takeoff point is the track record nearest in time to the takeoff of the sess
 air after one on the ground; the landing point is the one nearest to its landing, the first record on the ground
 after the flight. A record more than TRANSITION_POINT_S away is not taken, so a session without the transition
 (no on_ground records), or without a track record that close, has no point. On a relative clock the transition's
-record must lie on the track's clock, and only points of its stretch are compared.
+record must lie on the track's clock, and only points of its stretch are compared. flight_session.takeoff_record_id
+and landing_record_id hold these points, not the transitions: the takeoff and landing records are in
+flight_session.boundary, and a transition with no point near it on the track's timeline leaves its column empty.
+On a UTC track that is also so when the transition's record has no UTC time (issue #129).
 """
 
 import bisect
@@ -60,7 +67,7 @@ from .position import GNSS, VIO
 from .records import UTC, Rec, order_key
 from .sessions import Session
 
-RULE_VERSION = "0.10.0"
+RULE_VERSION = "0.11.0"
 MAX_GAP_S = 5.0
 TRANSITION_POINT_S = 1.0
 EARTH_RADIUS_M = 6_371_000.0
@@ -115,20 +122,34 @@ class Stream:
     timeline: str | None = None     # utc, or the relative clock the stream's times are on
 
 
+def _content(records: list[Rec]) -> list[tuple]:
+    """What a stream holds, as COMMON gives it: its points in order on their own timeline (stretch, time, position,
+    place in the file). No id of an input, a file or a record is in it, so two registrations of one evidence give
+    the same content. It only puts streams in a fixed order; no time or place of two streams is compared for meaning."""
+    def number(value: float | int | None) -> tuple[bool, float | int]:
+        return value is None, 0 if value is None else value
+
+    return sorted((rec.rel_seg, rec.at, *(number(value) for value in (p.lat, p.lon, p.x_m, p.y_m, p.alt_m)),
+                   number(rec.order)) for rec in records for p in (rec.position,))
+
+
 def track_stream(members: list[Rec]) -> Stream:
     """The GNSS stream a session's track is drawn from, and the streams it is preferred to. A stream on UTC goes
-    before one on a relative clock; streams of two clocks are two streams."""
-    counts = Counter((rec.position.pos_kind, _role(rec), timeline(rec)) for rec in members
-                     if any(_usable(rec, kind) for kind in KIND_ORDER))
-    ranked = sorted(counts, key=lambda stream: (KIND_ORDER.index(stream[0]), stream[2] != UTC, -counts[stream],
-                                                stream[1] is None, stream[1] or "", stream[2]))
+    before one on a relative clock; streams of two clocks are two streams. Streams equal in kind, timeline, count
+    and role go by their content, and by name only when that is the same too (issue #129)."""
+    streams: dict[tuple, list[Rec]] = {}
+    for rec in members:
+        if any(_usable(rec, kind) for kind in KIND_ORDER):
+            streams.setdefault((rec.position.pos_kind, _role(rec), timeline(rec)), []).append(rec)
+    ranked = sorted(streams, key=lambda stream: (KIND_ORDER.index(stream[0]), stream[2] != UTC, -len(streams[stream]),
+                                                 stream[1] is None, stream[1] or "", _content(streams[stream]),
+                                                 stream[2]))
     if not ranked or ranked[0][0] != GNSS:
         return Stream(None, None, [], [])
     kind, role, line = ranked[0]
-    records = [rec for rec in members if _usable(rec, kind) and _role(rec) == role and timeline(rec) == line]
-    others = [{"pos_kind": k, "observation_role": r, "records": counts[(k, r, t)],
+    others = [{"pos_kind": k, "observation_role": r, "records": len(streams[(k, r, t)]),
                **({} if t == UTC else {"relative_clock": t})} for k, r, t in ranked[1:]]
-    return Stream(kind, role, records, others, line)
+    return Stream(kind, role, streams[ranked[0]], others, line)
 
 
 def _transition_point(samples: list[Rec], times: list[float], at: float | None) -> Rec | None:
