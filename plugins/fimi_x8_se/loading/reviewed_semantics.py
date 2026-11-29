@@ -1,0 +1,124 @@
+"""Reviewed Android definitions and explicitly limited BOX interpretations."""
+from copy import deepcopy
+from functools import lru_cache
+import json
+from pathlib import Path
+
+VERSION = "fimi.semantic.android-box.v1"
+APK_SHA256 = "3e8e8af37ca8934a20fa697e58c28eecb3ad226ef45282570eeeca8dd1d36093"
+_MODES = {1:"NORMAL",2:"AUTO_TAKE_OFF",3:"AUTO_LANDING",7:"AUTO_RETURN",11:"FOLLOW"}
+_PHASES = {1:"GROUND",2:"TAKE_OFF",3:"AIRBORNE",4:"LANDING"}
+_ANDROID_PROFILES = frozenset("fimi.x8_se_2022_v2.android."+p for p in ("playback","playback_mapped","playback_encrypted"))
+_BOX_PROFILE = "fimi.x8_se_2022_v2.aircraft.blackbox"
+_BOX_NAV = "BOX / 0x0A / 431B"
+_HEART = "playback / 0C:01 / FcHeart"
+
+
+def _scope(row):
+    if row["profile_revision"] != "1":
+        return None
+    profile = row["profile_id"]
+    if row["platform"]=="android" and profile in _ANDROID_PROFILES:
+        return "android"
+    if row["platform"]=="aircraft" and profile==_BOX_PROFILE:
+        return "box"
+    return None
+
+
+def _scalar(observation, field):
+    values=observation["source_fields"];code=observation["raw_value"]
+    return (type(code) is int and observation["raw_value_encoding"]=="native"
+            and len(values)==1 and values[0]["field_path"]==field
+            and values[0].get("value_encoding")=="native"
+            and type(values[0].get("value")) is int and values[0]["value"]==code)
+
+
+def source_interpretation(row, observation):
+    """State labels never grant a request, actor or a physical event."""
+    scope=_scope(row);layout=row["record_ref"]["structure"].get("record_structure")
+    if scope is None or layout != (_HEART if scope=="android" else _BOX_NAV):
+        return None
+    common=observation["common_field"]
+    field,values = {
+        "flight_mode":("ctrlModel" if scope=="android" else "task_mode",_MODES),
+        "flight_state":("flightPhase" if scope=="android" else "flight_phase",_PHASES),
+    }.get(common,(None,{}))
+    if field is None or not _scalar(observation,field) or observation["raw_value"] not in values:
+        return None
+    # BOX phase timings differ from app phase timings. Keep a separate enum and
+    # explicitly mark reference/correlation support rather than SDK verification.
+    return {"version":VERSION,"code":observation["raw_value"],"label":values[observation["raw_value"]],
+            "status":"reference_app_supported" if scope=="android" else "cross_source_supported",
+            "scope":scope+"_reported_state_profile_revision_1",
+            "enum":("AndroidFcHeart" if scope=="android" else "BoxNavigation")+"."+common,
+            "assertion":"reported_state_code_meaning",
+            "evidence":{"apk_sha256":APK_SHA256,"methods":["h6/u2.t,toString","d6/b","p6/c.W,f","i1/n.s,x","i1/m.g0"],
+                        "review":"ANDROID_BOX_SEMANTICS.md"}}
+
+
+@lru_cache(maxsize=1)
+def _alarm_reference():
+    return json.loads(Path(__file__).with_name("alarm_reference.json").read_text(encoding="utf-8"))
+
+
+def warning_interpretation(row, observation):
+    scope=_scope(row);layout=row["record_ref"]["structure"].get("record_structure")
+    if (scope is None or observation["common_field"]!="warning_event"
+            or layout!=(_BOX_NAV if scope=="box" else "playback / 0C:04 / FcErrCode")):
+        return None
+    values=observation["raw_value"];fields=observation["source_fields"]
+    expected=[("FCS-" if scope=="box" else "code")+g for g in "ABCD"]
+    if (observation["raw_value_encoding"]!="native" or not isinstance(values,list) or len(values)!=4
+            or [v["field_path"] for v in fields]!=expected
+            or any(type(v) is not int or not 0<=v<2**32 for v in values)
+            or any(v.get("value_encoding")!="native" or type(v.get("value")) is not int or v["value"]!=raw
+                   for v,raw in zip(fields,values))):
+        return None
+    reference=_alarm_reference();active=[]
+    for group,mask in zip("ABCD",values):
+        for bit in range(32):
+            if mask & (1<<bit):
+                definitions=[deepcopy(v) for v in reference["configs"]
+                             if v["definition"]["GroupID"]=="FCS-"+group and v["definition"]["OffsetBit"]==bit]
+                active.append({"code":f"FCS-{group}{bit}","group":"FCS-"+group,"bit":bit,
+                               "status":"reference_candidates" if definitions else "undefined_in_reference",
+                               "definitions":definitions})
+    return {"version":reference["version"],"scope":scope+"_FCS_bitmask_profile_revision_1",
+            "status":"reference_app_definitions","raw_masks":values.copy(),"active_bits":active,
+            "displayed_warning":"unconfirmed","condition_evaluation":"not_performed",
+            "evidence":{"apk_sha256":reference["apk_sha256"],"alarms_sha256":reference["alarms_sha256"],
+                        "en_sha256":reference["en_sha256"],"artifacts":["assets/Alarms.json","assets/en.txt"]}}
+
+
+def tracking_assessment(row, observation):
+    """Keep reviewed scenario hypotheses separate from decoded enum meanings."""
+    if (_scope(row)!="box" or row["record_ref"]["structure"].get("record_structure")!=_BOX_NAV):
+        return None
+    common=observation["common_field"]
+    field={"tracking_state":"ai_vision_on","target_detection_state":"trk_status"}.get(common)
+    if field is None or not _scalar(observation,field):
+        return None
+    code=observation["raw_value"]
+    candidate=({0:"AI_VISION_DISABLED",1:"AI_VISION_ENABLED"} if common=="tracking_state"
+               else {1:"TARGET_ACQUIRED",20:"TARGET_NOT_ACQUIRED"}).get(code)
+    return {"version":VERSION,"code":code,"status":"unconfirmed",
+            "candidate_label":candidate,"assertion":"scenario_hypothesis_only",
+            "reason":"BOX internal state enum and applicability not independently recovered",
+            "not_proven":["active_follow_mode","target_identity","physical_target_loss","request_actor"],
+            "evidence":{"document":"fimi.md","sha256":"97363e1ab9a4e1364cd406b12eaca87d1133560ada8152e98115fb154c57459a",
+                        "source_field":field}}
+
+
+def assess_height(row, result):
+    """An SDK float decoder and cross-source agreement cannot alone grant a datum."""
+    if (_scope(row)!="android" or result["table"]!="time_position"
+            or row["record_ref"]["structure"].get("record_structure")!="playback / 0C:02 / FcSportState"
+            or "height_m" not in result["quality"]):
+        return
+    q=result["quality"]["height_m"]
+    # Copy rather than mutate a context shared with another projected column.
+    result["quality"]["height_m"]={**q,"context":{**q.get("context",{}),"fimi_height_assessment":{
+        "version":VERSION,"reported_field":"height","unit":"m",
+        "origin_status":"as_explicit_physical_evidence" if result["values"].get("height_ref")=="takeoff_relative" else "unconfirmed",
+        "assessment":"float decoding and metre-scale agreement do not establish takeoff or MSL origin",
+        "evidence":{"apk_sha256":APK_SHA256,"methods":["h6/x2.s,n,toString"]}}}}

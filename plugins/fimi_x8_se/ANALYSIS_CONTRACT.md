@@ -12,9 +12,12 @@ Do not generate a request or action to complete a chain that the sources lack.
 The elapsed counter remains on its verified source clock; a session's UTC bounds
 do not establish an individual response's UTC time.
 
-The numeric flight mode, task, phase, substate, navigation and tracking codes are
-retained with their field locations. Their names alone do not prove the meaning
-of each code. `takeoff_phase_bits` is retained in the parsed snapshot and is not
+Numeric codes remain with their field locations. For the reviewed iOS FcHeart
+profile, loader v4 adds independently checked reference-SDK mode/phase labels
+to quality context; see [the codebook](VERIFIED_SEMANTICS.md). This is the
+meaning of a reported code in that SDK, not proof of a request or physical event.
+Other task, substate, navigation, tracking and unsupported-profile codes have no
+confirmed label merely because their numbers match. `takeoff_phase_bits` is retained in the parsed snapshot and is not
 promoted to `flight_action`, including a zero byte. RC input intervals do not
 identify button commands or a natural person.
 
@@ -40,3 +43,26 @@ Log key boundaries are not takeoff/landing. Relative times from different clock
 scopes are not interchangeable. Linked aircraft/device sessions are not proof
 of a particular person's control. Real-event accuracy requires independent
 flight/control recordings in addition to DB integrity and repeatability checks.
+
+
+## Reference interpretation delivery
+
+`quality_json.<column>.context.fimi_interpretation` carries a scoped codebook
+version, original integer code, label, reference status, SDK SHA-256 and file
+offsets. The original Common column, quality status and source_refs stay intact.
+The loader derives this context from its reviewed codebook after validating the
+source field, not from labels asserted by a normalized artifact. Existing Analysis
+v0.5.0 does not consume this context, so its generic event meaning remains unknown.
+No request, execution, actor, crash or tracking-loss event is synthesized here.
+
+
+## Android/BOX reference candidates (loader v4)
+
+See [the separate evidence review](ANDROID_BOX_SEMANTICS.md). Android mode/phase
+labels have status reference_app_supported; BOX equivalents have the distinct
+cross_source_supported status and retain their source-specific transition times.
+FCS bit interpretations preserve conditional APK definitions and undefined bits.
+No condition evaluation or displayed-warning claim is made. Tracking candidate
+labels stay under fimi_tracking_assessment/status=unconfirmed and are not decoded
+state meanings. Android height remains unknown unless explicit independent
+physical evidence supplies its origin. These annotations create no actions.

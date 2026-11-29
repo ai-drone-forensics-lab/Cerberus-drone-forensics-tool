@@ -1,0 +1,1905 @@
+{
+  "version": "fimi.alarm-reference.android-1.0.44.v1",
+  "apk_sha256": "3e8e8af37ca8934a20fa697e58c28eecb3ad226ef45282570eeeca8dd1d36093",
+  "alarms_sha256": "36611c4cb45c6a01dfb536833ce5286b21b3087adaebecfac3fd030e36d5247f",
+  "en_sha256": "efa85ee3e0297c47f6a5c91c3ecc281437335a18cabd911eedabdaca219c1301",
+  "configs": [
+    {
+      "config_index": 0,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 0,
+        "Severity": 2,
+        "Text": 10,
+        "Speak": 10,
+        "Vibrate": true,
+        "Label": "GPS",
+        "IsInFlight": true
+      },
+      "text_en": "GPS anomaly, please land as soon as possible and try to restart the aircraft."
+    },
+    {
+      "config_index": 1,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 0,
+        "Severity": 2,
+        "Text": 11,
+        "Speak": 12,
+        "Label": "GPS",
+        "IsInFlight": false
+      },
+      "text_en": "GPS anomaly, please restart the aircraft. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 2,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 1,
+        "Severity": 1,
+        "Text": 20,
+        "IsInFlight": false
+      },
+      "text_en": "Motor load detection failure, please check if the propellers are installed correctly."
+    },
+    {
+      "config_index": 3,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 2,
+        "Severity": 2,
+        "Text": 30,
+        "Label": "Compass",
+        "IsInFlight": true
+      },
+      "text_en": "Compass anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 4,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 2,
+        "Severity": 2,
+        "Text": 31,
+        "Label": "Compass",
+        "IsInFlight": false
+      },
+      "text_en": "Compass anomaly, please restart the aircraft. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 5,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 3,
+        "Severity": 2,
+        "Text": 40,
+        "Label": "Compass",
+        "IsInFlight": true,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-A",
+            "OffsetBit": 2,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "Compass anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 6,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 3,
+        "Severity": 2,
+        "Text": 41,
+        "Label": "Compass",
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-A",
+            "OffsetBit": 2,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "Compass anomaly, please restart the aircraft. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 7,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 4,
+        "Severity": 2,
+        "Text": 50,
+        "Label": "IMU",
+        "IsInFlight": true
+      },
+      "text_en": "Accelerometer anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 8,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 4,
+        "Severity": 2,
+        "Text": 51,
+        "Label": "IMU",
+        "IsInFlight": false
+      },
+      "text_en": "Accelerometer anomaly, please restart the aircraft. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 9,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 5,
+        "Severity": 2,
+        "Text": 60,
+        "Label": "IMU",
+        "IsInFlight": true
+      },
+      "text_en": "Gyroscope anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 10,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 5,
+        "Severity": 2,
+        "Text": 61,
+        "Label": "IMU",
+        "IsInFlight": false
+      },
+      "text_en": "Gyroscope anomaly, please restart the aircraft. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 11,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 6,
+        "Severity": 2,
+        "Text": 70,
+        "IsInFlight": true
+      },
+      "text_en": "Barometer anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 12,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 6,
+        "Severity": 2,
+        "Text": 71,
+        "IsInFlight": false
+      },
+      "text_en": "Barometer anomaly, please restart the aircraft. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 13,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 7,
+        "Severity": 2,
+        "Text": 80,
+        "Speak": 83,
+        "Vibrate": true,
+        "Label": "BAT",
+        "IsInFlight": true
+      },
+      "text_en": "Battery anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 14,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 7,
+        "Severity": 2,
+        "Text": 81,
+        "Speak": 82,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery anomaly, restart the aircraft. If the issue persists, contact after-sales support."
+    },
+    {
+      "config_index": 15,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 8,
+        "Severity": 1,
+        "Text": 90,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Non-original battery detected. For flight safety, please replace the battery."
+    },
+    {
+      "config_index": 16,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 9,
+        "Severity": 2,
+        "Text": 100,
+        "IsInFlight": false
+      },
+      "text_en": "System initialization anomaly, please restart the aircraft."
+    },
+    {
+      "config_index": 17,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 10,
+        "Severity": 2,
+        "Text": 110,
+        "Speak": 112,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Optical flow anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 18,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 10,
+        "Severity": 2,
+        "Text": 111,
+        "IsInFlight": false
+      },
+      "text_en": "Optical flow anomaly, restart the aircraft. If the issue persists, contact after-sales support."
+    },
+    {
+      "config_index": 19,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 11,
+        "Severity": 1,
+        "Text": 120,
+        "IsInFlight": true
+      },
+      "text_en": "Poor ground texture, affecting flight stability. Fly in areas with high texture brightness."
+    },
+    {
+      "config_index": 20,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 11,
+        "Severity": 1,
+        "Text": 121,
+        "IsInFlight": false
+      },
+      "text_en": "Fly in areas with distinct, high-brightness ground texture."
+    },
+    {
+      "config_index": 21,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 12,
+        "Severity": 1,
+        "Text": 130,
+        "IsInFlight": false
+      },
+      "text_en": "Remote controller in return-to-home mode, please flick the return-to-home switch left."
+    },
+    {
+      "config_index": 22,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 13,
+        "Severity": 1,
+        "Text": 140,
+        "IsInFlight": false
+      },
+      "text_en": "System initialization in progress."
+    },
+    {
+      "config_index": 23,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 15,
+        "Severity": 1,
+        "Text": 160,
+        "Label": "GC",
+        "IsInFlight": false
+      },
+      "text_en": "No camera detected. If the issue persists, contact after-sales support."
+    },
+    {
+      "config_index": 24,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 15,
+        "Severity": 1,
+        "Text": 161,
+        "Label": "GC",
+        "IsInFlight": true
+      },
+      "text_en": "No camera, please land and inspect."
+    },
+    {
+      "config_index": 25,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 16,
+        "Severity": 1,
+        "Text": 170,
+        "Speak": 170,
+        "IsInFlight": false
+      },
+      "text_en": "No-fly zone data anomaly, please upgrade the no-fly zone information."
+    },
+    {
+      "config_index": 26,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 17,
+        "Severity": 2,
+        "Text": 180,
+        "IsInFlight": true
+      },
+      "text_en": "Sensor temperature too high, please land as soon as possible."
+    },
+    {
+      "config_index": 27,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 17,
+        "Severity": 1,
+        "Text": 181,
+        "IsInFlight": false
+      },
+      "text_en": "Sensor temperature too high, please power off and cool down."
+    },
+    {
+      "config_index": 28,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 18,
+        "Severity": 1,
+        "Text": 190,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery upgrade failed, please retry the upgrade."
+    },
+    {
+      "config_index": 29,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 19,
+        "Severity": 1,
+        "Text": 200,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery update failed, please return for maintenance."
+    },
+    {
+      "config_index": 30,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 20,
+        "Severity": 1,
+        "Text": 210,
+        "IsInFlight": true
+      },
+      "text_en": "Compass interference detected, please fly away from tall buildings and interference sources like mountains."
+    },
+    {
+      "config_index": 31,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 20,
+        "Severity": 1,
+        "Text": 211,
+        "IsInFlight": false
+      },
+      "text_en": "Compass interference detected, please change takeoff location or calibrate."
+    },
+    {
+      "config_index": 32,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 24,
+        "Severity": 2,
+        "Text": 220,
+        "Speak": 220,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Sensor temperature data anomaly, try restarting the aircraft. If the issue persists, contact after-sales support."
+    },
+    {
+      "config_index": 33,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 24,
+        "Severity": 2,
+        "Text": 221,
+        "IsInFlight": false
+      },
+      "text_en": "Sensor temperature data anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 34,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 25,
+        "Severity": 2,
+        "Text": 230,
+        "Speak": 232,
+        "Vibrate": true,
+        "Label": "BAT",
+        "IsInFlight": true
+      },
+      "text_en": "Voltage too low, excessive discharge can damage the battery, please land promptly."
+    },
+    {
+      "config_index": 35,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 25,
+        "Severity": 1,
+        "Text": 231,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery voltage too low, please charge as soon as possible."
+    },
+    {
+      "config_index": 36,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 26,
+        "Severity": 2,
+        "Text": 240,
+        "Speak": 242,
+        "Vibrate": true,
+        "Label": "BAT",
+        "IsInFlight": true
+      },
+      "text_en": "Battery damaged, please land as soon as possible."
+    },
+    {
+      "config_index": 37,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 26,
+        "Severity": 1,
+        "Text": 241,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery damaged, cannot continue to use."
+    },
+    {
+      "config_index": 38,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 27,
+        "Severity": 1,
+        "Text": 250,
+        "IsInFlight": false
+      },
+      "text_en": "Battery temperature is low, and the battery level is below 80%. Please charge or preheat."
+    },
+    {
+      "config_index": 39,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 28,
+        "Severity": 2,
+        "Text": 260,
+        "Speak": 263,
+        "Vibrate": true,
+        "Label": "BAT",
+        "IsInFlight": true
+      },
+      "text_en": "Battery communication anomaly, please land and inspect."
+    },
+    {
+      "config_index": 40,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 28,
+        "Severity": 2,
+        "Text": 261,
+        "Speak": 262,
+        "Vibrate": true,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery communication anomaly, check if the battery is properly installed, and connectors are oxidized. Reinstall the battery. If the issue persists, contact after-sales support."
+    },
+    {
+      "config_index": 41,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 29,
+        "Severity": 1,
+        "Text": 270,
+        "IsInFlight": true
+      },
+      "text_en": "No-fly zone data anomaly, fly with caution."
+    },
+    {
+      "config_index": 42,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 29,
+        "Severity": 1,
+        "Text": 271,
+        "IsInFlight": false
+      },
+      "text_en": "No-fly zone data anomaly, fly with caution."
+    },
+    {
+      "config_index": 43,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 30,
+        "Severity": 1,
+        "Text": 280,
+        "IsInFlight": true
+      },
+      "text_en": "Barometer temperature anomaly, fly with caution."
+    },
+    {
+      "config_index": 44,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 30,
+        "Severity": 1,
+        "Text": 281,
+        "IsInFlight": false
+      },
+      "text_en": "Barometer temperature anomaly, try restarting the aircraft. If the issue persists, contact after-sales support."
+    },
+    {
+      "config_index": 45,
+      "definition": {
+        "GroupID": "FCS-A",
+        "OffsetBit": 31,
+        "Severity": 1,
+        "Text": 290,
+        "IsInFlight": false
+      },
+      "text_en": "Unable to generate logs, please restart the aircraft."
+    },
+    {
+      "config_index": 46,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 0,
+        "Severity": 1,
+        "Text": 300,
+        "IsInFlight": true
+      },
+      "text_en": "Poor GPS signal, fly in open areas."
+    },
+    {
+      "config_index": 47,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 0,
+        "Severity": 1,
+        "Text": 301,
+        "IsInFlight": false
+      },
+      "text_en": "Still acquiring satellites, not yet in GPS mode. Please take off cautiously."
+    },
+    {
+      "config_index": 48,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 1,
+        "Severity": 2,
+        "Text": 310,
+        "Label": "Compass",
+        "IsInFlight": true
+      },
+      "text_en": "Compass anomaly, please land and calibrate."
+    },
+    {
+      "config_index": 49,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 1,
+        "Severity": 1,
+        "Text": 311,
+        "Label": "Compass",
+        "IsInFlight": false
+      },
+      "text_en": "Compass calibration required."
+    },
+    {
+      "config_index": 50,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 2,
+        "Severity": 2,
+        "Text": 320,
+        "Label": "IMU",
+        "IsInFlight": false
+      },
+      "text_en": "Accelerometer calibration anomaly, please restart the aircraft. If the issue persists, contact after-sales support."
+    },
+    {
+      "config_index": 51,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 3,
+        "Severity": 2,
+        "Text": 330,
+        "Label": "IMU",
+        "IsInFlight": false
+      },
+      "text_en": "Horizontal calibration anomaly, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 52,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 4,
+        "Severity": 2,
+        "Text": 340,
+        "Label": "IMU",
+        "IsInFlight": false
+      },
+      "text_en": "Gyroscope calibration anomaly, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 53,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 5,
+        "Severity": 1,
+        "Text": 350,
+        "IsInFlight": false
+      },
+      "text_en": "Drone not placed level, please steady and place it flat."
+    },
+    {
+      "config_index": 54,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 6,
+        "Severity": 1,
+        "Text": 360,
+        "Speak": 362,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Low battery level, please land as soon as possible."
+    },
+    {
+      "config_index": 55,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 6,
+        "Severity": 1,
+        "Text": 361,
+        "Speak": 361,
+        "IsInFlight": false
+      },
+      "text_en": "Low battery level, please charge as soon as possible."
+    },
+    {
+      "config_index": 56,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 7,
+        "Severity": 1,
+        "Text": 370,
+        "Speak": 370,
+        "Vibrate": true,
+        "IsInFlight": true,
+        "CtrlMode": [
+          {
+            "IsEqual": false,
+            "Value": 7
+          },
+          {
+            "IsEqual": false,
+            "Value": 8
+          }
+        ]
+      },
+      "text_en": "Battery will not have enough power for return, fly with caution."
+    },
+    {
+      "config_index": 57,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 7,
+        "Severity": 1,
+        "Text": 371,
+        "Speak": 371,
+        "Vibrate": true,
+        "IsInFlight": true,
+        "CtrlMode": [
+          {
+            "IsEqual": true,
+            "Value": 7
+          }
+        ]
+      },
+      "text_en": "Only enough battery for return, currently returning."
+    },
+    {
+      "config_index": 58,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 7,
+        "Severity": 1,
+        "Text": 371,
+        "Speak": 371,
+        "Vibrate": true,
+        "IsInFlight": true,
+        "CtrlMode": [
+          {
+            "IsEqual": true,
+            "Value": 8
+          }
+        ]
+      },
+      "text_en": "Only enough battery for return, currently returning."
+    },
+    {
+      "config_index": 59,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 8,
+        "Severity": 2,
+        "Text": 380,
+        "Speak": 382,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Low battery level, please land as soon as possible."
+    },
+    {
+      "config_index": 60,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 8,
+        "Severity": 2,
+        "Text": 381,
+        "Speak": 381,
+        "IsInFlight": false
+      },
+      "text_en": "Low battery level, please replace or charge."
+    },
+    {
+      "config_index": 61,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 9,
+        "Severity": 2,
+        "Text": 390,
+        "Speak": 392,
+        "IsInFlight": true
+      },
+      "text_en": "Battery temperature too high, please land as soon as possible."
+    },
+    {
+      "config_index": 62,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 9,
+        "Severity": 1,
+        "Text": 391,
+        "Speak": 391,
+        "IsInFlight": false
+      },
+      "text_en": "Battery temperature too high, please replace promptly."
+    },
+    {
+      "config_index": 63,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 10,
+        "Severity": 1,
+        "Text": 400,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Unstable battery voltage, use with caution."
+    },
+    {
+      "config_index": 64,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 11,
+        "Severity": 2,
+        "Text": 410,
+        "Speak": 411,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Voltage too low, overdischarge can cause permanent damage. Please land."
+    },
+    {
+      "config_index": 65,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 12,
+        "Severity": 1,
+        "Text": 420,
+        "Speak": 420,
+        "IsInFlight": true
+      },
+      "text_en": "Operating the joystick during return will change the flight path."
+    },
+    {
+      "config_index": 66,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 13,
+        "Severity": 2,
+        "Text": 430,
+        "IsInFlight": true
+      },
+      "text_en": "Ultrasonic sensor anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 67,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 13,
+        "Severity": 1,
+        "Text": 431,
+        "IsInFlight": false
+      },
+      "text_en": "Ultrasonic sensor anomaly, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 68,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 14,
+        "Severity": 2,
+        "Text": 440,
+        "IsInFlight": true
+      },
+      "text_en": "Optical flow camera anomaly, please land as soon as possible."
+    },
+    {
+      "config_index": 69,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 14,
+        "Severity": 1,
+        "Text": 441,
+        "IsInFlight": false
+      },
+      "text_en": "Optical flow anomaly, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 70,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 15,
+        "Severity": 2,
+        "Text": 450,
+        "Speak": 450,
+        "Vibrate": true,
+        "IsInFlight": true,
+        "FlightPhase": [
+          {
+            "IsEqual": false,
+            "Value": 4
+          }
+        ]
+      },
+      "text_en": "Battery critically low, fly with caution."
+    },
+    {
+      "config_index": 71,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 15,
+        "Severity": 2,
+        "Text": 451,
+        "Speak": 453,
+        "Vibrate": true,
+        "IsInFlight": true,
+        "FlightPhase": [
+          {
+            "IsEqual": true,
+            "Value": 4
+          }
+        ]
+      },
+      "text_en": "Battery critically low, auto-landing in progress."
+    },
+    {
+      "config_index": 72,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 15,
+        "Severity": 2,
+        "Text": 452,
+        "Speak": 452,
+        "IsInFlight": false
+      },
+      "text_en": "Battery low, please replace or recharge."
+    },
+    {
+      "config_index": 73,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 16,
+        "Severity": 2,
+        "Text": 460,
+        "Speak": 463,
+        "IsInFlight": true,
+        "FlightPhase": [
+          {
+            "IsEqual": false,
+            "Value": 4
+          }
+        ]
+      },
+      "text_en": "Insufficient power for descent, fly with caution."
+    },
+    {
+      "config_index": 74,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 16,
+        "Severity": 2,
+        "Text": 461,
+        "Speak": 462,
+        "IsInFlight": true,
+        "FlightPhase": [
+          {
+            "IsEqual": true,
+            "Value": 4
+          }
+        ]
+      },
+      "text_en": "Descending with minimal battery, currently landing."
+    },
+    {
+      "config_index": 75,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 17,
+        "Severity": 1,
+        "Text": 470,
+        "Label": "GC",
+        "IsInFlight": false
+      },
+      "text_en": "Gimbal anomaly, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 76,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 18,
+        "Severity": 1,
+        "Text": 480,
+        "Label": "GC",
+        "IsInFlight": true
+      },
+      "text_en": "Gimbal temperature too high, please turn off the drone to cool down."
+    },
+    {
+      "config_index": 77,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 18,
+        "Severity": 1,
+        "Text": 480,
+        "Label": "GC",
+        "IsInFlight": false
+      },
+      "text_en": "Gimbal temperature too high, please turn off the drone to cool down."
+    },
+    {
+      "config_index": 78,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 19,
+        "Severity": 1,
+        "Text": 490,
+        "Label": "GC",
+        "IsInFlight": false
+      },
+      "text_en": "Gimbal self-check failed, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 79,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 20,
+        "Severity": 1,
+        "Text": 500,
+        "Label": "GC",
+        "IsInFlight": false
+      },
+      "text_en": "Possible obstacle interference with the gimbal, check for obstacles at takeoff point."
+    },
+    {
+      "config_index": 80,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 21,
+        "Severity": 1,
+        "Text": 510,
+        "IsInFlight": false
+      },
+      "text_en": "Gimbal imbalance, do not install additional accessories."
+    },
+    {
+      "config_index": 81,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 22,
+        "Severity": 1,
+        "Text": 520,
+        "Label": "GC",
+        "IsInFlight": false
+      },
+      "text_en": "Gimbal IMU anomaly, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 82,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 23,
+        "Severity": 2,
+        "Text": 530,
+        "Speak": 532,
+        "Vibrate": true,
+        "Label": "BAT",
+        "IsInFlight": true
+      },
+      "text_en": "Battery cells may be damaged, please land as soon as possible."
+    },
+    {
+      "config_index": 83,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 23,
+        "Severity": 1,
+        "Text": 531,
+        "Speak": 531,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery cells may be damaged, please replace them as soon as possible."
+    },
+    {
+      "config_index": 84,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 24,
+        "Severity": 1,
+        "Text": 540,
+        "Speak": 540,
+        "Inhibition": 30,
+        "IsInFlight": true
+      },
+      "text_en": "Maximum flight altitude reached."
+    },
+    {
+      "config_index": 85,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 25,
+        "Severity": 1,
+        "Text": 550,
+        "Speak": 550,
+        "IsInFlight": true
+      },
+      "text_en": "Maximum flight distance reached."
+    },
+    {
+      "config_index": 86,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 26,
+        "Severity": 1,
+        "Text": 560,
+        "IsInFlight": false
+      },
+      "text_en": "Gimbal is preheating, approximately 3 minutes."
+    },
+    {
+      "config_index": 87,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 27,
+        "Severity": 1,
+        "Text": 570,
+        "IsInFlight": false
+      },
+      "text_en": "Low battery temperature, please preheat to above 15°C first."
+    },
+    {
+      "config_index": 88,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 28,
+        "Severity": 1,
+        "Text": 580,
+        "IsInFlight": false
+      },
+      "text_en": "Sensor calibration in progress."
+    },
+    {
+      "config_index": 89,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 29,
+        "Severity": 1,
+        "Text": 590,
+        "IsInFlight": false
+      },
+      "text_en": "Aircraft is upgrading."
+    },
+    {
+      "config_index": 90,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 30,
+        "Severity": 1,
+        "Text": 600,
+        "IsInFlight": true
+      },
+      "text_en": "Power output at full capacity, fly with caution."
+    },
+    {
+      "config_index": 91,
+      "definition": {
+        "GroupID": "FCS-B",
+        "OffsetBit": 31,
+        "Severity": 1,
+        "Text": 610,
+        "Speak": 610,
+        "IsInFlight": true
+      },
+      "text_en": "Minimum flight altitude reached."
+    },
+    {
+      "config_index": 92,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 0,
+        "Severity": 2,
+        "Text": 620,
+        "Speak": 621,
+        "IsInFlight": false
+      },
+      "text_en": "System calibration anomaly, please restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 93,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 1,
+        "Severity": 1,
+        "Text": 630,
+        "IsInFlight": false
+      },
+      "text_en": "System startup preheating, please wait."
+    },
+    {
+      "config_index": 94,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 2,
+        "Severity": 2,
+        "Text": 640,
+        "Speak": 643,
+        "IsInFlight": true
+      },
+      "text_en": "Aircraft temperature too high, please land as soon as possible."
+    },
+    {
+      "config_index": 95,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 2,
+        "Severity": 1,
+        "Text": 641,
+        "Speak": 642,
+        "IsInFlight": false
+      },
+      "text_en": "Aircraft temperature too high, please power off to cool down."
+    },
+    {
+      "config_index": 96,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 3,
+        "Severity": 1,
+        "Text": 650,
+        "Label": "BAT",
+        "IsInFlight": false
+      },
+      "text_en": "Battery voltage and capacity mismatch, please update."
+    },
+    {
+      "config_index": 97,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 5,
+        "Severity": 1,
+        "Text": 670,
+        "IsInFlight": false
+      },
+      "text_en": "Dynamic No-fly Zone updating."
+    },
+    {
+      "config_index": 98,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 6,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 99,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 8,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 100,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 9,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 101,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 10,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 102,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 11,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 10,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 103,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 12,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 10,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 11,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 104,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 14,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 10,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 11,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 12,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 105,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 15,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 10,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 11,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 12,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 14,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 106,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 16,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 10,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 11,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 12,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 14,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 15,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 107,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 20,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 10,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 11,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 12,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 14,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 15,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 16,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 108,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 21,
+        "Severity": 1,
+        "Text": 680,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 6,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 8,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 9,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 10,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 11,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 12,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 14,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 15,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 16,
+            "Value": false
+          },
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 20,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "System preparing."
+    },
+    {
+      "config_index": 109,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 22,
+        "Severity": 2,
+        "Text": 690,
+        "Speak": 692,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Excessive vibration during takeoff, please land."
+    },
+    {
+      "config_index": 110,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 22,
+        "Severity": 2,
+        "Text": 691,
+        "Speak": 691,
+        "IsInFlight": false
+      },
+      "text_en": "Excessive vibration, check for damage to propellers and body."
+    },
+    {
+      "config_index": 111,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 24,
+        "Severity": 2,
+        "Text": 690,
+        "Speak": 692,
+        "Vibrate": true,
+        "IsInFlight": true,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 22,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "Excessive vibration during takeoff, please land."
+    },
+    {
+      "config_index": 112,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 24,
+        "Severity": 2,
+        "Text": 691,
+        "Speak": 691,
+        "IsInFlight": false,
+        "ConditionBits": [
+          {
+            "GroupID": "FCS-C",
+            "OffsetBit": 22,
+            "Value": false
+          }
+        ]
+      },
+      "text_en": "Excessive vibration, check for damage to propellers and body."
+    },
+    {
+      "config_index": 113,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 25,
+        "Severity": 2,
+        "Text": 700,
+        "Speak": 702,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Strong vibration detected, land immediately."
+    },
+    {
+      "config_index": 114,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 25,
+        "Severity": 2,
+        "Text": 701,
+        "Speak": 701,
+        "IsInFlight": false
+      },
+      "text_en": "Strong vibration detected, check the body and propellers."
+    },
+    {
+      "config_index": 115,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 26,
+        "Severity": 2,
+        "Text": 720,
+        "Speak": 720,
+        "IsInFlight": false
+      },
+      "text_en": "Infrared ranging module not calibrated, if the issue persists, contact customer support."
+    },
+    {
+      "config_index": 116,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 27,
+        "Severity": 2,
+        "Text": 721,
+        "Speak": 721,
+        "IsInFlight": true
+      },
+      "text_en": "Infrared ranging module abnormal, land as soon as possible."
+    },
+    {
+      "config_index": 117,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 27,
+        "Severity": 2,
+        "Text": 722,
+        "Speak": 722,
+        "IsInFlight": false
+      },
+      "text_en": "Infrared ranging module abnormal, restart the drone. If the issue persists, contact customer support."
+    },
+    {
+      "config_index": 118,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 28,
+        "Severity": 1,
+        "Text": 730,
+        "IsInFlight": true
+      },
+      "text_en": "Return point not set, fly with caution."
+    },
+    {
+      "config_index": 119,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 29,
+        "Severity": 1,
+        "Text": 850,
+        "IsInFlight": true
+      },
+      "text_en": "The drone is at high altitude, and sport mode is disabled."
+    },
+    {
+      "config_index": 120,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 30,
+        "Severity": 2,
+        "Text": 860,
+        "Speak": 862,
+        "Vibrate": true,
+        "IsInFlight": true
+      },
+      "text_en": "Drone motor stall, please land and inspect."
+    },
+    {
+      "config_index": 121,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 30,
+        "Severity": 1,
+        "Text": 861,
+        "IsInFlight": false
+      },
+      "text_en": "Drone motor stall, check for foreign objects or obstacles blocking propeller rotation inside the motor."
+    },
+    {
+      "config_index": 122,
+      "definition": {
+        "GroupID": "FCS-C",
+        "OffsetBit": 31,
+        "Severity": 1,
+        "Text": 880,
+        "IsInFlight": true
+      },
+      "text_en": "Strong wind warning. Fly with caution."
+    },
+    {
+      "config_index": 123,
+      "definition": {
+        "GroupID": "FCS-D",
+        "OffsetBit": 0,
+        "Severity": 2,
+        "Text": 890,
+        "Speak": 890,
+        "IsInFlight": false
+      },
+      "text_en": "The drone temperature is too high; the camera function will be disabled shortly."
+    },
+    {
+      "config_index": 124,
+      "definition": {
+        "GroupID": "FCS-D",
+        "OffsetBit": 0,
+        "Severity": 2,
+        "Text": 640,
+        "Speak": 643,
+        "IsInFlight": true
+      },
+      "text_en": "Aircraft temperature too high, please land as soon as possible."
+    },
+    {
+      "config_index": 125,
+      "definition": {
+        "GroupID": "FCS-D",
+        "OffsetBit": 1,
+        "Severity": 2,
+        "Text": 891,
+        "Speak": 891,
+        "IsInFlight": false
+      },
+      "text_en": "The drone temperature is too high; it will shut down soon."
+    },
+    {
+      "config_index": 126,
+      "definition": {
+        "GroupID": "FCS-D",
+        "OffsetBit": 10,
+        "Severity": 2,
+        "Text": 900,
+        "IsInFlight": false
+      },
+      "text_en": "Motors buzzing. Please stop the buzzing or restart the drone."
+    },
+    {
+      "config_index": 127,
+      "definition": {
+        "GroupID": "FCS-D",
+        "OffsetBit": 11,
+        "Severity": 2,
+        "Text": 901,
+        "IsInFlight": false
+      },
+      "text_en": "Battery model mismatch. Please replace the battery."
+    },
+    {
+      "config_index": 128,
+      "definition": {
+        "GroupID": "FCS-D",
+        "OffsetBit": 1,
+        "Severity": 2,
+        "Text": 640,
+        "Speak": 643,
+        "IsInFlight": true
+      },
+      "text_en": "Aircraft temperature too high, please land as soon as possible."
+    }
+  ]
+}

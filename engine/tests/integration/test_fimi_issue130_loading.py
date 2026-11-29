@@ -37,7 +37,7 @@ class FimiIssue130LoadingTests(unittest.TestCase):
             self.assertEqual(loaded,ingest_fimi_results(case,final.normalized_manifest))
             with closing(sqlite3.connect(loaded.database)) as db:
                 manifests=[json.loads(r[0]) for r in db.execute('SELECT source_manifest_json FROM common_run')]
-                self.assertTrue(all(m['handoff']['loader_version']==_LOADER_VERSION=='fimi.common.v2' for m in manifests))
+                self.assertTrue(all(m['handoff']['loader_version']==_LOADER_VERSION=='fimi.common.v4' for m in manifests))
                 self.assertEqual(db.execute('SELECT count(*) FROM source_record').fetchone()[0],1)
 
     def test_attitude_does_not_break_navigation_but_a_real_no_fix_still_does(self):
@@ -65,7 +65,7 @@ class FimiIssue130LoadingTests(unittest.TestCase):
                 self.assertEqual(nofix[:2],(None,None))
                 self.assertIsNotNone(nofix[2])
 
-    def test_v2_processing_job_reuses_completion_without_reparsing(self):
+    def test_v4_processing_job_reuses_completion_without_reparsing(self):
         from unittest.mock import patch
         from plugins.fimi_x8_se import pipeline
         import test_fimi_source_parsing as source
@@ -77,14 +77,20 @@ class FimiIssue130LoadingTests(unittest.TestCase):
             self.assertFalse(first.reused)
             with closing(sqlite3.connect(first.common.database)) as db:
                 metadata=json.loads(db.execute("SELECT source_manifest_json FROM common_run WHERE run_status='SUCCEEDED'").fetchone()[0])
-                self.assertEqual(metadata['processing_job']['request']['loader_version'],'fimi.common.v2')
-            with patch.object(pipeline,'map_prepared_inputs',side_effect=AssertionError('completed v2 job reparsed')):
+                self.assertEqual(metadata['processing_job']['request']['loader_version'],'fimi.common.v4')
+            with patch.object(pipeline,'map_prepared_inputs',side_effect=AssertionError('completed v4 job reparsed')):
                 again=pipeline.process_prepared_inputs(case,(ready,),root,registry=fixture.registry)
             self.assertTrue(again.reused)
             self.assertEqual(first.job_key,again.job_key)
             self.assertEqual(again.common.new_source_records,0)
 
-    def test_v1_completed_processing_job_is_not_reused_as_v2(self):
+    def test_v2_completed_processing_job_is_not_reused_as_v4(self):
+        self._previous_completion_is_not_reused("fimi.common.v2")
+
+    def test_v3_completed_processing_job_is_not_reused_as_v4(self):
+        self._previous_completion_is_not_reused("fimi.common.v3")
+
+    def _previous_completion_is_not_reused(self, previous_version):
         from unittest.mock import patch
         from plugins.fimi_x8_se import pipeline,processing
         from plugins.fimi_x8_se.loading import storage
@@ -94,8 +100,8 @@ class FimiIssue130LoadingTests(unittest.TestCase):
         with fixture._prepared('aircraft.blackbox','BLACKBOX/000001.BOX',frame) as (case,ready):
             root=case.case_dir.parent/'processing'
             # Simulate a completed publication with the previous loader identity.
-            # Its data uses a valid fix, so this checks version adoption, not v1 geometry.
-            with patch.object(processing,'_LOADER_VERSION','fimi.common.v1'),patch.object(storage,'_LOADER_VERSION','fimi.common.v1'):
+            # Its data uses a valid fix, so this checks version adoption, not geometry.
+            with patch.object(processing,'_LOADER_VERSION',previous_version),patch.object(storage,'_LOADER_VERSION',previous_version):
                 old=pipeline.process_prepared_inputs(case,(ready,),root,registry=fixture.registry)
             current=pipeline.process_prepared_inputs(case,(ready,),root,registry=fixture.registry)
             self.assertFalse(current.reused)
@@ -103,5 +109,5 @@ class FimiIssue130LoadingTests(unittest.TestCase):
             with closing(sqlite3.connect(current.common.database)) as db:
                 active=[json.loads(x[0]) for x in db.execute("SELECT source_manifest_json FROM common_run WHERE run_status='SUCCEEDED'")]
                 self.assertEqual(len(active),1)
-                self.assertEqual(active[0]['handoff']['loader_version'],'fimi.common.v2')
-                self.assertEqual(active[0]['processing_job']['request']['loader_version'],'fimi.common.v2')
+                self.assertEqual(active[0]['handoff']['loader_version'],'fimi.common.v4')
+                self.assertEqual(active[0]['processing_job']['request']['loader_version'],'fimi.common.v4')

@@ -1,5 +1,8 @@
 """Prepare FIMI result rows for Common."""
 
+from plugins.fimi_x8_se.loading.semantics import reference_interpretation
+from plugins.fimi_x8_se.loading.reviewed_semantics import source_interpretation, warning_interpretation, tracking_assessment, assess_height
+
 from collections import Counter, defaultdict
 from hashlib import sha256
 from math import isfinite
@@ -146,6 +149,15 @@ def _quality(row, index, observation, status, unit, basis):
     }
     context = {"mapping_condition_id": observation["mapping_condition_id"],
                "source_semantics": semantics}
+    interpretation = reference_interpretation(row, observation) or source_interpretation(row, observation)
+    if interpretation is not None:
+        context["fimi_interpretation"] = interpretation
+    warnings = warning_interpretation(row, observation)
+    if warnings is not None:
+        context["fimi_warning_interpretation"] = warnings
+    tracking = tracking_assessment(row, observation)
+    if tracking is not None:
+        context["fimi_tracking_assessment"] = tracking
     if observation["context_refs"]:
         context["context_refs"] = observation["context_refs"]
     if observation["common_field"] in _RC:
@@ -365,6 +377,7 @@ def _projected_results(row, results):
         if result is not None:
             _verify_app_position_time(row, result, definitions)
             _project_box_navigation(row, result)
+            assess_height(row, result)
             projected.append(result)
     _project_flight_correspondence(row, projected)
     return projected
