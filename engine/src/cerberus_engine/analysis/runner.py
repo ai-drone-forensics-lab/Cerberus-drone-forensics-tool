@@ -29,10 +29,10 @@ from . import track as step_track
 from .common_db import CommonDb, RecordSamples
 from .records import Rec
 from .store import (add_events_and_actions, add_identities, add_link, add_overlaps, add_record, add_session,
-                    add_warning_intervals, begin_run, finish_run, open_analysis_db, set_acquisition, set_members,
+                    add_warning_conditions, add_warning_intervals, begin_run, finish_run, open_analysis_db, set_acquisition, set_members,
                     set_relative)
 
-ENGINE_VERSION = "0.6.0"        # 0.6.0: analysis DB schema 4 (code meanings, warning intervals, overlaps; #134)
+ENGINE_VERSION = "0.7.0"        # 0.7.0: analysis DB schema 5 (warning conditions, #140); 0.6.0: schema 4 (#134)
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
@@ -66,6 +66,7 @@ class RunSummary:
     references: dict = field(default_factory=dict)      # events with a code reference, and refused entries by reason
     warning_intervals: int = 0
     overlaps: dict = field(default_factory=dict)        # event_overlap rows by other_kind
+    warning_conditions: dict = field(default_factory=dict)  # warning_condition stretches by result
 
 
 def run_analysis(
@@ -190,6 +191,8 @@ def run_analysis(
                 intervals = step_events.warning_intervals(events)
                 overlaps = step_events.overlaps(events, intervals)
                 add_warning_intervals(db, intervals)
+                stretches = step_events.condition_stretches(intervals)
+                add_warning_conditions(db, stretches)
                 add_overlaps(db, overlaps)
 
                 common.unchanged()      # every COMMON row and the hash came from one state (issue #106)
@@ -222,6 +225,7 @@ def run_analysis(
                             "refused": dict(Counter(e.refused for e in events if e.refused is not None))},
                 warning_intervals=len(intervals),
                 overlaps=dict(Counter(o.kind for o in overlaps)),
+                warning_conditions=dict(Counter(s.result for s in stretches)),
             )
         finally:
             db.close()

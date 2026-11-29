@@ -22,11 +22,11 @@ from pathlib import Path
 from .common_db import CommonDb
 from .errors import AnalysisError
 
-ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4)   # 3 adds the relative clock columns, 4 the code meanings and warning intervals
+ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5)   # 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions
 EVIDENCE_SCHEMA_VERSIONS = (1,)
 ROW_KEYS = {"norm_record": "record_id", "identity": "identity_id", "event": "event_id", "action": "action_id",
             "flight_session": "session_id", "session_link": "link_id", "time_basis": "basis_id",
-            "warning_interval": "interval_id"}
+            "warning_interval": "interval_id", "warning_condition": "condition_id"}
 
 
 def _read_only(path: Path, label: str, versions: tuple[int, ...]) -> sqlite3.Connection:
@@ -170,6 +170,8 @@ class Tracer:
             return self._link_records(found)[0]
         if table == "warning_interval":     # the first and the last record of the active code (issue #134)
             return [("warning_start", found["record_id"]), ("warning_until", found["until_record_id"])]
+        if table == "warning_condition":    # the first and the last record of a condition stretch (issue #140)
+            return [("condition_start", found["record_id"]), ("condition_until", found["until_record_id"])]
         return [("basis", record_id) for record_id in _json(found["basis_records"]) or []]    # time_basis
 
     def trace(self, record_id: int) -> dict:

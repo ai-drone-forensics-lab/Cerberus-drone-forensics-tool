@@ -62,22 +62,40 @@ or has no usable warning_bits (unread), or when the stream ends (stream_end). A 
 gives no interval. The definitions are kept as the codebook gives them: the engine evaluates no condition of a
 definition and says nothing of what an app showed.
 
+Warning conditions (issue #140, spec 9.6). warning_bits may carry conditions: what the plugin found when it held a
+definition of an active code against the values of the same record (scope same_record, the only scope read here):
+method, results (code, definition = position in that code's definitions, result satisfied, not_satisfied or unknown,
+criteria and reason as given) and source_refs. The observation keeps them in its reference. In an interval, each
+definition of the code is followed record by record: records in a row with one result of one method are one
+condition stretch, and a record without a result for the definition is not_assessed. So one record's result is never
+taken for the whole interval, and a change of the result, a missing result or the interval's end (cleared, gap,
+reset, unread, stream_end) ends a stretch. A code without definitions has none. satisfied says the record's values
+meet the definition's conditions as the method read them; it is not a warning an app showed or spoke, which COMMON
+does not hold. Conditions that do not hold (a code that is not active, a definition outside the list, another
+result, another scope) are refused as conditions_invalid; the bits are still taken.
+
 Overlaps. A state event holds its value from its record to the last record of the value (until). Its overlaps are
 the control input stretches and warning intervals of the same source on the same timeline (UTC, or one relative
 clock stretch) whose times meet it; event_overlap keeps the shared time. Stretches of two sources, two clocks or two
 stretches of a clock are never compared, and an overlap says that two things were recorded at one time, not that one
 caused the other.
+
+Compound events (issue #140, spec 11.10). A candidate such as a crash, a lost or reacquired target or an emergency is
+made only from COMMON values whose meaning the spec fixes for every aircraft, and it would name the records that
+support it, those against it and the links that are missing, on one source and one timeline. COMMON has no such
+values for these events: a codebook label, a warning definition, a condition result or an overlap is none. So the
+engine makes no compound event, and no request or action either.
 """
 
 import json
 import re
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .common_db import EventRows
 from .records import UTC, Rec, order_key, reset_between
 
-RULE_VERSION = "0.5.0"
+RULE_VERSION = "0.6.0"
 NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 STATE_GAP_S = 5.0
 INPUT_GAP_S = 5.0
@@ -85,6 +103,9 @@ CONFIRMED, UNKNOWN = "confirmed", "unknown"
 # how a codebook entry is supported (spec 9.6); none of them is an independently observed physical fact
 BASES = ("reference_sdk_verified", "reference_app_supported", "cross_source_supported")
 CLEARED, GAP, RESET, UNREAD, STREAM_END = "cleared", "gap", "reset", "unread", "stream_end"
+# warning conditions (spec 9.6): results a plugin gives, and a record without one
+RESULTS = ("satisfied", "not_satisfied", "unknown")
+NOT_ASSESSED, SAME_RECORD = "not_assessed", "same_record"
 # kinds of event, by what the later steps do with them
 REQUEST, REPLY, STATE, EXECUTE, WARNING, CAPTURE, INPUT = (
     "request", "reply", "state", "execute", "warning", "capture", "input")
@@ -140,6 +161,20 @@ class WarningInterval:
     stream: tuple
     ended_by: str | None = None
     interval_id: int | None = None
+    members: list = field(default_factory=list)     # the warning observations of the interval, in order
+
+
+@dataclass(slots=True, eq=False)
+class ConditionStretch:
+    """Records in a row of an interval with one result of one method for one definition of its code."""
+
+    interval: WarningInterval
+    definition: int                         # position in the interval's definitions
+    result: str                             # satisfied, not_satisfied, unknown or not_assessed
+    method: str | None                      # None for not_assessed
+    rec: Rec
+    until: Rec
+    records: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,7 +248,45 @@ def warning_bits(entry: object, stored: str) -> tuple[dict | None, str | None]:
         if item["code"] in codes or not isinstance(definitions, list):
             return None, "active_invalid"
         codes[item["code"]] = definitions
-    return {**head, "active": codes}, None
+    bits = {**head, "active": codes}
+    if "conditions" in entry:
+        conditions = _conditions(entry["conditions"], codes)
+        if conditions is None:
+            return bits, "conditions_invalid"
+        bits["conditions"] = conditions
+    return bits, None
+
+
+def _conditions(entry: object, codes: dict[str, list]) -> dict | None:
+    """The checked conditions of warning_bits (spec 9.6): method, scope, source_refs as given, and the result of each
+    (code, definition) the plugin assessed. None when they do not hold."""
+    if (not isinstance(entry, dict) or not isinstance(entry.get("method"), str) or not entry["method"]
+            or entry.get("scope") != SAME_RECORD or not isinstance(entry.get("results"), list)):
+        return None
+    results: dict[tuple[str, int], dict] = {}
+    for item in entry["results"]:
+        if not isinstance(item, dict) or item.get("code") not in codes:
+            return None
+        definition = item.get("definition")
+        if (isinstance(definition, bool) or not isinstance(definition, int)
+                or not 0 <= definition < len(codes[item["code"]]) or item.get("result") not in RESULTS
+                or (item["code"], definition) in results):
+            return None
+        result = {"result": item["result"]}
+        criteria = item.get("criteria")
+        if criteria is not None:
+            if not isinstance(criteria, dict) or any(v is not None and not isinstance(v, bool) for v in criteria.values()):
+                return None
+            result["criteria"] = criteria
+        if item.get("reason") is not None:
+            if not isinstance(item["reason"], str):
+                return None
+            result["reason"] = item["reason"]
+        results[(item["code"], definition)] = result
+    checked = {"method": entry["method"], "scope": SAME_RECORD, "results": results}
+    if isinstance(entry.get("source_refs"), list):
+        checked["source_refs"] = entry["source_refs"]
+    return checked
 
 
 def _object(text: str | None) -> dict | None:
@@ -305,8 +378,13 @@ def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tupl
         if entry is not None:
             event.bits, event.refused = warning_bits(entry, warning)
         if event.bits is not None:
-            event.reference = {**{k: v for k, v in event.bits.items() if k != "active"},
-                               "active": list(event.bits["active"])}
+            event.reference = {**_bits_head(event.bits), "active": list(event.bits["active"])}
+            conditions = event.bits.get("conditions")
+            if conditions is not None:
+                event.reference["conditions"] = {
+                    **{k: v for k, v in conditions.items() if k != "results"},
+                    "results": [{"code": code, "definition": definition, **result}
+                                for (code, definition), result in conditions["results"].items()]}
         events.append(event)
     for media in rows.media:
         rec = by_source[media.source_record_id]
@@ -414,14 +492,38 @@ def warning_intervals(events: list[Event]) -> list[WarningInterval]:
                 if key in open_:
                     open_[key].until = rec
                     open_[key].records += 1
+                    open_[key].members.append(event)
                     continue
-                reference = {k: v for k, v in event.bits.items() if k != "active"}
-                reference["definitions"] = definitions
-                open_[key] = WarningInterval(rec, rec, key[2], 1, reference, stream)
+                reference = {**_bits_head(event.bits), "definitions": definitions}
+                open_[key] = WarningInterval(rec, rec, key[2], 1, reference, stream, members=[event])
                 intervals.append(open_[key])
             last = rec
         close(open_, STREAM_END)
     return intervals
+
+
+def _bits_head(bits: dict) -> dict:
+    """codebook, scope, basis and evidence of checked warning_bits."""
+    return {k: v for k, v in bits.items() if k not in ("active", "conditions")}
+
+
+def condition_stretches(intervals: list[WarningInterval]) -> list[ConditionStretch]:
+    """The condition stretches of each definition of each interval (see Warning conditions above)."""
+    stretches: list[ConditionStretch] = []
+    for interval in intervals:
+        for definition in range(len(interval.reference["definitions"])):
+            current: ConditionStretch | None = None
+            for event in interval.members:
+                conditions = event.bits.get("conditions")
+                found = None if conditions is None else conditions["results"].get((interval.code, definition))
+                result, method = (NOT_ASSESSED, None) if found is None else (found["result"], conditions["method"])
+                if current is not None and (current.result, current.method) == (result, method):
+                    current.until = event.rec
+                    current.records += 1
+                    continue
+                current = ConditionStretch(interval, definition, result, method, event.rec, event.rec)
+                stretches.append(current)
+    return stretches
 
 
 def overlaps(events: list[Event], intervals: list[WarningInterval]) -> list[Overlap]:
