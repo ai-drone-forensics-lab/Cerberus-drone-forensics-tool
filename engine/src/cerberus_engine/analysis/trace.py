@@ -22,18 +22,18 @@ from pathlib import Path
 from .common_db import CommonDb
 from .errors import AnalysisError
 
-ANALYSIS_SCHEMA_VERSION = 2
-EVIDENCE_SCHEMA_VERSION = 1
+ANALYSIS_SCHEMA_VERSIONS = (2, 3)      # 3 adds the relative clock columns; a version 2 DB is traced as it is
+EVIDENCE_SCHEMA_VERSIONS = (1,)
 ROW_KEYS = {"norm_record": "record_id", "identity": "identity_id", "event": "event_id", "action": "action_id",
             "flight_session": "session_id", "session_link": "link_id", "time_basis": "basis_id"}
 
 
-def _read_only(path: Path, label: str, version: int) -> sqlite3.Connection:
+def _read_only(path: Path, label: str, versions: tuple[int, ...]) -> sqlite3.Connection:
     if not Path(path).is_file():
         raise AnalysisError("INPUT_NOT_FOUND", f"The {label} {path} does not exist.")
     db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
     found = db.execute("PRAGMA user_version").fetchone()[0]
-    if found != version:
+    if found not in versions:
         db.close()
         raise AnalysisError("UNSUPPORTED_VERSION", f"The {label} {path} has schema version {found}.")
     return db
@@ -50,14 +50,15 @@ def _row(cursor: sqlite3.Cursor) -> dict | None:
 
 class Tracer:
     def __init__(self, analysis_db: Path, common_db: Path, evidence_dbs: list[Path]):
-        self._analysis = _read_only(analysis_db, "analysis DB", ANALYSIS_SCHEMA_VERSION)
+        self._analysis = _read_only(analysis_db, "analysis DB", ANALYSIS_SCHEMA_VERSIONS)
+        self._relative = self._analysis.execute("PRAGMA user_version").fetchone()[0] >= 3
         self._common = CommonDb(common_db)
         self._common_sha256 = self._common.sha256()
         self._evidence: dict[str, tuple[Path, sqlite3.Connection]] = {}
         self._opened: list[sqlite3.Connection] = []
         try:
             for path in evidence_dbs:
-                db = _read_only(path, "Evidence DB", EVIDENCE_SCHEMA_VERSION)
+                db = _read_only(path, "Evidence DB", EVIDENCE_SCHEMA_VERSIONS)
                 self._opened.append(db)
                 for (input_ref,) in db.execute("SELECT lower(hex(input_source_id)) FROM input_source"):
                     if input_ref in self._evidence:
@@ -117,11 +118,16 @@ class Tracer:
 
     def trace(self, record_id: int) -> dict:
         """The chain from one norm_record row to the evidence file and the place of the record in it."""
+        relative = ", n.rel_s, n.rel_clock" if self._relative else ""
         record = _row(self._analysis.execute(
-            """SELECT n.record_id, n.analysis_run_id, n.source_record_id, n.source_type, n.utc_s, r.common_db_sha256
-               FROM norm_record n JOIN analysis_run r USING (analysis_run_id) WHERE n.record_id = ?""", (record_id,)))
+            f"""SELECT n.record_id, n.analysis_run_id, n.source_record_id, n.source_type, n.utc_s{relative},
+                       r.common_db_sha256
+                FROM norm_record n JOIN analysis_run r USING (analysis_run_id) WHERE n.record_id = ?""",  # noqa: S608
+            (record_id,)))
         if record is None:
             raise AnalysisError("INPUT_NOT_FOUND", f"norm_record {record_id} is not in the analysis DB.")
+        if record.get("rel_clock", 0) is None:      # a record without seconds on a relative clock shows none
+            del record["rel_s"], record["rel_clock"]
         if record.pop("common_db_sha256") != self._common_sha256:
             raise AnalysisError("PARSE_CHECKSUM_MISMATCH",
                                 f"The COMMON DB is not the one analysis run {record['analysis_run_id']} read.")

@@ -21,18 +21,21 @@ as it is and meaning is unknown, except where COMMON itself fixes the reading:
     motor_state 1 / 0     read only in a run that writes motor_state in that form alone (as in step 3)
     capture               the media times
 
-States. The values of one column are followed in UTC order inside one stream: the records of one source (Evidence
-input and platform) with the same observation role. A new value is an event, with prev_record_id the last record
-of the value before it. A value seen again after more than STATE_GAP_S without a record of the stream is an event
-too, without prev_record_id: the source did not write the state in between. So is a value seen again after a
-request that names it (shares a function with it as in step 4 chains, on the clock of the stream) and lies
-between the two records: the state was asked for again in between, and a gap of the stream's own length does not
-tell a restart from a late record. Repeats of one value are no events otherwise. Records without a UTC time do not
-take part, nor does a record that gives one stream two different values.
+States. The values of one column are followed in time order inside one stream: the records of one source (Evidence
+input and platform) with the same observation role on one timeline, UTC or one relative clock stretch (step 1).
+A new value is an event, with prev_record_id the last record of the value before it. A value seen again after more
+than STATE_GAP_S without a record of the stream is an event too, without prev_record_id: the source did not write
+the state in between. So is a value seen again after a request that names it (shares a function with it as in
+step 4 chains, on the clock of the stream) and lies between the two records: the state was asked for again in
+between, and a gap of the stream's own length does not tell a restart from a late record. Repeats of one value are
+no events otherwise. Records with neither a UTC time nor a relative time do not take part, nor does a record that
+gives one stream two different values. Records of two timelines are never one stream, so no time is compared across
+clocks; a record without a UTC time keeps utc_s NULL and its event is placed by norm_record.rel_s and rel_clock.
 
-Control input. Records of one input stream (source and observation role) less than INPUT_GAP_S apart are one
-stretch; its first record is the event and value says how far the stretch goes. The engine has no common neutral
-position or scale of the stick axes, so it reads no deflection from the values.
+Control input. Records of one input stream (source, observation role and timeline) less than INPUT_GAP_S apart are
+one stretch; its first record is the event and value says how far the stretch goes (until_rel_s on a relative
+clock). The engine has no common neutral position or scale of the stick axes, so it reads no deflection from the
+values.
 """
 
 import json
@@ -41,9 +44,9 @@ from bisect import bisect_right
 from dataclasses import dataclass
 
 from .common_db import EventRows
-from .records import Rec, order_key
+from .records import UTC, Rec, order_key
 
-RULE_VERSION = "0.2.0"
+RULE_VERSION = "0.3.0"
 NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 STATE_GAP_S = 5.0
 INPUT_GAP_S = 5.0
@@ -129,7 +132,18 @@ def shared(request: Event, function_name: str | None, value: str | None, params:
 
 
 def _time_order(rec: Rec) -> tuple:
-    return rec.when, rec.file_ref, order_key(rec)
+    return rec.at, rec.file_ref, order_key(rec)
+
+
+def _stream(rec: Rec, column: str, role: str | None) -> tuple:
+    """A stream of one source, column and role on the record's timeline; a UTC stream keeps its four parts."""
+    key = (rec.input_ref, rec.platform, column, role)
+    return key if rec.line == UTC else (*key, rec.line)
+
+
+def _clock(rec: Rec) -> str | None:
+    """The clock a request and a state record are compared on: the UTC clock of the source, or the relative one."""
+    return rec.clock if rec.line == UTC else rec.line
 
 
 def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tuple[list[Event], list[tuple], list[tuple]]:
@@ -174,24 +188,25 @@ def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Even
     streams: dict[tuple, list[tuple]] = {}
     for reading in readings:
         rec, column, role = reading[:3]
-        if rec.when is not None:
-            streams.setdefault((rec.input_ref, rec.platform, column, role), []).append(reading)
+        if rec.line is not None:
+            streams.setdefault(_stream(rec, column, role), []).append(reading)
     asked: dict[str, list[Event]] = {}              # timed requests by clock, in time order
     for request in requests:
-        if request.kind == REQUEST and request.utc_s is not None and request.rec.clock is not None:
-            asked.setdefault(request.rec.clock, []).append(request)
+        if request.kind == REQUEST and request.rec.line is not None and _clock(request.rec) is not None:
+            asked.setdefault(_clock(request.rec), []).append(request)
     for group in asked.values():
-        group.sort(key=lambda e: e.utc_s)
-    times = {clock: [e.utc_s for e in group] for clock, group in asked.items()}
+        group.sort(key=lambda e: e.rec.at)
+    times = {clock: [e.rec.at for e in group] for clock, group in asked.items()}
 
     def asked_again(before: Rec, rec: Rec, value: str) -> bool:
         """A request between two records of a stream, on their clock, that names the value."""
-        if rec.clock is None or before.clock != rec.clock or rec.clock not in asked:
+        clock = _clock(rec)
+        if clock is None or _clock(before) != clock or clock not in asked:
             return False
-        group, at = asked[rec.clock], times[rec.clock]
+        group, at = asked[clock], times[clock]
         params = _object(value)
-        return any(before.when < e.utc_s < rec.when and shared(e, None, value, params) is not None
-                   for e in group[bisect_right(at, before.when):bisect_right(at, rec.when)])
+        return any(before.at < e.rec.at < rec.at and shared(e, None, value, params) is not None
+                   for e in group[bisect_right(at, before.at):bisect_right(at, rec.at)])
 
     events = []
     for stream, group in streams.items():
@@ -206,7 +221,7 @@ def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Even
         current: Event | None = None
         last: Rec | None = None
         for rec, column, _, value, defined, link_key, rule_id in group:
-            if (current is not None and value == current.value and rec.when - last.when <= STATE_GAP_S
+            if (current is not None and value == current.value and rec.at - last.at <= STATE_GAP_S
                     and not asked_again(last, rec, value)):
                 current.until = last = rec
                 continue
@@ -225,15 +240,15 @@ def input_events(readings: list[tuple]) -> list[Event]:
     """One event per stretch of control input."""
     streams: dict[tuple, list[tuple]] = {}
     for rec, role, rule_id in readings:
-        if rec.when is not None:
-            streams.setdefault((rec.input_ref, rec.platform, "control_input", role), []).append((rec, rule_id))
+        if rec.line is not None:
+            streams.setdefault(_stream(rec, "control_input", role), []).append((rec, rule_id))
     events = []
     for stream, group in streams.items():
         group.sort(key=lambda item: _time_order(item[0]))
         current: Event | None = None
         count = 0
         for rec, rule_id in group:
-            if current is not None and rec.when - current.until.when <= INPUT_GAP_S:
+            if current is not None and rec.at - current.until.at <= INPUT_GAP_S:
                 current.until = rec
                 count += 1
                 continue
@@ -247,5 +262,7 @@ def input_events(readings: list[tuple]) -> list[Event]:
 
 
 def _stretch(event: Event, count: int) -> str:
-    return json.dumps({"records": count, "until_record_id": event.until.record_id, "until_utc_s": event.until.when},
-                      separators=(",", ":"))
+    value = {"records": count, "until_record_id": event.until.record_id, "until_utc_s": event.until.when}
+    if event.until.line != UTC:
+        value["until_rel_s"] = event.until.rel_s       # on the clock stretch of the event's record
+    return json.dumps(value, separators=(",", ":"))

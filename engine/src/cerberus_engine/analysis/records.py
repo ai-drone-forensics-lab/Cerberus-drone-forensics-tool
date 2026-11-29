@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 from .position import Position
 
+UTC = "utc"     # the timeline of every UTC time
+
 
 @dataclass(slots=True, eq=False)
 class Rec:
@@ -18,18 +20,39 @@ class Rec:
     order: int | None               # COMMON source_sequence
     utc_s: float | None
     end_utc_s: float | None
-    roles: tuple[str, ...] = ()     # observation roles of its time_position rows
+    roles: tuple[str, ...] = ()     # observation roles of its time_position rows that describe a position
     elapsed: tuple[str, float] | None = None
     position: Position | None = None
     session_key: str | None = None
     model: str | None = None        # COMMON aircraft.model the record carries
     session_id: int | None = None   # step 3
     clock: str | None = None        # input and COMMON time basis key of its time: times on one clock compare
+    rel_s: float | None = None      # seconds on a relative clock (step 1), for a record of one such clock
+    rel_base: str | None = None     # the relative clock: one counter of one source (common_db.record_rel_times)
+    rel_seg: int = 0                # the stretch of that counter in its file: resets before it, in source order
 
     @property
     def when(self) -> float | None:
         """The time that places the record: its own, or the end time of a media record that has no start."""
         return self.utc_s if self.utc_s is not None else self.end_utc_s
+
+    @property
+    def rel_clock(self) -> str | None:
+        """The relative clock and its stretch, where seconds of two records compare: no reset lies between them.
+        The stretch before any reset is shared by the files of the clock; a later one is its file's own."""
+        if self.rel_base is None:
+            return None
+        return f"{self.rel_base}#0" if self.rel_seg == 0 else f"{self.rel_base}#{self.file_ref}:{self.rel_seg}"
+
+    @property
+    def line(self) -> str | None:
+        """The timeline the record is placed on: UTC when it has a UTC time, else its relative clock stretch."""
+        return UTC if self.when is not None else self.rel_clock
+
+    @property
+    def at(self) -> float | None:
+        """The time of the record on its timeline (line)."""
+        return self.when if self.when is not None else (self.rel_s if self.rel_base is not None else None)
 
     @property
     def raw_time(self) -> str | None:
@@ -40,3 +63,8 @@ class Rec:
 def order_key(rec: Rec) -> tuple[bool, int, int]:
     """Source order inside one file; records without a sequence number come last."""
     return rec.order is None, rec.order or 0, rec.record_id
+
+
+def time_key(rec: Rec) -> tuple:
+    """Order on one timeline: by time, then file and source order."""
+    return rec.at, rec.file_ref, order_key(rec)

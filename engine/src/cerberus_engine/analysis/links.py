@@ -40,18 +40,51 @@ grounds, in this order:
                 gives no shift. matched.track_shift records it.
 
 A linked pair with neither has no offset. offset_records lists the aircraft and device record_id pairs used.
+
+Sessions without a UTC span. A session placed on a relative clock stretch (step 3) is compared on UTC only through
+a time relation of that stretch: records that hold a UTC time and seconds on the stretch (step 1), at least
+RELATION_MIN_SAMPLES of them, whose differences UTC minus seconds agree within RELATION_TOLERANCE_S. The relation
+is their median difference; it maps the session's span, boundaries and track fixes for the grounds above and is
+written to session_link.time_relation with its records, the seconds they cover and the largest residual. No UTC
+is stored for the session, and such a pair gets no offset_s: the offset holds between two UTC clocks. Elapsed
+seconds of two clocks are never subtracted from each other, and no clock is set to start at 0.
+
+Relative time only. A source may have no UTC at all, an aircraft that counts seconds since it was switched on.
+When a session of a pair has neither a UTC span nor a relation of samples, the pair is looked at only when the
+GNSS fixes of the two tracks meet in space (at least POSITION_MIN_PAIRS device fixes within POSITION_AGREE_M of
+an aircraft fix), and the two tracks are laid on each other over any shift (track_relation): each track is read
+on the timeline that holds most of its fixes, UTC or one clock stretch. With no clock to go by, the two tracks
+must be the same GNSS fixes (an app writes the fixes the aircraft sends), so a shift fits only within
+TRACK_AGREE_M; a shift that fits, and that no shift far from it fits about as well, relates the two timelines.
+The pair is then compared on the device track's timeline with the aircraft's times moved by it, on the grounds
+above, and time_relation.track records the clocks, the shift, its score and fix pair count. Without one (too
+few fixes, no fit, or an ambiguous fit) the pair stays pending with matched.position_area. Such a pair
+gets no offset_s, and no UTC is made for either session. A candidate whose times are not known on the timeline
+of the other candidates of a session is not apart from them, so it keeps them pending; but a candidate whose
+track fitted at no shift is another flight and keeps nothing pending, and a device session that fits an aircraft
+session's track does not keep pending another one that fits it too, even ambiguously (two logs of one recording).
+Of two aircraft sessions that fit one device session, one whose median is more than TRACK_DISTINCT times the
+other's is another flight at the same place and keeps the better pair from nothing.
 """
 
 import bisect
 import math
 import statistics
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from .position import GNSS
+from .records import UTC, Rec
 from .sessions import Session
 from .track import MAX_GAP_S, track_stream
 
-RULE_VERSION = "0.7.0"
+RULE_VERSION = "0.9.0"
+RELATION_MIN_SAMPLES = 2
+RELATION_TOLERANCE_S = 1.0
+TRACK_CELL_M = 5.0          # fixes this close vote for a shift between two tracks
+TRACK_AGREE_M = 1.0         # median distance of a track relation: the two tracks are the same GNSS fixes
+TRACK_SAMPLE = 100          # device fixes that vote and score the shifts while one is looked for
+TRACK_DISTINCT = 2.0        # a fit stands apart from another fit that scores more than this many times worse
 LINKED, PENDING, UNLINKED = "linked", "pending", "unlinked"
 DEVICE_PLATFORMS = ("android", "ios")
 PAIRED_BOUNDARIES = ("motor_start", "takeoff", "landing", "motor_stop")
@@ -78,6 +111,7 @@ class Link:
     candidate_count: int = 0
     offset_s: float | None = None
     offset_records: list[list[int]] | None = None
+    time_relation: dict | None = None   # how a session without a UTC span was compared (None: both on UTC)
     link_id: int | None = None          # session_link row, once written
 
 
@@ -97,12 +131,111 @@ class TrackShift:
     summary: dict
 
 
-def _fixes(session: Session) -> list[Fix]:
-    """The GNSS records of the stream the session's track is drawn from (track.py), in time order."""
+@dataclass(frozen=True, slots=True)
+class Relation:
+    """UTC = seconds + offset_s on one relative clock stretch, from records that hold both."""
+    clock: str
+    offset_s: float
+    records: list[int]
+    rel_range: tuple[float, float]
+    residual_s: float
+
+    def as_json(self) -> dict:
+        return {"status": "confirmed", "method": "samples", "clock": self.clock,
+                "utc_minus_rel_s": round(self.offset_s, 6),
+                "records": self.records, "rel_range_s": list(self.rel_range),
+                "residual_max_s": round(self.residual_s, 6), "tolerance_s": RELATION_TOLERANCE_S}
+
+
+def relations(recs: list[Rec]) -> tuple[dict[str, Relation], dict[str, dict]]:
+    """Time relations of the relative clock stretches, and why the other stretches with samples have none."""
+    samples: dict[str, list[Rec]] = defaultdict(list)
+    for rec in recs:
+        if rec.utc_s is not None and rec.rel_clock is not None:
+            samples[rec.rel_clock].append(rec)
+    found, refused = {}, {}
+    for clock, group in samples.items():
+        diffs = [rec.utc_s - rec.rel_s for rec in group]
+        spread = max(diffs) - min(diffs)
+        if len(group) < RELATION_MIN_SAMPLES or spread > RELATION_TOLERANCE_S:
+            refused[clock] = {"samples": len(group), "spread_s": round(spread, 6)}
+            continue
+        offset = statistics.median(diffs)
+        found[clock] = Relation(clock, offset, sorted(rec.record_id for rec in group),
+                                (min(rec.rel_s for rec in group), max(rec.rel_s for rec in group)),
+                                max(abs(d - offset) for d in diffs))
+    return found, refused
+
+
+def _own(rec: Rec, line: str) -> float | None:
+    """The time of a record on one of its own timelines: UTC, or a relative clock stretch it lies on."""
+    if line == UTC:
+        return rec.when
+    return rec.rel_s if rec.rel_clock == line else None
+
+
+@dataclass(frozen=True, slots=True)
+class View:
+    """A session read on the timeline its pair is compared on: its times on source, plus shift."""
+    source: str
+    shift: float = 0.0
+
+    def at(self, rec: Rec) -> float | None:
+        own = _own(rec, self.source)
+        return None if own is None else own + self.shift
+
+
+def _utc_view(session: Session, relation: Relation | None) -> View | None:
+    """The session on UTC: its own UTC span, or its clock stretch mapped by a relation of samples."""
+    if session.lo is not None and session.hi is not None:
+        return View(UTC)
+    if relation is not None and session.rel_clock == relation.clock:
+        return View(relation.clock, relation.offset_s)
+    return None
+
+
+def _track_records(session: Session) -> list[Rec]:
     stream = track_stream(session.members)
-    if stream.kind != GNSS:
-        return []
-    return sorted((rec.utc_s, rec.position.lat, rec.position.lon, rec.record_id) for rec in stream.records)
+    return stream.records if stream.kind == GNSS else []
+
+
+def _track_line(session: Session) -> str | None:
+    """The timeline that holds most fixes of the session's track: UTC, or one relative clock stretch."""
+    counts = Counter(rec.line for rec in _track_records(session) if rec.line is not None)
+    return min(counts, key=lambda line: (-counts[line], line)) if counts else None
+
+
+def _fixes(session: Session, view: View) -> list[Fix]:
+    """The GNSS fixes of the stream the session's track is drawn from (track.py) on a view, in time order."""
+    fixes = []
+    for rec in _track_records(session):
+        at = view.at(rec)
+        if at is not None:
+            fixes.append((at, rec.position.lat, rec.position.lon, rec.record_id))
+    return sorted(fixes)
+
+
+def _area(aircraft: Session, device: Session) -> dict | None:
+    """Device GNSS fixes within POSITION_AGREE_M of an aircraft GNSS fix, whatever their times."""
+    a_records, d_records = _track_records(aircraft), _track_records(device)
+    if not a_records or not d_records:
+        return None
+    cell = POSITION_AGREE_M / (math.pi * EARTH_RADIUS_M / 180.0)       # degrees of latitude per cell
+    grid: dict[tuple[int, int], list[tuple[float, float]]] = defaultdict(list)
+    for rec in a_records:
+        grid[(math.floor(rec.position.lat / cell), math.floor(rec.position.lon / cell))].append(
+            (rec.position.lat, rec.position.lon))
+    near = 0
+    for rec in d_records:
+        lat, lon = rec.position.lat, rec.position.lon
+        i, j = math.floor(lat / cell), math.floor(lon / cell)
+        span = max(1, math.ceil(1 / max(math.cos(math.radians(lat)), 1e-6)))   # a cell is narrower in longitude
+        if any(distance_m(lat, lon, a_lat, a_lon) <= POSITION_AGREE_M
+               for di in (-1, 0, 1) for dj in range(-span, span + 1) for a_lat, a_lon in grid.get((i + di, j + dj), ())):
+            near += 1
+    if near < POSITION_MIN_PAIRS:
+        return None
+    return {"near_fixes": near, "device_fixes": len(d_records), "within_m": POSITION_AGREE_M}
 
 
 def _position(aircraft: list[Fix], device: list[Fix]) -> dict | None:
@@ -174,45 +307,181 @@ def track_offset(aircraft: list[Fix], device: list[Fix]) -> TrackShift | None:
                                      "rise_m": round(rise, 2)})
 
 
-def _apart(a: Session, b: Session) -> bool:
-    """Two sessions of one side whose spans do not overlap: pieces of one flight, or two flights."""
-    if None in (a.lo, a.hi, b.lo, b.hi):
+def track_relation(aircraft: list[Fix], device: list[Fix]) -> tuple[TrackShift | None, str | None, dict]:
+    """The shift between two tracks on clocks with no known relation: aircraft time = device time + shift.
+
+    With no clock to go by, the two tracks must be the same GNSS fixes, as an app writes the fixes the aircraft
+    sends; another flight at the same place lies metres off. Every shift is possible: each of up to TRACK_SAMPLE
+    device fixes votes, once per whole second, for the shifts that put an aircraft fix within TRACK_CELL_M of it,
+    and every shift with at least POSITION_MIN_PAIRS votes is scored on those fixes (median distance from the
+    aircraft track at the shifted time, _shift_cost). The best is refined in steps of SHIFT_FINE_S within a second
+    and scored on all device fixes; it is the relation when that median is within TRACK_AGREE_M. A hovering
+    aircraft can make another shift fit as well: when a shift more than SHIFT_RANGE_S away also scores within
+    TRACK_AGREE_M and at most twice the best, the fixes do not tell the times apart and the relation is ambiguous.
+    None, with the reason and the scores a reader needs, when the tracks are too short, nothing fits or it is
+    ambiguous.
+    """
+    if len(aircraft) < POSITION_MIN_PAIRS or len(device) < POSITION_MIN_PAIRS:
+        return None, "too_few_fixes", {}
+    sample = device[::max(1, len(device) // TRACK_SAMPLE)]
+    cell_lat = TRACK_CELL_M / (math.pi * EARTH_RADIUS_M / 180.0)
+    cell_lon = cell_lat / max(math.cos(math.radians(aircraft[0][1])), 1e-6)
+    grid: dict[tuple[int, int], set[int]] = defaultdict(set)      # whole seconds of the aircraft fixes per cell
+    for at, lat, lon, _ in aircraft:
+        grid[(math.floor(lat / cell_lat), math.floor(lon / cell_lon))].add(math.floor(at))
+    votes: Counter = Counter()
+    for dt, lat, lon, _ in sample:
+        i, j = math.floor(lat / cell_lat), math.floor(lon / cell_lon)
+        seconds = set().union(*(grid.get((i + di, j + dj), ()) for di in (-1, 0, 1) for dj in (-1, 0, 1)))
+        votes.update({second - math.floor(dt) for second in seconds})
+    times = [fix[0] for fix in aircraft]
+    scores: dict[int, float] = {}
+    for shift, count in votes.items():
+        if count >= POSITION_MIN_PAIRS:
+            found = _shift_cost(aircraft, times, sample, float(shift))
+            if found is not None:
+                scores[shift] = found[0]
+    if not scores:
+        return None, "no_fit", {}
+    centre = min(scores, key=lambda shift: (scores[shift], abs(shift)))
+    fine = {}
+    for k in range(-round(1.0 / SHIFT_FINE_S), round(1.0 / SHIFT_FINE_S) + 1):
+        shift = round(centre + k * SHIFT_FINE_S, 2)
+        found = _shift_cost(aircraft, times, device, shift)
+        if found is not None:
+            fine[shift] = found
+    if not fine:
+        return None, "no_fit", {"closest_median_m": round(scores[centre], 2), "closest_shift_s": float(centre)}
+    best = min(fine, key=lambda shift: (fine[shift][0], abs(shift)))
+    cost, records = fine[best]
+    if cost > TRACK_AGREE_M:
+        return None, "no_fit", {"closest_median_m": round(cost, 2), "closest_shift_s": round(best, 3)}
+    others = [score for shift, score in scores.items() if abs(shift - best) > SHIFT_RANGE_S]
+    second = min(others) if others else None
+    if second is not None and second <= TRACK_AGREE_M and second <= TRACK_DISTINCT * cost:
+        return None, "ambiguous", {"best_median_m": round(cost, 2), "best_shift_s": round(best, 3),
+                                   "other_median_m": round(second, 2)}
+    return TrackShift(best, records, {"aircraft_minus_device_s": round(best, 3), "median_m": round(cost, 2),
+                                      "pairs": len(records),
+                                      "next_median_m": None if second is None else round(second, 2),
+                                      "shifts_scored": len(scores)}), None, {}
+
+
+def _span(session: Session, view: View) -> tuple[float, float] | None:
+    """The span of a session on its pair's timeline: its UTC span, its relative span, else the times of its track."""
+    if view.source == UTC and session.lo is not None and session.hi is not None:
+        return session.lo + view.shift, session.hi + view.shift
+    if view.source == session.rel_clock and session.rel_lo is not None:
+        return session.rel_lo + view.shift, session.rel_hi + view.shift
+    times = [fix[0] for fix in _fixes(session, view)]
+    return (times[0], times[-1]) if times else None
+
+
+def _apart(a: tuple | None, b: tuple | None) -> bool:
+    """Two spans of one side that do not overlap: pieces of one flight, or two flights."""
+    if a is None or b is None:
         return False
-    return a.hi <= b.lo or b.hi <= a.lo
+    return a[1] <= b[0] or b[1] <= a[0]
 
 
-def _boundaries(aircraft: Session, device: Session) -> tuple[dict, list[list[int]]]:
+def _boundary(session: Session, kind: str, last: bool, view: View):
+    """The first (or last) boundary of a kind whose record has a time on the view."""
+    found = [b for b in session.boundaries if b.kind == kind and view.at(b.rec) is not None]
+    if not found:
+        return None
+    return max(found, key=lambda b: view.at(b.rec)) if last else min(found, key=lambda b: view.at(b.rec))
+
+
+def _boundaries(aircraft: Session, device: Session, a_view: View, d_view: View) -> tuple[dict, list[list[int]]]:
     """Differences aircraft minus device of the boundaries both sessions observed, and the record pairs."""
     diffs, pairs = {}, []
     for kind in PAIRED_BOUNDARIES:
         last = kind in LAST_BOUNDARIES
-        a, d = aircraft.boundary(kind, last=last), device.boundary(kind, last=last)
+        a, d = _boundary(aircraft, kind, last, a_view), _boundary(device, kind, last, d_view)
         if a is not None and d is not None:
-            diffs[kind] = a.rec.when - d.rec.when
+            diffs[kind] = a_view.at(a.rec) - d_view.at(d.rec)
             pairs.append([a.rec.record_id, d.rec.record_id])
     return diffs, pairs
 
 
+def _relation_entry(session: Session, relation: Relation | None, refused: dict) -> dict | None:
+    """How a session without a UTC span was put on UTC for the pair: its relation, or why it has none."""
+    if session.lo is not None or session.rel_clock is None:
+        return None
+    if relation is not None:
+        return relation.as_json()
+    return {"status": "unconfirmed", "method": "samples", "clock": session.rel_clock,
+            **({"samples": refused[session.rel_clock]} if session.rel_clock in refused else {"samples": None})}
+
+
+@dataclass(slots=True)
+class _Pair:
+    """The timeline a link was compared on: the views of its two sessions and their spans there."""
+    a_view: View
+    d_view: View
+    a_span: tuple[float, float] | None
+    d_span: tuple[float, float] | None
+    a_fixes: list[Fix]
+    d_fixes: list[Fix]
+
+    def aircraft_on_device(self) -> tuple | None:
+        """The aircraft span on the device session's own timeline, where the device's other candidates lie."""
+        return None if self.a_span is None else (self.a_span[0] - self.d_view.shift, self.a_span[1] - self.d_view.shift)
+
+    def device_on_aircraft(self) -> tuple | None:
+        return None if self.d_span is None else (self.d_span[0] - self.a_view.shift, self.d_span[1] - self.a_view.shift)
+
+
 def build_links(sessions: list[Session], serials: dict[int, set[str]], own_serials: dict[str, set[str]],
-                masks: dict[str, str]) -> list[Link]:
+                masks: dict[str, str], recs: list[Rec] = ()) -> list[Link]:
     """Links between the aircraft sessions and the device sessions of each plugin.
 
     serials maps a record_id to the hashes of the aircraft serial numbers it carries, own_serials an input to
     every such hash in that evidence (it is read for aircraft inputs: one aircraft evidence is one aircraft,
-    whichever record names it), and masks a hash to its masked form. The acquisition of both sessions of a linked
-    pair becomes both.
+    whichever record names it), and masks a hash to its masked form. recs are all records of the run; those with
+    a UTC time and seconds on a relative clock give the time relations. The acquisition of both sessions of a
+    linked pair becomes both.
     """
-    fixes: dict[int, list[Fix]] = {}
+    found, refused = relations(list(recs))
+    rel = {id(s): found.get(s.rel_clock) for s in sessions if s.lo is None and s.rel_clock is not None}
+    utc_views = {id(s): _utc_view(s, rel.get(id(s))) for s in sessions}
     links: list[Link] = []
+    pairs: dict[int, _Pair] = {}
     linkable: list[tuple[Link, dict, list[list[int]]]] = []
     for aircraft in (s for s in sessions if s.platform == "aircraft"):
         for device in (s for s in sessions if s.platform in DEVICE_PLATFORMS and s.plugin_id == aircraft.plugin_id):
-            timed = None not in (aircraft.lo, aircraft.hi, device.lo, device.hi)
-            overlap = min(aircraft.hi, device.hi) - max(aircraft.lo, device.lo) if timed else None
+            a_view, d_view = utc_views[id(aircraft)], utc_views[id(device)]
             same_key = aircraft.group_key is not None and aircraft.group_key == device.group_key
-            if not same_key and (overlap is None or overlap < 0):
+            relation = {side: entry for side, entry in (
+                ("aircraft", _relation_entry(aircraft, rel.get(id(aircraft)), refused)),
+                ("device", _relation_entry(device, rel.get(id(device)), refused))) if entry is not None}
+            area = None
+            if a_view is None or d_view is None:
+                # a side has no UTC: look for the relation of the two tracks where they meet in space
+                area = _area(aircraft, device)
+                if area is None and not same_key:
+                    continue
+                a_line, d_line = _track_line(aircraft), _track_line(device)
+                if area is not None and a_line is not None and d_line is not None:
+                    fit, reason, detail = track_relation(_fixes(aircraft, View(a_line)), _fixes(device, View(d_line)))
+                    if fit is not None:
+                        a_view, d_view = View(a_line, -fit.offset_s), View(d_line)
+                        relation["track"] = {"status": "confirmed", "method": "track", "aircraft_clock": a_line,
+                                             "device_clock": d_line, **fit.summary}
+                    else:
+                        relation["track"] = {"status": "unconfirmed", "method": "track", "reason": reason, **detail}
+            timed = a_view is not None and d_view is not None
+            pair = None
+            if timed:
+                pair = _Pair(a_view, d_view, _span(aircraft, a_view), _span(device, d_view), [], [])
+            overlap = None
+            if pair is not None and pair.a_span is not None and pair.d_span is not None:
+                overlap = min(pair.a_span[1], pair.d_span[1]) - max(pair.a_span[0], pair.d_span[0])
+            if not same_key and area is None and (overlap is None or overlap < 0):
                 continue
-            link = Link(aircraft, device, PENDING)
+            link = Link(aircraft, device, PENDING, time_relation=relation or None)
+            if area is not None and not timed:
+                link.matched["position_area"] = area
             own = own_serials.get(aircraft.input_ref, set())
             seen = set().union(*(serials.get(rec.record_id, set()) for rec in device.members))
             if own and seen:
@@ -228,7 +497,7 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
                     link.matched["time_range"] = {"overlap_s": round(overlap, 3)}
                 else:
                     link.mismatched["time_range"] = {"gap_s": round(-overlap, 3)}
-            diffs, pairs = _boundaries(aircraft, device)
+            diffs, boundary_pairs = _boundaries(aircraft, device, pair.a_view, pair.d_view) if pair else ({}, [])
             if diffs:
                 spread = max(diffs.values()) - min(diffs.values())
                 entry = {"diff_s": {kind: round(value, 3) for kind, value in diffs.items()},
@@ -240,10 +509,8 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
                 else:                       # one boundary alone cannot disagree
                     link.matched["boundary_order"] = {**entry, "partial": True}
             if overlap is not None and overlap >= 0:
-                for session in (aircraft, device):
-                    if id(session) not in fixes:
-                        fixes[id(session)] = _fixes(session)
-                position = _position(fixes[id(aircraft)], fixes[id(device)])
+                pair.a_fixes, pair.d_fixes = _fixes(aircraft, pair.a_view), _fixes(device, pair.d_view)
+                position = _position(pair.a_fixes, pair.d_fixes)
                 if position is not None:
                     side = link.matched if position["median_m"] <= POSITION_AGREE_M else link.mismatched
                     side["position"] = position
@@ -251,23 +518,54 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
             if "aircraft_serial" in link.mismatched or "time_range" in link.mismatched:
                 link.state = UNLINKED
             elif "time_range" in link.matched and (same_key or agree) and not link.mismatched:
-                linkable.append((link, diffs, pairs))
+                linkable.append((link, diffs, boundary_pairs))
+            if pair is not None:
+                pairs[id(link)] = pair
             links.append(link)
 
     open_links = [link for link in links if link.state != UNLINKED]
     for link in links:
         link.candidate_count = sum(1 for other in open_links if other.device is link.device)
-    for link, diffs, pairs in linkable:
-        other_aircraft = [o.aircraft for o in open_links if o.device is link.device and o is not link]
-        other_devices = [o.device for o in open_links if o.aircraft is link.aircraft and o is not link]
-        if (all(_apart(other, link.aircraft) for other in other_aircraft)
-                and all(_apart(other, link.device) for other in other_devices)):
+
+    def apart(link: Link, other: Link, side: str) -> bool:
+        """The other candidate of one session lies apart in time from this link, on that session's timeline. A
+        candidate whose track was laid on the other and fitted at no shift is another flight, not a rival."""
+        track = (other.time_relation or {}).get("track")
+        if track is not None and track.get("reason") == "no_fit":
+            return True
+        own = (link.time_relation or {}).get("track") or {}
+        fits = (track or {}).get("status") == "confirmed" or (track or {}).get("reason") == "ambiguous"
+        if side == "aircraft" and own.get("status") == "confirmed" and fits:
+            return True     # two logs of one phone that both are the aircraft's own fixes: one flight, two records
+        if side == "device" and own.get("status") == "confirmed" and fits:
+            theirs_m = track.get("median_m", track.get("best_median_m"))
+            if theirs_m > TRACK_DISTINCT * own["median_m"]:
+                return True     # the other aircraft fits this phone's fixes far worse: another flight at the place
+        mine, theirs = pairs.get(id(link)), pairs.get(id(other))
+        if mine is None or theirs is None:
+            return False
+        if side == "device":            # two aircraft sessions for one device session
+            if mine.d_view.source != theirs.d_view.source:
+                return False
+            return _apart(theirs.aircraft_on_device(), mine.aircraft_on_device())
+        if mine.a_view.source != theirs.a_view.source:
+            return False
+        return _apart(theirs.device_on_aircraft(), mine.device_on_aircraft())
+
+    for link, diffs, boundary_pairs in linkable:
+        other_aircraft = [o for o in open_links if o.device is link.device and o is not link]
+        other_devices = [o for o in open_links if o.aircraft is link.aircraft and o is not link]
+        if (all(apart(link, other, "device") for other in other_aircraft)
+                and all(apart(link, other, "aircraft") for other in other_devices)):
             link.state = LINKED
+            if link.time_relation is not None:
+                continue        # an offset holds between two UTC clocks; the relation is kept instead
             if diffs and not other_aircraft and not other_devices:
                 link.offset_s = statistics.median(diffs.values())
-                link.offset_records = pairs
+                link.offset_records = boundary_pairs
             else:       # a linked pair overlaps in time, so the fixes of both sessions have been read
-                shift = track_offset(fixes[id(link.aircraft)], fixes[id(link.device)])
+                pair = pairs[id(link)]
+                shift = track_offset(pair.a_fixes, pair.d_fixes)
                 if shift is not None:
                     link.offset_s, link.offset_records = shift.offset_s, shift.records
                     link.matched["track_shift"] = shift.summary
