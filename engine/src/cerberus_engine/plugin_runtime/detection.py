@@ -6,12 +6,30 @@ from inspect import signature
 from cerberus_engine.parsing.errors import fail
 
 
+class PluginProfileBindings(tuple):
+    """Legacy descriptors and the loaded profiles' file role capabilities."""
+
+    from_plugin_registry = True
+
+    def __new__(cls, profiles=(), *, extraction_roles=None):
+        result = super().__new__(cls, profiles)
+        result.extraction_roles = extraction_roles if extraction_roles is not None else {}
+        return result
+
+
 def parser_profiles(registry, available):
-    """Build descriptors only from runnable plugins with explicit bindings."""
-    plugins = tuple(p for p in registry.available()
-                    if (p.profile_key, p.profile_version) in available and p.detection_bindings)
+    """Describe runnable plugins and translate any legacy detection bindings."""
+    runnable = tuple(p for p in registry.available() if (p.profile_key, p.profile_version) in available)
+    extraction_roles = {
+        (plugin.profile_key, plugin.profile_version): tuple(
+            (definition.file_role, frozenset(definition.options.get("companions", {}).values()))
+            for definition in plugin.extractions
+        )
+        for plugin in runnable
+    }
+    plugins = tuple(plugin for plugin in runnable if plugin.detection_bindings)
     if not plugins:
-        return ()
+        return PluginProfileBindings(extraction_roles=extraction_roles)
     from cerberus_engine.detection.models import CompanionRule, ParserProfile
 
     result = []
@@ -37,4 +55,4 @@ def parser_profiles(registry, available):
                 companions=tuple(CompanionRule(**asdict(item)) for item in binding.companions),
                 **format_selector,
             ))
-    return tuple(result)
+    return PluginProfileBindings(result, extraction_roles=extraction_roles)

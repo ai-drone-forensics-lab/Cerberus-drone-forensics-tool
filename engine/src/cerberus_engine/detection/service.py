@@ -23,13 +23,14 @@ from ..persistence.detection_store import (
 from ..persistence.evidence_store import _json, has_active_workspace
 from ..workspaces.workspace import local_path, workspace_member_path
 from .catalog import catalog_rules
+from .file_structure import check_file_structure
+from .integrity import IntegrityScan
 from .models import (
     CandidateResult, CompanionRule, DetectionContext, DetectionResult, DetectionRule, FormatProbe, MatchStage,
     ParserProfile, ParsingTarget, PreparedParsingInput, TargetFile,
 )
-from .profiles import DEFAULT_PARSER_PROFILES, ProfileVersion, select_profile
+from .profiles import ProfileVersion, detection_profiles, select_profile
 from .search_results import summarize_rule_search
-from .ubx import UBX_NAV_PVT_RULE
 
 
 type Match = tuple[DetectionRule, tuple[MatchStage, ...]]
@@ -37,11 +38,6 @@ type SiblingIndex = dict[tuple[UUID | None, PurePosixPath], list[InventoryFile]]
 _DEFAULT_PREFIX_BUDGET = 16 * 1024 * 1024
 _CONTAINER_FORMATS = frozenset({"zip", "gzip", "tar", "img", "sqlite", "plist", "xz", "cpio"})
 _UNSEARCHED_ARCHIVE_NOTICES = {"ARCHIVE_FORMAT_UNSUPPORTED", "ARCHIVE_INCOMPLETE_DOWNLOAD", "ARCHIVE_PARTIAL_RECOVERY"}
-_REDETECTION_VERSIONS = {
-    "FLY02": ("1",), "FLY03": ("1", "2"), "FLY04": ("1",),
-    "HOV11": ("1",), "HOV12": ("1",), "HOV14": ("1",), "HOV15": ("1", "2"),
-    "MAV02": ("1", "2"), "NEO02": ("1", "2"), "POT12": ("1",), "POT13": ("1", "2"),
-}
 _SQLITE_RELATION_SUFFIXES = {"has_wal": "-wal", "has_shm": "-shm"}
 _SQLITE_ROLE_SUFFIXES = {"wal": "-wal", "shm": "-shm"}
 _SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
@@ -65,6 +61,8 @@ def detect_artifacts(
     parser_profiles: Sequence[ParserProfile] | None = None,
     available_profiles: Collection[ProfileVersion] = (),
     prefix_budget_bytes: int = _DEFAULT_PREFIX_BUDGET,
+    _integrity_scan: IntegrityScan | None = None,
+    select_targets: bool = True,
 ) -> DetectionResult:
     """Audit candidates and save targets with a selected profile."""
     if prefix_budget_bytes < 0:
@@ -74,10 +72,12 @@ def detect_artifacts(
     database = local_path(_database_path(case, input_id), must_exist=True)
     case.activate()
     inventory = load_inventory(database, case.case_id, input_id)
-    rules = (*catalog_rules(), UBX_NAV_PVT_RULE) if rules is None else tuple(rules)
+    rules = catalog_rules() if rules is None else tuple(rules)
     if inventory.platform_hint is not None:
         rules = tuple(sorted(rules, key=lambda rule: inventory.platform_hint not in rule.platform_hints))
-    profiles = DEFAULT_PARSER_PROFILES if parser_profiles is None else tuple(parser_profiles)
+    if not select_targets:
+        available_profiles = ()
+    profiles = detection_profiles(rules, parser_profiles)
     path_matches = _path_candidates(inventory, rules)
     workspace = None
     workspace_error = None
@@ -104,8 +104,9 @@ def detect_artifacts(
             (entry.file_id, entry.work_relative_path) for entry in inventory.files.values()
             if _listed_ready(entry) and (inspect_related or entry.file_id in path_matches)
         ))
+    inspections = []
     candidates, search, coverage, cpio_files = _structure_candidates(
-        inventory, rules, path_matches, format_checks, workspace, prefix_budget_bytes,
+        inventory, rules, path_matches, format_checks, workspace, prefix_budget_bytes, inspections=inspections,
     )
     search["preferred_platform_rules"] = [rule.key for rule in rules if inventory.platform_hint in rule.platform_hints]
     if recovered or recovery_errors:
@@ -134,13 +135,12 @@ def detect_artifacts(
         and any(rule.companions or rule.key in profiled_companions for rule, _ in matches)
     }
     siblings: SiblingIndex = defaultdict(list)
-    # Keep duplicate paths so companion checks can reject ambiguous matches.
+    # Keep duplicate paths so a companion rule can report an ambiguous match.
     if companion_parents:
         for entry in inventory.files.values():
             if entry.entry_type == "file" and entry.parent_id in companion_parents:
                 siblings[entry.parent_id, _companion_path(entry.original_path)].append(entry)
     outcomes = []
-    inspections = []
     for entry, matches in candidates:
         outcome = _inspect_candidate(
             case, database, entry, matches, inventory, workspace, workspace_error,
@@ -149,6 +149,7 @@ def detect_artifacts(
             input_conditions,
             inspections,
             siblings,
+            _integrity_scan,
         )
         if outcome is not None:
             if entry.file_id in recovery_errors:
@@ -170,7 +171,7 @@ def detect_artifacts(
     }
     run_id = uuid4()
     target_ids = save_detection(
-        database, case.case_id, input_id, run_id=run_id, outcomes=outcomes,
+        database, case.case_id, input_id, run_id=run_id, outcomes=outcomes, select_targets=select_targets,
         summary={
             "status": status,
             "inventory_status": inventory.status,
@@ -240,7 +241,9 @@ def _unsearched_archive_reasons(
     return reasons
 
 
-def prepare_parsing_input(case: CaseSession, input_source_id: UUID | str) -> PreparedParsingInput | None:
+def prepare_parsing_input(
+    case: CaseSession, input_source_id: UUID | str, *, rules: Sequence[DetectionRule] | None = None,
+) -> PreparedParsingInput | None:
     """Prepare the input's ready targets for this case session.
 
     Paths expire when the session closes. The runner checks hashes before parsing.
@@ -250,8 +253,21 @@ def prepare_parsing_input(case: CaseSession, input_source_id: UUID | str) -> Pre
     database = local_path(_database_path(case, input_id), must_exist=True)
     case.activate()
     targets = load_ready_targets(database, case.case_id, input_id)
-    stale = [target for target, _ in targets if target["decision_detail"].get("rule_version") in
-             _REDETECTION_VERSIONS.get(target["decision_detail"].get("rule"), ())]
+    active_rules = {rule.key: rule for rule in catalog_rules()}
+    if rules is not None:
+        active_rules.update((rule.key, rule) for rule in rules)
+    stale = []
+    for target, _ in targets:
+        decision = target["decision_detail"]
+        rule = active_rules.get(decision.get("rule"))
+        saved_version = decision.get("rule_version")
+        if rule is None:
+            requires_redetection = decision.get("redetect_on_version_change") is True
+        else:
+            requires_redetection = (saved_version in rule.redetect_versions
+                                    or (rule.redetect_on_version_change and saved_version != rule.version))
+        if requires_redetection:
+            stale.append(target)
     if stale:
         block_unprepared_targets(database, case.case_id, input_id, [
             _preparation_failure(target, "TARGET_REDETECTION_REQUIRED", "Run detection with the current artifact rule.")
@@ -348,7 +364,8 @@ def detect_and_prepare_inputs(
         detection = detect_artifacts(
             case, input_id, rules=rules, parser_profiles=parser_profiles, available_profiles=available_profiles,
         )
-        prepared = prepare_parsing_input(case, detection.input_source_id) if detection.status == "READY" else None
+        prepared = (prepare_parsing_input(case, detection.input_source_id, rules=rules)
+                    if detection.status == "READY" else None)
         results.append((detection, prepared))
     return tuple(results)
 
@@ -480,6 +497,8 @@ def _structure_candidates(
     format_checks: dict[UUID, dict],
     workspace: Path | None,
     budget: int,
+    *,
+    inspections: list[dict] | None = None,
 ) -> tuple[list[tuple[InventoryFile, list[Match]]], dict, dict[str, Counter[str]], set[UUID]]:
     candidates = []
     prefix_limit = (EXTENDED_ARTIFACT_PREFIX_BYTES if any(rule.extended_signature for rule in rules)
@@ -516,7 +535,7 @@ def _structure_candidates(
             if file.entry_type == "file" and _listed_ready(file) and any(not rule.extended_signature for rule in eligible):
                 digest = format_checks.get(file.file_id, {}).get("artifact_prefix_sha256")
                 standard_charges[file.file_id] = _prefix_charge(ARTIFACT_PREFIX_BYTES, file.size_bytes or 0, digest)
-    # Reserve enough bytes for the remaining standard signatures.
+    # Reserve budget for files that still need a standard prefix check.
     standard_reserve = sum(standard_charges.values())
     for file in files:
         standard_reserve -= standard_charges.get(file.file_id, 0)
@@ -587,7 +606,23 @@ def _structure_candidates(
             if file.entry_type not in rule.entry_types:
                 continue
             rule_prefix = prefix if rule.extended_signature else standard_prefix
-            if file_format in rule.formats or (rule_prefix and rule.signature is not None and rule.signature(rule_prefix)):
+            structure_match = file_format in rule.formats
+            if not structure_match and rule_prefix and rule.signature is not None:
+                try:
+                    structure_match = rule.signature(rule_prefix)
+                except Exception as error:
+                    search.setdefault("signature_failures", []).append({
+                        "rule": rule.key, "file_id": str(file.file_id),
+                        "error": error_detail(error, module=__name__),
+                    })
+                    if inspections is not None:
+                        match = matches.get(rule.key)
+                        inspections.append({
+                            "rule": rule.key, "file_id": file.file_id,
+                            "match_stages": sorted(match[1]) if match else (), "status": "inspection_failed",
+                        })
+                    continue
+            if structure_match:
                 _, stages = matches.setdefault(rule.key, (rule, set()))
                 stages.add("S3")
             elif rule.key not in matches and rule.signature is not None:
@@ -615,7 +650,7 @@ def _read_verified_prefix(
         digest = hashlib.sha256(prefix)
         expected = expected_prefix
         if expected is None:
-            # Legacy inventories only recorded the whole-file hash.
+            # Older registrations may have only a whole-file hash.
             expected = file.sha256
             remaining = state.st_size - len(prefix)
             while remaining:
@@ -740,11 +775,21 @@ def _inspection_context(
 
 def _probe_file(
     case: CaseSession, database: Path, workspace: Path, file: InventoryFile, matches: list[Match],
-    inventory: DetectionInventory,
-) -> list[tuple[Match, FormatProbe]]:
+    inventory: DetectionInventory, integrity_scan: IntegrityScan | None,
+) -> tuple[list[tuple[Match, FormatProbe]], dict]:
     path = _working_file(workspace, file.work_relative_path)
-    with _open_local(path, path.lstat()) as stream:
+    stat = path.lstat()
+    checked_integrity = None
+    with _open_local(path, stat) as stream:
         _check_content(stream, file)
+        stream.seek(0)
+        verdict = check_file_structure(stream, stat.st_size)
+        if integrity_scan is not None:
+            checked_integrity = integrity_scan.check_candidate(file.file_id, file.original_path, stream, stat.st_size, verdict)
+        file_format, version, structure_status, structure_reason = verdict
+        structure = {
+            "format": file_format, "version": version, "status": structure_status, "basis": structure_reason,
+        }
         probes = []
         for match in matches:
             try:
@@ -754,9 +799,14 @@ def _probe_file(
                 probe = FormatProbe(None, None, "inspection_failed", str(error), details={
                     "condition_structure_match": False, "inspection_failed": True,
                 })
+            if probe.status == "identified" and probe.format == file_format and structure_status == "INVALID":
+                probe = replace(probe, status="invalid", basis=structure_reason,
+                                details={**probe.details, "probe_basis": probe.basis})
             probes.append((match, probe))
+    if integrity_scan is not None and checked_integrity is not None:
+        integrity_scan.record_candidate(checked_integrity)
     if not any(rule.requirements or rule.context_check is not None for (rule, _), _ in probes):
-        return probes
+        return probes, structure
     context = _inspection_context(case, database, inventory, workspace, file, path)
     checked = []
     for (rule, stages), probe in probes:
@@ -786,7 +836,7 @@ def _probe_file(
                 probe = replace(probe, status="pending", basis="The external processing tool or version is missing.",
                                 details={**probe.details, "hold_kind": "missing_processing_provenance"})
         checked.append(((rule, stages), probe))
-    return checked
+    return checked, structure
 
 
 def _input_contexts(
@@ -829,6 +879,7 @@ def _inspect_candidate(
     input_conditions: dict[str, dict],
     inspections: list[dict],
     siblings: SiblingIndex,
+    integrity_scan: IntegrityScan | None,
 ) -> dict | None:
     all_stages = sorted({stage for _, stages in matches for stage in stages})
     detail = {
@@ -861,7 +912,9 @@ def _inspect_candidate(
                 }, "BLOCKED", "EXTERNAL_PROCESSING_REQUIRED")
             return _outcome(file, {**detail, "error": workspace_error}, "BLOCKED", "FILE_UNAVAILABLE")
         try:
-            probes = _probe_file(case, database, workspace, file, matches, inventory)
+            probes, detail["structure_check"] = _probe_file(
+                case, database, workspace, file, matches, inventory, integrity_scan,
+            )
         except (OSError, ValueError, sqlite3.Error) as error:
             diagnostic = error_detail(error, module=__name__, code=None if isinstance(error, OSError) else "INPUT_READ_FAILED")
             return _outcome(file, {**detail, "error": diagnostic}, "BLOCKED", "FILE_VERIFICATION_FAILED")
@@ -923,6 +976,8 @@ def _inspect_candidate(
         basis=probe.basis,
         confirmed_platform=probe.confirmed_platform,
     )
+    if rule.redetect_on_version_change:
+        detail["redetect_on_version_change"] = True
     if probe.status == "inspection_failed":
         return _outcome(file, detail, "BLOCKED", "RULE_INSPECTION_FAILED")
     if probe.status == "invalid":
@@ -941,6 +996,8 @@ def _inspect_candidate(
     profile, profile_issue, profile_candidates = select_profile(
         rule.key, probe.version, aircraft_model, profiles, available_profiles, model_observation=model_observation,
         data_format=probe.format, format_variant=format_variant,
+        require_observed_model=rule.require_observed_model, normalize_observed_model=rule.normalize_observed_model,
+        catalog_profiles=rule.profiles,
     )
     profile_companions = profile.companions if profile is not None else ()
     if link_target is None:
@@ -953,6 +1010,14 @@ def _inspect_candidate(
             return _outcome(file, detail, "BLOCKED", "ARTIFACT_CONDITIONS_PENDING")
         detail["link_target"] = link_target
         members, relations, gaps = [_member(file, "primary", True)], [], []
+    unsupported_roles = set()
+    if profile is not None and profile.extraction_roles is not None:
+        member_roles = {member["file_role"] for member in members}
+        handled_roles = {
+            role for file_role, companions in profile.extraction_roles if file_role in member_roles
+            for role in (file_role, *companions)
+        }
+        unsupported_roles = {member["file_role"] for member in members if member["is_required"]} - handled_roles
     detail.update(
         aircraft_model_hint=aircraft_model,
         profile_candidates=profile_candidates,
@@ -968,12 +1033,18 @@ def _inspect_candidate(
         status, reason = "BLOCKED", "REQUIRED_FILE_UNAVAILABLE"
     elif profile_issue is not None:
         status, reason = "BLOCKED", profile_issue
-    elif rule.key in {"NEO02", "MAV02"} and probe.details.get("declaration_schema_status") != "verified":
-        status, reason = "BLOCKED", "ARTIFACT_CONDITIONS_PENDING"
-        detail.update(basis="The DJI DAT declaration schema was not verified.",
-                      hold_kinds=["declaration_schema_unverified"])
+    elif unsupported_roles:
+        status, reason = "BLOCKED", "PROFILE_FILE_ROLE_UNSUPPORTED"
+        detail.update(basis="The selected parser profile does not handle every required target file role.",
+                      unsupported_required_roles=sorted(unsupported_roles))
     else:
-        status, reason = "READY", "TARGET_READY"
+        readiness_issue = rule.readiness_check(probe) if rule.readiness_check is not None else None
+        if readiness_issue is None:
+            status, reason = "READY", "TARGET_READY"
+        else:
+            basis, hold_kind = readiness_issue
+            status, reason = "BLOCKED", "ARTIFACT_CONDITIONS_PENDING"
+            detail.update(basis=basis, hold_kinds=[hold_kind])
     if profile_issue == "MODEL_UNCONFIRMED":
         detail["basis"] = (model_observation or {}).get("basis", "The profile requires verified aircraft model evidence.")
         detail["hold_kinds"] = [(model_observation or {}).get("hold_kind", "input_evidence")]

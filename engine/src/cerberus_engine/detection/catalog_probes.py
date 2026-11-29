@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .catalog_types import Artifact
+from .metadata_checks import _unique_json_object, decode_plist
 from .models import FormatProbe
 
 
@@ -20,6 +21,7 @@ _SAMPLE_BYTES = 256 * 1024
 _ULOG_MAGIC = b"ULog\x01\x12\x35"
 _ULOG_FIELD = re.compile(rb"[A-Za-z0-9_/-]+(?:\[[1-9][0-9]*\])? [A-Za-z0-9_]+")
 _KEY_TYPES = {"str": str, "int": int, "bytes": bytes, "dict": dict, "list": list, "bool": bool}
+_MISSING = object()
 
 
 def media_format(prefix: bytes) -> str | None:
@@ -100,13 +102,18 @@ def _key_type_matches(value: object, expected: str | None) -> bool:
     return type(value) is _KEY_TYPES.get(expected)
 
 
-def _has_key(mapping: dict, path: str, expected: str | None) -> bool:
+def _key_value(mapping: dict, path: str) -> object:
     value = mapping
     for key in path.split("."):
         if not isinstance(value, dict) or key not in value:
-            return False
+            return _MISSING
         value = value[key]
-    return _key_type_matches(value, expected)
+    return value
+
+
+def _has_key(mapping: dict, path: str, expected: str | None) -> bool:
+    value = _key_value(mapping, path)
+    return value is not _MISSING and _key_type_matches(value, expected)
 
 
 def _matching_keys(mappings: Iterator[dict], evidence: dict) -> dict | None:
@@ -115,7 +122,12 @@ def _matching_keys(mappings: Iterator[dict], evidence: dict) -> dict | None:
     for mapping in mappings:
         for group in groups:
             if group and all(_has_key(mapping, key, types.get(key)) for key in group):
-                return {"matched_keys": list(group)}
+                matched = {"matched_keys": list(group)}
+                if version_key := evidence.get("version_key"):
+                    version = _key_value(mapping, version_key)
+                    if type(version) in (str, int) and str(version).strip():
+                        matched["observed_format_version"] = str(version)
+                return matched
     return None
 
 
@@ -125,6 +137,13 @@ def _key_mappings(tree: object, evidence: dict) -> Iterator[dict]:
             yield tree
     else:
         yield from _mappings(tree)
+
+
+class _UniquePlistDict(dict):
+    def __setitem__(self, key, value):
+        if key in self:
+            raise ValueError("Duplicate plist key.")
+        super().__setitem__(key, value)
 
 
 def _structured_keys(kind: str, sample: bytes, limited: bool, evidence: dict) -> dict | None:
@@ -146,9 +165,13 @@ def _structured_keys(kind: str, sample: bytes, limited: bool, evidence: dict) ->
     if limited:
         return None
     if kind == "json":
-        return _matching_keys(_key_mappings(json.loads(sample), evidence), evidence)
+        object_hook = _unique_json_object if "version_key" in evidence else None
+        tree = json.loads(sample, object_pairs_hook=object_hook)
+        return _matching_keys(_key_mappings(tree, evidence), evidence)
     if kind == "plist":
-        return _matching_keys(_key_mappings(plistlib.loads(sample), evidence), evidence)
+        dictionary_type = _UniquePlistDict if "version_key" in evidence else dict
+        tree = decode_plist(sample, dict_type=dictionary_type)
+        return _matching_keys(_key_mappings(tree, evidence), evidence)
     root = ET.fromstring(sample)
     local_root = root.tag.rsplit("}", 1)[-1]
     if evidence.get("roots") and local_root not in evidence["roots"]:
@@ -289,9 +312,26 @@ def probe_for(artifact: Artifact) -> Callable[[BinaryIO, Path], FormatProbe]:
             return FormatProbe(None, None, "unknown", "The required structure was not confirmed in the sample.",
                                details=detail)
         data_format, evidence = matched
+        detail.update(evidence)
+        expected_version = artifact.evidence.get("version")
+        version_key = artifact.evidence.get("version_key")
+        if version_key is not None:
+            version = detail.get("observed_format_version")
+            detail.update(version_key=version_key, expected_format_version=expected_version, condition_structure_match=True)
+            if version is None:
+                return FormatProbe(
+                    data_format, None, "unknown", "The required structure matched but its version is missing or invalid.",
+                    details=detail,
+                )
+            if version != expected_version:
+                return FormatProbe(
+                    data_format, version, "unsupported", "The observed file format version is unsupported.",
+                    details=detail,
+                )
+        else:
+            version = expected_version
         return FormatProbe(
-            data_format, artifact.evidence.get("version"), "identified", "Found the required structure in the sample.",
-            details={**detail, **evidence},
+            data_format, version, "identified", "Found the required structure in the sample.", details=detail,
         )
 
     return probe

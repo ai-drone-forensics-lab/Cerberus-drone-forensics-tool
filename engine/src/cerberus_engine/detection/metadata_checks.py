@@ -160,6 +160,14 @@ def _has_types(value: object, fields: Mapping[str, type | tuple[type, ...]]) -> 
     )
 
 
+def decode_plist(data: bytes, *, dict_type: type[dict] = dict) -> object:
+    """Report malformed plist data as a parse error."""
+    try:
+        return plistlib.loads(data, dict_type=dict_type)
+    except (ValueError, ExpatError, IndexError, AttributeError, OverflowError, RecursionError) as error:
+        raise plistlib.InvalidFileException() from error
+
+
 def _load_plist(stream: BinaryIO) -> object:
     data = stream.read(_LIMIT + 1)
     if len(data) > _LIMIT or not data:
@@ -168,8 +176,8 @@ def _load_plist(stream: BinaryIO) -> object:
     if b"<!ENTITY" in xml.upper():
         return None
     try:
-        return plistlib.loads(data)
-    except (plistlib.InvalidFileException, ValueError, ExpatError, IndexError, AttributeError, OverflowError, RecursionError):
+        return decode_plist(data)
+    except plistlib.InvalidFileException:
         if data.startswith(b"bplist00") or _PLIST_XML_HEADER.match(xml[:4096]):
             return _MALFORMED_PLIST
         return None
