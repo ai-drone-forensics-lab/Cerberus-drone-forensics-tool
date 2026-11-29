@@ -1,9 +1,10 @@
 """One analysis run: read the COMMON DB, write the analysis result DB.
 
-Steps so far: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time and the
-clock offset of linked sessions), step 2 (position check), step 3 (sessions, session links, identifiers) and
-step 6 (tracks). Every step reads COMMON columns whose meaning is the same for all aircraft and applies one
-rule to all of them; nothing is decided per manufacturer or per plugin.
+Steps: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time and the clock
+offset of linked sessions), step 2 (position check), step 3 (sessions, session links, identifiers), step 6
+(tracks), step 4 (events and event chains), step 5 (verdicts) and step 7 (the course of each action). Every step
+reads COMMON columns whose meaning is the same for all aircraft and applies one rule to all of them; nothing is
+decided per manufacturer or per plugin.
 The rows of a run are written in one transaction. A run that fails keeps its analysis_run row with the status
 failed and none of its other rows.
 """
@@ -13,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import acquisition as step_acquisition
+from . import actions as step_actions
+from . import events as step_events
 from . import identity as step_identity
 from . import links as step_links
 from . import position as step_position
@@ -21,15 +24,15 @@ from . import sessions as step_sessions
 from . import track as step_track
 from .common_db import CommonDb, RecordSamples
 from .records import Rec
-from .store import (add_identities, add_link, add_record, add_session, begin_run, finish_run, open_analysis_db,
-                    set_acquisition, set_members)
+from .store import (add_events_and_actions, add_identities, add_link, add_record, add_session, begin_run, finish_run,
+                    open_analysis_db, set_acquisition, set_members)
 
-ENGINE_VERSION = "0.2.0"
+ENGINE_VERSION = "0.3.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
     "session_link": step_links.RULE_VERSION, "identity": step_identity.RULE_VERSION,
-    "track": step_track.RULE_VERSION,
+    "track": step_track.RULE_VERSION, "event": step_events.RULE_VERSION, "action": step_actions.RULE_VERSION,
 }
 NO_SAMPLES = RecordSamples()
 
@@ -50,6 +53,9 @@ class RunSummary:
     offsets: int = 0                                    # linked pairs with a clock offset
     identities: dict = field(default_factory=dict)      # identifiers by kind
     track_points: int = 0
+    events: dict = field(default_factory=dict)          # events by event_type
+    actions: dict = field(default_factory=dict)         # actions by link_state
+    verdicts: dict = field(default_factory=dict)        # "request/execute" verdict pairs of the actions
 
 
 def run_analysis(
@@ -80,11 +86,21 @@ def run_analysis(
                 recs: list[Rec] = []
                 readings: list[step_sessions.Reading] = []
                 identifiers: list[tuple[int, str, str]] = []
+                events: list[step_events.Event] = []
+                state_readings: list[tuple] = []
+                input_readings: list[tuple] = []
+                clock_bounds: dict[str, tuple[str, float, float]] = {}
                 confirmed = ambiguous = position_ambiguous = 0
                 for run in runs:
                     times, samples = common.record_times(run), common.record_samples(run)
                     frames, keys = common.position_frames(run), common.session_keys(run)
                     models, ground, motor = common.aircraft_models(run), common.ground_states(run), common.motor_states(run)
+                    clocks = common.record_clocks(run)
+                    for name, bound in common.time_clocks(run).values():
+                        if bound is not None:   # names of one Evidence input
+                            follows, low, high = bound
+                            clock_bounds[f"{run.source_input_ref}:{name}"] = (
+                                f"{run.source_input_ref}:{follows}", low, high)
                     by_source: dict[str, Rec] = {}
                     for record in common.records(run):
                         source_id = record.source_record_id
@@ -99,6 +115,8 @@ def run_analysis(
                         rec = Rec(record_id, source_id, run.source_input_ref, run.plugin_id, record.platform,
                                   record.source_file_ref, record.source_sequence, when.utc_s, when.end_utc_s,
                                   sample.roles, sample.elapsed, position, keys.get(source_id), models.get(source_id))
+                        if source_id in clocks:
+                            rec.clock = f"{run.source_input_ref}:{clocks[source_id]}"
                         recs.append(rec)
                         by_source[source_id] = rec
                         confirmed += when.time_status == step_time.CONFIRMED
@@ -110,6 +128,10 @@ def run_analysis(
                             readings.append(step_sessions.Reading(rec, step_sessions.MOTOR_STATE, motor[source_id] == 1))
                     for source_id, kind, value in common.identity_values(run):
                         identifiers.append((by_source[source_id].record_id, kind, value))
+                    found, states, inputs = step_events.run_events(common.event_rows(run), by_source, run.rule_id)
+                    events.extend(found)
+                    state_readings.extend(states)
+                    input_readings.extend(inputs)
 
                 identities = step_identity.identities(identifiers)
                 serials: dict[int, set[str]] = {}
@@ -125,14 +147,22 @@ def run_analysis(
                 sessions = step_sessions.build_sessions(recs, readings)
                 links = step_links.build_links(sessions, serials, own_serials, masks)
                 track_points = 0
+                tracks: dict[int, step_track.Track] = {}
                 for session in sessions:
                     track = step_track.build_track(session)
                     add_session(db, run_id, session, track)
                     set_members(db, session, track)
                     track_points += len(track.points)
+                    tracks[id(session)] = track
                 for link in links:
                     add_link(db, link)
                 add_identities(db, identities)
+
+                events += step_events.state_events(state_readings, events) + step_events.input_events(input_readings)
+                events.sort(key=lambda e: (e.utc_s is None, e.utc_s or 0.0, e.rec.record_id))
+                conditions = {plugin: group["condition"] for plugin, group in acquired.items()}
+                actions = step_actions.build_actions(events, sessions, tracks, links, clock_bounds, conditions)
+                add_events_and_actions(db, events, actions)
 
                 finish_run(db, run_id, "done")
                 db.execute("COMMIT")
@@ -150,6 +180,9 @@ def run_analysis(
                 offsets=sum(1 for link in links if link.offset_s is not None),
                 identities=dict(Counter(row.id_kind for row in identities)),
                 track_points=track_points,
+                events=dict(Counter(event.event_type for event in events)),
+                actions=dict(Counter(action.link_state for action in actions)),
+                verdicts=dict(Counter(f"{a.request_verdict}/{a.execute_verdict}" for a in actions)),
             )
         finally:
             db.close()

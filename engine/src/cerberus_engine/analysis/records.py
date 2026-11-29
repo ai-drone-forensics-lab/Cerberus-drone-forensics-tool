@@ -24,6 +24,7 @@ class Rec:
     session_key: str | None = None
     model: str | None = None        # COMMON aircraft.model the record carries
     session_id: int | None = None   # step 3
+    clock: str | None = None        # input and COMMON time basis key of its time: times on one clock compare
 
     @property
     def when(self) -> float | None:
