@@ -31,7 +31,10 @@ a fix. The rows of the other roles are not a disagreement;
 they stay in the COMMON DB and in the trace. A frame whose main rows hold no fix takes no fix of another role: it
 keeps their height, or has no position. A record gets no position, and counts as a disagreement, when two of its
 roles that hold a position or a height are written in as many records and no other role in more, or when the
-rows of its main role carry two different positions: one of them is not chosen at random.
+rows of its main role carry two different positions: one of them is not chosen at random. One exception: when
+the main rows hold one GNSS fix (not 0, 0) and every other main row holds local coordinates whose axes are not
+known (a frame other than NEU or WGS84+NEU, COMMON SOURCE_LOCAL), the fix is the position (issue #84). The local
+row stays in the COMMON DB and the trace; it is no second fix, as its axes cannot be turned into one.
 """
 
 from collections import Counter
@@ -40,7 +43,7 @@ from dataclasses import dataclass
 
 from .common_db import PositionRow
 
-RULE_VERSION = "0.5.0"
+RULE_VERSION = "0.6.0"
 GNSS, VIO = "gnss", "vio"
 # time_position.observation_role values of a common meaning: positions other than the aircraft's own (spec 11.7)
 NOT_OWN_POSITION = ("home_point", "secondary_control_frame_position")
@@ -99,6 +102,20 @@ def _main_rows(rows: tuple[PositionRow, ...], roles: tuple[str | None, ...], cou
     return tuple(row for row in rows if counts[row.observation_role] == most)
 
 
+def _one_fix(main: tuple[PositionRow, ...], frames: dict[str, str]) -> tuple[PositionRow, ...] | None:
+    """Of several main rows, the one GNSS fix when every other row holds local coordinates whose axes are not
+    known (issue #84): such coordinates cannot be a second fix of the aircraft, so they do not disagree with it.
+    None when the rows still disagree: two GNSS fixes, a zero fix, a local position in a north-east-up frame or a
+    row with a height alone."""
+    gnss = [row for row in main if row_kind(row) == GNSS]
+    others = [row for row in main if row_kind(row) != GNSS]
+    if len(gnss) != 1 or not others or (gnss[0].latitude_deg == 0 and gnss[0].longitude_deg == 0):
+        return None
+    if all(row_kind(row) == VIO and frames.get(row.pos_basis_id) not in LOCAL_FRAMES for row in others):
+        return tuple(gnss)
+    return None
+
+
 def check(rows: tuple[PositionRow, ...], frames: dict[str, str], counts: Counter | None = None,
           roles: tuple[str | None, ...] = ()) -> tuple[Position | None, bool]:
     """Position of a record from its time_position rows, and whether the rows disagree. roles are the roles of
@@ -109,7 +126,9 @@ def check(rows: tuple[PositionRow, ...], frames: dict[str, str], counts: Counter
         return None, False
     main = _main_rows(rows, roles, counts if counts is not None else Counter())
     if len(main) > 1:
-        return None, True
+        main = _one_fix(main, frames)
+        if main is None:
+            return None, True
     if not main:
         return None, False
     row = main[0]
