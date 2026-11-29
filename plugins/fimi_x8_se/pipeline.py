@@ -92,7 +92,7 @@ def _process_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Pat
     job = policy.plan(case, prepared_inputs, registry, output_dir, app_evidence_scopes, physical_evidence,
                       session_tolerance_ms, tolerance)
     scopes = job['request']['app_scopes']
-    diagnostics = []
+    diagnostics = list(job.get("scope_diagnostics", ()))
     for prepared in prepared_inputs:
         platforms = {target.source_platform for target in prepared.targets} & {"android", "ios"}
         for platform in sorted(platforms):
