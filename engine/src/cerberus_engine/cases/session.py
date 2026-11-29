@@ -1,10 +1,12 @@
 """Case settings and workspace locking."""
 
 import json
+import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import RLock
 from uuid import UUID, uuid4
 
 from filelock import FileLock
@@ -43,12 +45,22 @@ class CaseSession:
         self._opened_at: str | None = None
         self._workspace: Workspace | None = None
         self.cleanup_issues: tuple[str, ...] = ()
+        self.session_id = str(uuid4())
+        self._owner_token = None
+        self._session_token = None
+        self._execution_lock = RLock()
 
     def __enter__(self) -> "CaseSession":
         if self._entered:
             raise RuntimeError("This case session is already open.")
         self._load_settings()
         self._entered = True
+        from ..workspaces.parse_owner import CURRENT, SESSION, process_token
+        self.session_id = str(uuid4())
+        self.parse_owner = {"case_id":str(self.case_id), "session_id":self.session_id,
+                            "pid":os.getpid(), "process_token":process_token(os.getpid()), "registered":False}
+        self._owner_token = CURRENT.set(self.parse_owner)
+        self._session_token = SESSION.set(self)
         return self
 
     def _load_settings(self) -> dict[str, object] | None:
@@ -109,9 +121,11 @@ class CaseSession:
                 settings["opened_at"] = self.opened_at
                 write_json(self.case_dir / "case.json", settings)
             workspace = Workspace(self.case_dir, self.case_id, self.workspace_root)
+            self._recover_attempts()
             self.cleanup_issues = workspace.recover(self._record_cleanup)
             self._workspace = workspace
         except BaseException:
+            self.parse_owner['registered'] = False
             self._lock.release()
             raise
 
@@ -122,6 +136,14 @@ class CaseSession:
                 if error is not None:
                     self.cleanup_issues += (error,)
         finally:
+            if self._session_token is not None:
+                from ..workspaces.parse_owner import SESSION
+                SESSION.reset(self._session_token)
+                self._session_token = None
+            if self._owner_token is not None:
+                from ..workspaces.parse_owner import CURRENT
+                CURRENT.reset(self._owner_token)
+                self._owner_token = None
             self._workspace = None
             self._entered = False
             self._lock.release()
@@ -140,6 +162,62 @@ class CaseSession:
     def require_open(self) -> None:
         if not self._entered:
             raise RuntimeError("Open the case with a CaseSession context before preparing evidence.")
+
+    def temporary_directory(self, root: Path):
+        """Create a staging directory tracked by case workspace recovery."""
+        self.activate()
+        return self._workspace.temporary_at(local_path(root), self._record_cleanup)
+
+    @contextmanager
+    def execution_context(self):
+        """Set this case as the owner for the current call, including worker threads."""
+        from ..workspaces.parse_owner import CURRENT, SESSION
+        with self._execution_lock:
+            self.activate()
+            token = CURRENT.set(self.parse_owner)
+            session_token = SESSION.set(self)
+            try:
+                yield
+            finally:
+                SESSION.reset(session_token)
+                CURRENT.reset(token)
+
+    def _recover_attempts(self):
+        from ..workspaces.parse_owner import dead, process_token
+        from ..persistence.evidence import EvidenceStore
+        from ..parsing.errors import Diagnostic
+        owner_path = local_path(self.case_dir / ".execution-owners.json")
+        owners = json.loads(owner_path.read_text(encoding="utf8")) if owner_path.exists() else []
+        terminated = {o["session_id"]:o for o in owners
+                      if o.get("case_id") == str(self.case_id) and o.get('session_id') and dead(o)}
+        for database in self.evidence_dir.glob("*.sqlite3"):
+            database = local_path(database, must_exist=True)
+            # Open read/write so SQLite can roll back a journal left by a killed process.
+            with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db:
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {"parse_run", "parsing_target", "audit_event"} <= tables:
+                    continue
+                rows = db.execute("""SELECT r.parse_run_id,r.parsed_record_count,a.event_detail
+                    FROM parse_run r JOIN parsing_target t USING(target_id)
+                    JOIN audit_event a ON a.parse_run_id=r.parse_run_id AND a.event_type='parse_started'
+                    WHERE t.case_id=? AND r.parse_status='RUNNING'""", (self.case_id.bytes,)).fetchall()
+            for run_id, count, detail in rows:
+                owner = json.loads(detail).get("case_owner") or {}
+                registered = terminated.get(owner.get('session_id'))
+                if registered is not None and all(owner.get(k) == registered.get(k)
+                                                  for k in ('case_id','session_id','pid','process_token')):
+                    EvidenceStore(database).finish_run(UUID(bytes=run_id), "INTERRUPTED", count,
+                        (Diagnostic("CASE_OWNER_TERMINATED", "The owning case process terminated.",
+                                    "cases.session", scope="run", details={"owner": owner}),))
+        common = local_path(self.case_dir / "common.sqlite3")
+        if common.exists():
+            with closing(sqlite3.connect(common)) as db, db:
+                from ..jobs.processing import recover_attempts
+                recover_attempts(db, self.case_id, terminated)
+        owner = {"case_id": str(self.case_id), "session_id": self.session_id,
+                 "pid": os.getpid(), "process_token": process_token(os.getpid()), "registered":True}
+        self.parse_owner.update(owner)
+        write_json(owner_path, [o for o in owners if o["session_id"] not in terminated] + [owner])
 
     def _record_cleanup(self, path: Path, error: str | None) -> None:
         from ..persistence.evidence_store import record_workspace_closed

@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import shutil
-from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError, fail, thaw
@@ -17,6 +16,7 @@ from cerberus_engine.parsing.readers.source import ReaderSource
 from cerberus_engine.parsing.readers.embedded import expand_record
 from cerberus_engine.plugin_runtime.decoder import DecoderContext, DecoderInput, LinkMetadataSource
 from cerberus_engine.plugin_runtime.naming import valid_record_kind
+from cerberus_engine.workspaces.parse_owner import snapshot_directory as _snapshot_directory
 
 
 def _companion_role_matches(actual, declared):
@@ -99,6 +99,21 @@ class ParserRunner:
             raise ValueError("The file limit must be a positive integer or None")
         if min(max_document_bytes, max_records, max_retained_records, max_retained_bytes) <= 0:
             raise ValueError("Parser limits must be positive")
+
+    def configuration_hash(self, plugin):
+        reader_versions = {item.reader_id: getattr(self.readers.get(item.reader_id), "reader_version", "unavailable")
+                           for item in plugin.extractions}
+        config = {"plugin": plugin.plugin_id, "version": plugin.plugin_version,
+                  "ruleset": plugin.parser_ruleset_version, "contract": plugin.output_contract_version,
+                  "max_file_bytes": self.max_file_bytes, "max_document_bytes": self.max_document_bytes,
+                  "max_records": self.max_records, "reader_versions": reader_versions,
+                  "definitions": [{"file_role": item.file_role, "reader": item.reader_id,
+                                   "record_kind": item.record_kind, "options": thaw(item.options),
+                                   "context": thaw(item.context),
+                                   "decoder_mode": ("file" if item.file_decoder else "context" if item.decoder_with_context else "record" if item.decoder else "none")}
+                                  for item in plugin.extractions]}
+        return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
 
     def _source(self, file, check_cancel, **kwargs):
         if file.path is None:
@@ -310,7 +325,7 @@ class ParserRunner:
         if target.files and all(file.entry_type == "symlink" for file in target.files):
             yield from self._execute_verified(target, store, cancel, state, target)
             return
-        with TemporaryDirectory(prefix="cerberus-verified-") as scratch:
+        with _snapshot_directory(target.case_id) as scratch:
             current_file = None
             try:
                 _, available, _ = self._preflight(target, lambda: self._check_cancel(cancel))
@@ -366,16 +381,7 @@ class ParserRunner:
             output_contract_version=plugin.output_contract_version,
             manufacturer=target.manufacturer, model=target.device_model, reader_versions=reader_versions,
         )
-        config = {"plugin": plugin.plugin_id, "version": plugin.plugin_version,
-                  "ruleset": plugin.parser_ruleset_version, "contract": plugin.output_contract_version,
-                  "max_file_bytes": self.max_file_bytes, "max_document_bytes": self.max_document_bytes,
-                  "max_records": self.max_records, "reader_versions": reader_versions,
-                  "definitions": [{"file_role": item.file_role, "reader": item.reader_id,
-                                   "record_kind": item.record_kind, "options": thaw(item.options),
-                                   "context": thaw(item.context),
-                                   "decoder_mode": ("file" if item.file_decoder else "context" if item.decoder_with_context else "record" if item.decoder else "none")}
-                                  for item in plugin.extractions]}
-        config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+        config_hash = self.configuration_hash(plugin)
         run_id = store.start_run(target, plugin, config_hash, reader_versions=reader_versions) if store else uuid4()
         produced = 0
         status = "SUCCEEDED"

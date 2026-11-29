@@ -77,6 +77,11 @@ class MappedV4ContractTests(unittest.TestCase):
         self.assertEqual(nodes["payload"]["value"], "AAE=")
         self.assertEqual(nodes["label"]["node_kind"], "string")
         self.assertEqual(marker["value_basis"], "parsed_snapshot")
+        represented = final_group_node(observation)
+        nodes = {member["name"]: member["node"] for member in represented["members"]}
+        self.assertEqual(nodes["payload"]["node_kind"], "bytes")
+        self.assertEqual(nodes["payload"]["value"], "AAE=")
+        self.assertEqual(nodes["label"]["node_kind"], "string")
         broken = deepcopy(row)
         broken["observations"][0]["raw_value"]["payload"] = "changed"
         with self.assertRaisesRegex(ValueError, "original source"):
@@ -132,6 +137,7 @@ class MappedV4ContractTests(unittest.TestCase):
         encoded, marker = compound_response(row["observations"][0])
         self.assertEqual(json.loads(encoded)["payload"]["node_kind"], "object")
         self.assertEqual(marker["semantic_role"], "response_payload")
+
 
     def test_base_manifest_dispatch_does_not_misidentify_the_shared_schema(self):
         base = {"manifest_version": "cerberus.mapped_manifest.v1", "schema_version": "cerberus.mapped.v4"}
