@@ -12,7 +12,10 @@ session; a source that has none has no session.
 Each state column is followed in source order inside one file. A stretch of active records (in the air, motor
 running) is a run: it starts at the first such record and ends at the first inactive record after it. The start
 is a takeoff or a motor start when an inactive record precedes it, the end a landing or a motor stop; a run that
-opens or closes a file is bounded by first_observed or last_observed, with the column in "state". Runs of one
+opens or closes a file is bounded by first_observed or last_observed, with the column in "state". A confirmed
+reset of a clock between two readings of the file (step 1) is treated the same way where the state changes
+across it: no takeoff, landing or motor change is drawn across a reset, and the reading on its other side is kept
+with the boundary (reset_record_id). Runs of one
 source that overlap, a motor run around a flight among them, are one session.
 
 Where a source has runs and keys, a key group that overlaps exactly one session of runs is part of it. A key
@@ -43,7 +46,7 @@ from dataclasses import dataclass, field
 
 from .records import UTC, Rec, order_key, time_key
 
-RULE_VERSION = "0.5.0"
+RULE_VERSION = "0.6.0"
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 ON_GROUND, MOTOR_STATE = "on_ground", "motor_state"
 TRANSITIONS = {ON_GROUND: ("takeoff", "landing"), MOTOR_STATE: ("motor_start", "motor_stop")}
@@ -63,9 +66,11 @@ class Reading:
 class Run:
     column: str
     first: Rec                  # first active record
-    before: Rec | None          # last inactive record before it; None when the file starts active
+    before: Rec | None          # last inactive record before it; None when the file starts active or after a reset
     last: Rec                   # last active record
-    after: Rec | None           # first inactive record after it; None when the file ends active
+    after: Rec | None           # first inactive record after it; None when the file ends active or at a reset
+    reset_before: Rec | None = None     # a run that starts at a reset: the last reading before the reset
+    reset_after: Rec | None = None      # a run a reset ends: the first reading after the reset
 
     @property
     def file_ref(self) -> str | None:
@@ -135,6 +140,7 @@ class Boundary:
     rec: Rec                    # key_start, key_end
     prev: Rec | None = None     # last record of the state before a transition
     state: str | None = None    # first_observed and last_observed: the column, on_ground or motor_state
+    reset: Rec | None = None    # first_observed and last_observed at a reset: the reading across it
 
     def as_json(self) -> dict:
         entry = {"kind": self.kind, "utc_s": self.rec.when, "record_id": self.rec.record_id}
@@ -146,6 +152,8 @@ class Boundary:
                 entry["prev_rel_s"] = self.prev.rel_s
         if self.state is not None:
             entry["state"] = self.state
+        if self.reset is not None:
+            entry["reset_record_id"], entry["reset_rel_clock"] = self.reset.record_id, self.reset.rel_clock
         return entry
 
 
@@ -217,7 +225,15 @@ class Session:
 
 
 def find_runs(readings: list[Reading]) -> list[Run]:
-    """Runs of one source. Readings are followed in source order inside each file, one column at a time."""
+    """Runs of one source. Readings are followed in source order inside each file, one column at a time.
+
+    A reading on another stretch of a clock than the last reading of that clock in the file has a reset of the
+    clock before it (step 1: the seconds of one clock went back). No transition is drawn across a reset (issue
+    #96): an active reading before it and an inactive one after it are no landing or motor stop, the run ends at
+    its last active record as last_observed; an inactive reading before it and an active one after it are no
+    takeoff or motor start, the run begins as first_observed. Either keeps the reading on the other side of the
+    reset. A run active on both sides goes on, as the state did not change. Readings on two different clocks, or
+    without relative seconds, show no reset; a reset is never inferred from clock names alone."""
     by_file: dict[tuple[str, str], list[Reading]] = {}
     for reading in readings:
         by_file.setdefault((reading.rec.file_ref, reading.column), []).append(reading)
@@ -225,16 +241,26 @@ def find_runs(readings: list[Reading]) -> list[Run]:
     for (_, column), group in by_file.items():
         group.sort(key=lambda reading: order_key(reading.rec))
         previous: Reading | None = None
-        first = before = None
+        first = before = start_reset = None
+        stretches: dict[str, int] = {}          # the stretch of each clock at its last reading in the file
         for reading in group:
+            rec = reading.rec
+            reset = False
+            if rec.rel_base is not None:
+                seen = stretches.get(rec.rel_base)
+                stretches[rec.rel_base] = rec.rel_seg
+                reset = seen is not None and seen != rec.rel_seg and previous is not None
             if reading.active and first is None:
-                first, before = reading.rec, None if previous is None else previous.rec
+                first = rec
+                before = None if previous is None or reset else previous.rec
+                start_reset = previous.rec if reset else None
             elif not reading.active and first is not None:
-                runs.append(Run(column, first, before, previous.rec, reading.rec))
+                runs.append(Run(column, first, before, previous.rec, None if reset else rec, start_reset,
+                                rec if reset else None))
                 first = None
             previous = reading
         if first is not None:
-            runs.append(Run(column, first, before, previous.rec, None))
+            runs.append(Run(column, first, before, previous.rec, None, start_reset))
     return runs
 
 
@@ -269,9 +295,9 @@ def _finish(session: Session) -> None:
     for run in sorted(session.runs, key=lambda run: (run.lo is None, run.lo or 0.0)):
         begin, finish = TRANSITIONS[run.column]
         session.boundaries.append(Boundary(begin, run.first, run.before) if run.before is not None
-                                  else Boundary("first_observed", run.first, state=run.column))
+                                  else Boundary("first_observed", run.first, state=run.column, reset=run.reset_before))
         session.boundaries.append(Boundary(finish, run.after, run.last) if run.after is not None
-                                  else Boundary("last_observed", run.last, state=run.column))
+                                  else Boundary("last_observed", run.last, state=run.column, reset=run.reset_after))
     for group in session.groups:
         session.boundaries.append(Boundary("key_start", group.first))
         session.boundaries.append(Boundary("key_end", group.last))

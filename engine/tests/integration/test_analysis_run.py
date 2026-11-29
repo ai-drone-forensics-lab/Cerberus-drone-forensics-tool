@@ -719,6 +719,32 @@ class PositionTest(EngineCase):
 
 
 class SessionTest(EngineCase):
+    def test_no_landing_is_drawn_across_a_reset_of_the_boot_clock(self):
+        # issue #96: the aircraft rebooted in the air and its log goes on on the ground
+        c = self.common
+        run = c.run("run-aircraft")
+        for name, utc_s, in_air, boot, clock in (("a0", 100.0, False, 50.0, "BOOTA"), ("a1", 110.0, True, 60.0, "BOOTA"),
+                                                 ("a2", 120.0, True, 70.0, "BOOTA"), ("a3", 130.0, False, 5.0, "BOOTA"),
+                                                 ("b0", 200.0, False, 50.0, "BOOTA"), ("b1", 210.0, True, 60.0, "BOOTA"),
+                                                 ("b2", 220.0, False, 5.0, "BOOTB")):
+            file_ref = FILE_1 if name[0] == "a" else FILE_2
+            self.state(run, name, "aircraft", utc_s, in_air, file_ref=file_ref)
+            c.sample(run, name, None, occurrence=1, elapsed=("boot_elapsed_s", boot), clock=clock)
+
+        self.analyse()
+
+        ids = self.record_ids()
+        names = {record_id: name for name, record_id in ids.items()}
+        boundaries = [[(b["kind"], names[b["record_id"]], names.get(b.get("reset_record_id"))) for b in json.loads(text)]
+                      for (text,) in self.rows("SELECT boundary FROM flight_session ORDER BY start_utc_s")]
+        self.assertEqual(boundaries, [
+            [("takeoff", "a1", None), ("last_observed", "a2", "a3")],     # the seconds of one clock went back
+            [("takeoff", "b1", None), ("landing", "b2", None)],           # another clock: no reset is read
+        ])
+        from cerberus_engine.analysis.trace import Tracer
+        with Tracer(self.analysis, c.path, []) as tracer:
+            self.assertIn(("last_observed_reset", ids["a3"]), tracer.records_of("flight_session", 1))
+
     def test_flights_from_on_ground_records_and_a_session_key(self):
         c = self.common
         run = c.run("run-android")
