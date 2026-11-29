@@ -47,3 +47,8 @@ def get_mapper():
 def get_normalization_rules():
     from .normalization import rules_for
     return rules_for
+
+
+def get_pipeline():
+    from .loading.pipeline import run_prepared_pipeline
+    return run_prepared_pipeline
