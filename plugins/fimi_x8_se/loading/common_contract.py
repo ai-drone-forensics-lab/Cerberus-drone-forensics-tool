@@ -7,6 +7,11 @@ _WARNING_BASES = {
     "android_FCS_bitmask_profile_revision_1": "reference_app_supported",
     "box_FCS_bitmask_profile_revision_1": "cross_source_supported",
 }
+_CONDITION_RESULTS = {
+    "matched_reference_predicates": "satisfied",
+    "not_matched": "not_satisfied",
+    "unconfirmed": "unknown",
+}
 
 
 def common_code_meaning(value):
@@ -48,4 +53,33 @@ def common_warning_bits(value):
             for v in value["active_bits"]
         ],
         "evidence": evidence,
+    }
+
+
+def common_warning_conditions(bits, assessment):
+    """Map assessed configs to their positions within each active code."""
+    results = []
+    for bit in bits["active"]:
+        for position, definition in enumerate(bit["definitions"]):
+            matches = [
+                item for item in assessment["definitions"]
+                if item["code"] == bit["code"]
+                and item["config_index"] == definition["config_index"]
+            ]
+            if len(matches) != 1:
+                continue
+            item = matches[0]
+            status = _CONDITION_RESULTS.get(item["status"])
+            if status is not None:
+                results.append({
+                    "code": bit["code"],
+                    "definition": position,
+                    "result": status,
+                    "criteria": deepcopy(item["criteria"]),
+                })
+    return {
+        "method": assessment["version"],
+        "scope": "same_record",
+        "results": results,
+        "source_refs": deepcopy(assessment["source_refs"]),
     }
