@@ -23,7 +23,11 @@ the aircraft in the record, so their rows give no position or height, take no pa
 disagreement; a record with only such rows has no position, so they are drawn in no track either. They stay in
 the COMMON DB and in the trace. The names of the other roles are not read. When the other rows of a record have
 several roles (a row without one counts as a role of its own), the position is taken from the rows of its main
-role, the role written in the most records of the COMMON run. The rows of the other roles are not a disagreement;
+role, the role written in the most records of the COMMON run. Only position roles count, here and in the run:
+roles whose rows hold a coordinate or a height in at least one record of the run. A role that never does, a clock
+or metadata stream, is no position of any kind, so however many records have it, it never outweighs the
+navigation fix (issue #83). A time-only row of a position role still counts: it is a frame of that stream without
+a fix. The rows of the other roles are not a disagreement;
 they stay in the COMMON DB and in the trace. A frame whose main rows hold no fix takes no fix of another role: it
 keeps their height, or has no position. A record gets no position, and counts as a disagreement, when two of its
 roles that hold a position or a height are written in as many records and no other role in more, or when the
@@ -36,7 +40,7 @@ from dataclasses import dataclass
 
 from .common_db import PositionRow
 
-RULE_VERSION = "0.4.0"
+RULE_VERSION = "0.5.0"
 GNSS, VIO = "gnss", "vio"
 # time_position.observation_role values of a common meaning: positions other than the aircraft's own (spec 11.7)
 NOT_OWN_POSITION = ("home_point", "secondary_control_frame_position")
@@ -69,6 +73,11 @@ def row_kind(row: PositionRow) -> str | None:
     if row.latitude_deg is not None:
         return GNSS
     return VIO if row.position_x_m is not None or row.position_y_m is not None else None
+
+
+def position_roles(samples: Iterable) -> set[str | None]:
+    """Observation roles (None for rows without one) whose rows hold a coordinate or a height somewhere in a run."""
+    return {row.observation_role for sample in samples for row in sample.positions}
 
 
 def role_counts(records: Iterable[tuple[str | None, ...]]) -> Counter:
