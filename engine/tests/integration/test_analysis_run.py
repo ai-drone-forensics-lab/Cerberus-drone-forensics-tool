@@ -404,6 +404,30 @@ class AnalysisRunTest(EngineCase):
                           (second.analysis_run_id, "b1", None, 3.0,
                            f"{INPUT_A.hex()}|file|{FILE_1.hex()}|relative|boot_elapsed_s#0")])
 
+    def test_the_first_error_is_raised_when_sqlite_rolled_back_by_itself(self):
+        # issue #86: after SQLite rolled back on a full disk, a second ROLLBACK hid the first error
+        run = self.common.run("run-aircraft")
+        self.common.sample(run, self.common.record(run, "a1", "aircraft"), 10.0)
+
+        def full(db, *rest):
+            db.execute("ROLLBACK")              # what SQLite does by itself on SQLITE_FULL
+            raise sqlite3.OperationalError("database or disk is full")
+
+        with mock.patch("cerberus_engine.analysis.runner.add_events_and_actions", side_effect=full):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "database or disk is full"):
+                self.analyse()
+        self.assertEqual(self.rows("SELECT status FROM analysis_run"), [("failed",)])
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record"), [(0,)])
+
+        def no_status(db, run_id, status):
+            raise sqlite3.OperationalError("database or disk is full (status)")
+
+        with mock.patch("cerberus_engine.analysis.runner.add_events_and_actions", side_effect=full), \
+                mock.patch("cerberus_engine.analysis.runner.finish_run", side_effect=no_status):
+            with self.assertRaisesRegex(sqlite3.OperationalError, r"^database or disk is full$") as raised:
+                self.analyse()
+        self.assertIn("could not be marked failed", raised.exception.__notes__[0])
+
     def test_a_later_run_does_not_touch_the_rows_of_an_earlier_one(self):
         c = self.common
         run = c.run("run-aircraft")
