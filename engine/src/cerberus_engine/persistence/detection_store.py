@@ -53,7 +53,7 @@ class DetectionInventory:
 def _source(db: sqlite3.Connection, case_id: UUID, input_id: UUID) -> sqlite3.Row:
     rows = db.execute(
         """SELECT case_id, input_source_id, original_uri, source_kind, source_platform, source_metadata,
-                  acquisition_source, acquired_at FROM input_source LIMIT 2""",
+                  acquisition_source, acquired_at, source_sha256 FROM input_source LIMIT 2""",
     ).fetchall()
     if len(rows) != 1 or (rows[0]["case_id"], rows[0]["input_source_id"]) != (case_id.bytes, input_id.bytes):
         raise ValueError("Evidence DB does not belong to this case and input.")
@@ -165,6 +165,42 @@ def load_inventory(path: Path, case_id: UUID, input_id: UUID) -> DetectionInvent
         notices=notices,
         inventory_event_id=UUID(bytes=registration["audit_event_id"]),
     )
+
+
+def registered_provenance(path: Path, case_id: UUID, input_id: UUID, file_hashes: dict[UUID, str | None]) -> dict:
+    """Expose recorded acquisition and container facts without asserting their meaning."""
+    with _connect(path, read_only=True) as db:
+        db.execute("BEGIN")
+        source = _source(db, case_id, input_id)
+        event = _latest_inventory_event(db, case_id.bytes)
+        chains = {}
+        for file_id, expected_hash in file_hashes.items():
+            chain, seen = [], set()
+            current = file_id.bytes
+            while current is not None:
+                if current in seen:
+                    raise ValueError("The registered container chain contains a cycle.")
+                seen.add(current)
+                row = db.execute("""SELECT file_entry_id, parent_file_id, logical_path, sha256, vfs_path_spec
+                    FROM file_entry WHERE input_source_id = ? AND file_entry_id = ?""",
+                    (input_id.bytes, current)).fetchone()
+                if row is None:
+                    raise ValueError("The registered container chain is incomplete.")
+                if not chain and row["sha256"] != expected_hash:
+                    raise ValueError("The file registration changed during preparation.")
+                locator = _object(row["vfs_path_spec"])
+                chain.append({"file_id": str(UUID(bytes=current)), "path": row["logical_path"],
+                              "sha256": row["sha256"], "metadata": locator.get("metadata", {})})
+                current = row["parent_file_id"]
+            chains[str(file_id)] = chain
+        return {
+            "input_source_id": str(input_id), "original_uri": source["original_uri"],
+            "source_kind": source["source_kind"], "source_sha256": source["source_sha256"],
+            "inventory_event_id": str(UUID(bytes=event["audit_event_id"])) if event else None,
+            "inventory_status": _object(event["event_detail"]).get("status") if event else None,
+            "external_processing": _object(source["source_metadata"]).get("external_processing"),
+            "files": chains,
+        }
 
 
 def read_original_file(path: Path, case_id: UUID, source_id: UUID, file_id: UUID) -> dict | None:

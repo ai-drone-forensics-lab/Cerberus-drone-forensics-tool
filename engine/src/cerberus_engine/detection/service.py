@@ -18,7 +18,7 @@ from ..evidence.intake import _database_path, recover_missing_working_files, res
 from ..evidence.readers import _local_kind, _open_local
 from ..persistence.detection_store import (
     DetectionInventory, InventoryFile, block_unprepared_targets, has_registered_original, load_inventory, load_ready_targets,
-    read_format_checks, read_original_file, save_detection,
+    read_format_checks, read_original_file, registered_provenance, save_detection,
 )
 from ..persistence.evidence_store import _json, has_active_workspace
 from ..workspaces.workspace import local_path, workspace_member_path
@@ -61,6 +61,7 @@ def detect_artifacts(
     parser_profiles: Sequence[ParserProfile] | None = None,
     available_profiles: Collection[ProfileVersion] = (),
     prefix_budget_bytes: int = _DEFAULT_PREFIX_BUDGET,
+    continue_prefix_scan: bool = False,
     _integrity_scan: IntegrityScan | None = None,
     select_targets: bool = True,
 ) -> DetectionResult:
@@ -107,6 +108,7 @@ def detect_artifacts(
     inspections = []
     candidates, search, coverage, cpio_files = _structure_candidates(
         inventory, rules, path_matches, format_checks, workspace, prefix_budget_bytes, inspections=inspections,
+        continue_prefix_scan=continue_prefix_scan,
     )
     search["preferred_platform_rules"] = [rule.key for rule in rules if inventory.platform_hint in rule.platform_hints]
     if recovered or recovery_errors:
@@ -160,6 +162,7 @@ def detect_artifacts(
         workspace_error=workspace_error is not None, archive_gaps=archive_gaps,
     )
     search["rule_results"] = rule_results
+    search["incomplete_reasons"] = sorted({reason for row in rule_results for reason in row["incomplete_reasons"]})
     search["complete"] = search["complete"] and all(
         row["complete"] for row in rule_results if row["scope"] == "registered_entries"
     )
@@ -331,7 +334,9 @@ def prepare_parsing_input(
             original_uri=target["original_uri"],
             acquisition_source=target["acquisition_source"],
             acquired_at=target["acquired_at"],
-            source_metadata=target["source_metadata"],
+            source_metadata={**target["source_metadata"], "registered_provenance": registered_provenance(
+                database, case.case_id, input_id,
+                {member.file_entry_id: member.content_hash_snapshot for member in files})},
             manufacturer=target["manufacturer"],
             device_model=target["device_model"],
             data_format=target["data_format"],
@@ -356,6 +361,8 @@ def detect_and_prepare_inputs(
     rules: Sequence[DetectionRule] | None = None,
     parser_profiles: Sequence[ParserProfile] | None = None,
     available_profiles: Collection[ProfileVersion] = (),
+    continue_prefix_scan: bool = True,
+    prefix_budget_bytes: int = _DEFAULT_PREFIX_BUDGET,
 ) -> tuple[tuple[DetectionResult, PreparedParsingInput | None], ...]:
     """Detect each registered input and prepare its ready targets in the caller's open case."""
     case.require_open()
@@ -363,6 +370,8 @@ def detect_and_prepare_inputs(
     for input_id in input_source_ids:
         detection = detect_artifacts(
             case, input_id, rules=rules, parser_profiles=parser_profiles, available_profiles=available_profiles,
+            continue_prefix_scan=continue_prefix_scan,
+            prefix_budget_bytes=prefix_budget_bytes,
         )
         prepared = (prepare_parsing_input(case, detection.input_source_id, rules=rules)
                     if detection.status == "READY" else None)
@@ -499,6 +508,7 @@ def _structure_candidates(
     budget: int,
     *,
     inspections: list[dict] | None = None,
+    continue_prefix_scan: bool = False,
 ) -> tuple[list[tuple[InventoryFile, list[Match]]], dict, dict[str, Counter[str]], set[UUID]]:
     candidates = []
     prefix_limit = (EXTENDED_ARTIFACT_PREFIX_BYTES if any(rule.extended_signature for rule in rules)
@@ -512,8 +522,25 @@ def _structure_candidates(
         "skipped_by_budget": 0,
         "prefix_failures": 0,
         "prefix_verification_failures": 0,
+        "prefix_batches": 1,
+        "uninspected": [],
     }
+    batch_budget = budget
+    if continue_prefix_scan and batch_budget < ARTIFACT_PREFIX_BYTES:
+        raise ValueError("A continued scan needs at least one standard prefix per batch.")
     coverage = defaultdict(Counter)
+    gaps = {}
+
+    def gap(rule, file, reason):
+        coverage[rule.key][reason] += 1
+        key = file.file_id, reason
+        if key not in gaps:
+            gaps[key] = {"file_id": str(file.file_id), "original_path": file.original_path,
+                         "reason": reason, "rules": []}
+            search["uninspected"].append(gaps[key])
+        if rule.key not in gaps[key]["rules"]:
+            gaps[key]["rules"].append(rule.key)
+
     structure_rules = tuple(rule for rule in rules if rule.formats or rule.signature is not None)
     prefix_rules = tuple(rule for rule in structure_rules if rule.signature is not None and "file" in rule.entry_types)
     registered_formats = {file_id: check.get("format") for file_id, check in format_checks.items()
@@ -549,20 +576,23 @@ def _structure_candidates(
         if not check:
             for rule in structure_rules:
                 if "file" in rule.entry_types and rule.formats and rule.signature is None:
-                    coverage[rule.key]["format_checks_unavailable"] += 1
+                    gap(rule, file, "format_checks_unavailable")
         eligible_prefix_rules = prefix_rules_by_format[file_format]
         has_extended = any(rule.extended_signature for rule in eligible_prefix_rules)
         prefix = b""
         sampled_file_size = 0
         extended_skipped = False
         if eligible_prefix_rules:
+            if continue_prefix_scan and budget < ARTIFACT_PREFIX_BYTES:
+                budget = batch_budget
+                search["prefix_batches"] += 1
             if workspace is None or not _listed_ready(file):
                 for rule in eligible_prefix_rules:
-                    coverage[rule.key]["unavailable_files"] += 1
+                    gap(rule, file, "unavailable_files")
             elif budget < ARTIFACT_PREFIX_BYTES:
                 search["skipped_by_budget"] += 1
                 for rule in eligible_prefix_rules:
-                    coverage[rule.key]["skipped_by_budget"] += 1
+                    gap(rule, file, "skipped_by_budget")
             else:
                 try:
                     path = _working_file(workspace, file.work_relative_path)
@@ -575,12 +605,16 @@ def _structure_candidates(
                     if state.st_size > limit and has_extended:
                         extended_digest = check.get("artifact_extended_prefix_sha256")
                         extended_charge = _prefix_charge(prefix_limit, state.st_size, extended_digest)
-                        if extended_charge <= budget - standard_reserve:
+                        if continue_prefix_scan or extended_charge <= budget - standard_reserve:
                             limit, expected_prefix, charge = prefix_limit, extended_digest, extended_charge
+                    if continue_prefix_scan and charge > budget:
+                        # A file without a registered prefix digest needs a full hash check.
+                        budget = max(batch_budget, charge)
+                        search["prefix_batches"] += 1
                     if charge > budget:
                         search["skipped_by_budget"] += 1
                         for rule in eligible_prefix_rules:
-                            coverage[rule.key]["skipped_by_budget"] += 1
+                            gap(rule, file, "skipped_by_budget")
                     else:
                         budget -= charge
                         prefix = _read_verified_prefix(path, state, file, expected_prefix, limit)
@@ -597,7 +631,7 @@ def _structure_candidates(
                         reason = "prefix_verification_failures"
                         search[reason] += 1
                     for rule in eligible_prefix_rules:
-                        coverage[rule.key][reason] += 1
+                        gap(rule, file, reason)
         standard_prefix = prefix[:ARTIFACT_PREFIX_BYTES]
         if file.file_id in cpio_files or (standard_prefix and cpio_identification(standard_prefix)):
             cpio_files.add(file.file_id)
@@ -627,9 +661,9 @@ def _structure_candidates(
                 stages.add("S3")
             elif rule.key not in matches and rule.signature is not None:
                 if extended_skipped and rule.extended_signature:
-                    coverage[rule.key]["skipped_by_budget"] += 1
+                    gap(rule, file, "skipped_by_budget")
                 elif len(rule_prefix) < sampled_file_size and rule.signature_may_occur_later:
-                    coverage[rule.key]["prefix_sample_limited"] += 1
+                    gap(rule, file, "prefix_sample_limited")
         if matches:
             candidates.append((file, [(rule, tuple(sorted(stages))) for rule, stages in matches.values()]))
     return candidates, search, coverage, cpio_files
