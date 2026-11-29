@@ -17,6 +17,7 @@ from cerberus_engine.plugin_runtime import PluginRegistry
 
 from plugins.fimi_x8_se.mapping.mapper import map_record
 from plugins.fimi_x8_se.mapping.rules import PROFILE_PREFIX
+from plugins.fimi_x8_se.publication import publish_directory
 
 
 _MOBILE_ROLES = {"android", "ios"}
@@ -329,9 +330,7 @@ def map_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,
             "unconfirmed_source_sequence_parse_runs": sorted(sequence_unconfirmed),
             "record_ranges_by_parse_run": ranges, "inputs": inputs, "artifacts": artifacts,
         })
-        if output_dir.exists() or output_dir.is_symlink():
-            raise FileExistsError(output_dir)
-        stage.rename(output_dir)
+        publish_directory(stage, output_dir)
     return FimiMappingResult(status, output_dir / manifest.name, output_dir / mapped.name,
                              output_dir / partial.name if partial_count else None, count,
                              output_dir / mapped_manifest.name)
