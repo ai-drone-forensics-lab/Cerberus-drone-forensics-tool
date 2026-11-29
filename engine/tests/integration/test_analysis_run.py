@@ -1710,6 +1710,22 @@ class RelativeClockTest(EngineCase):
         self.assertEqual({clocks[name] for name in ("r3", "r4", "r5")}, {f"{base}#{FILE_1.hex()}:1"})
         self.assertEqual(summary.track_points, 5)
 
+    def test_equal_streams_of_evidence_registered_again_draw_the_same_track(self):
+        # issue #129: the same two logs under other input and file ids. The relative clock names carry the ids and
+        # sort the other way round in the second input; the track is still drawn from the same points.
+        c = self.common
+        for input_ref, parse_run, files in ((INPUT_A, 1, (FILE_1, FILE_2)), (INPUT_B, 2, (FILE_4, FILE_3))):
+            run = c.run(f"run-{parse_run}", input_ref=input_ref, parse_run=parse_run)
+            for file_ref, lat in zip(files, (37.0, 38.0)):
+                for n in range(4):
+                    self.rel(run, f"{parse_run}-{lat}-{n}", 1.0 + n, input_ref=input_ref, file_ref=file_ref, key="K",
+                             lat=lat + n * 0.001)
+        self.analyse()
+        bounds = [json.loads(row[0]) for row in self.rows("SELECT bounds FROM flight_session ORDER BY session_id")]
+        self.assertEqual([[round(lat, 6) for lat in b["lat"]] for b in bounds], [[37.0, 37.003]] * 2)
+        self.assertEqual([b["relative_clock"].split("|")[2] for b in bounds], [FILE_1.hex(), FILE_4.hex()])
+        self.assertEqual([[stream["records"] for stream in b["other_streams"]] for b in bounds], [[4], [4]])
+
     def test_equal_seconds_of_two_files_or_two_inputs_are_one_clock_only_where_common_names_one(self):
         c = self.common
         one = c.run("run-one")
