@@ -140,6 +140,7 @@ class StateRow:
     value: str                                  # text as stored; on_ground as '1' or '0'
     defined: bool                               # the value has a COMMON reading: on_ground, motor_state 1/0
     link_key: str | None = None
+    meaning: object = None                      # quality_json.<column>.context.code_meaning as stored (spec 9.6)
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +160,8 @@ class EventRows:
 
     control: list[ControlRow]
     states: list[StateRow]
-    warnings: list[tuple[str, str | None, str]]     # source_record_id, observation_role, warning_events_json
+    # source_record_id, observation_role, warning_events_json and its quality context warning_bits as stored
+    warnings: list[tuple[str, str | None, str, object]]
     media: list[MediaRow]
     boolean_results: bool                           # request_result is read as 1 approve and 0 reject
 
@@ -171,6 +173,20 @@ def _json_object(text: str | None) -> dict:
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _contexts(text: str | None, key: str) -> dict[str, object]:
+    """The context entry <key> of each column of a quality_json text, as stored: column -> value (spec 9.6). The
+    engine reads the common keys code_meaning and warning_bits there and no key a plugin names for itself."""
+    if not text or key not in text:
+        return {}
+    quality = _json_object(text)
+    found = {}
+    for column, entry in quality.items():
+        context = entry.get("context") if isinstance(entry, dict) else None
+        if isinstance(context, dict) and key in context:
+            found[column] = context[key]
+    return found
 
 
 def _form_is_boolean(values: list[str]) -> bool:
@@ -675,14 +691,14 @@ class CommonDb:
         for row in self._db.execute(
             """SELECT source_record_id, observation_role, event_role, link_key, request_command,
                       request_parameters_json, request_result, command_state, flight_action, control_aileron,
-                      control_elevator, control_throttle, control_rudder
+                      control_elevator, control_throttle, control_rudder, quality_json
                FROM control WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",
             (run.common_run_id,),
         ):
             record_id, role, event_role, link_key = row[:4]
             columns = dict(zip(("request_command", "request_parameters_json", "request_result", "command_state",
                                 "flight_action", "control_aileron", "control_elevator", "control_throttle",
-                                "control_rudder"), row[4:]))
+                                "control_rudder"), row[4:13]))
             if event_role in EVENT_ROLES:
                 roles = (event_role,)
             elif event_role == "mixed":
@@ -696,7 +712,9 @@ class CommonDb:
             if "response" in roles and columns["request_result"] is not None:
                 results.append(columns["request_result"])
             if "command_state" in roles and columns["command_state"] is not None:
-                states.append(StateRow(record_id, role, "command_state", columns["command_state"], False, link_key))
+                meaning = _contexts(row[13], "code_meaning").get("command_state")
+                states.append(StateRow(record_id, role, "command_state", columns["command_state"], False, link_key,
+                                       meaning))
         motor_defined = True
         motor_values = [value for (value,) in self._db.execute(
             "SELECT DISTINCT motor_state FROM behavior WHERE common_run_id = ? AND motor_state IS NOT NULL",
@@ -705,18 +723,19 @@ class CommonDb:
             motor_defined = False
         warnings = []
         for row in self._db.execute(
-            f"""SELECT source_record_id, observation_role, warning_events_json, {", ".join(STATE_COLUMNS)}
+            f"""SELECT source_record_id, observation_role, warning_events_json, quality_json, {", ".join(STATE_COLUMNS)}
                 FROM behavior WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",   # noqa: S608
             (run.common_run_id,),
         ):
-            record_id, role, warning = row[:3]
+            record_id, role, warning, quality = row[:4]
+            meanings = _contexts(quality, "code_meaning")
             if warning is not None:
-                warnings.append((record_id, role, warning))
-            for column, value in zip(STATE_COLUMNS, row[3:]):
+                warnings.append((record_id, role, warning, _contexts(quality, "warning_bits").get("warning_events_json")))
+            for column, value in zip(STATE_COLUMNS, row[4:]):
                 if value is None:
                     continue
                 defined = column == "on_ground" or (column == "motor_state" and motor_defined)
-                states.append(StateRow(record_id, role, column, str(value), defined))
+                states.append(StateRow(record_id, role, column, str(value), defined, None, meanings.get(column)))
         media = [MediaRow(*row) for row in self._db.execute(
             """SELECT source_record_id, observation_role, media_id, file_name, media_type, media_start_utc_s,
                       media_end_utc_s

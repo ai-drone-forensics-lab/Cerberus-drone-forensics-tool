@@ -127,13 +127,15 @@ class CommonFixture:
         )
 
     def behavior(self, run_id, record_id, *, occurrence=0, on_ground=None, flight_state=None, motor_state=None,
-                 utc_s=None, key=None, role=None, tracking_state=None, flight_mode=None, warning=None, clock="UTC"):
+                 utc_s=None, key=None, role=None, tracking_state=None, flight_mode=None, warning=None, clock="UTC",
+                 quality=None):
+        """One behavior row. quality is the quality_json object of the row (spec 9.6 contexts), {} by default."""
         self.db.execute(
             """INSERT INTO behavior (common_run_id, source_record_id, occurrence, observation_role, evidence_file_id,
                    source_location, quality_json, session_key, time_basis_id, sample_time_utc_s, on_ground,
                    flight_state, motor_state, tracking_state, flight_mode, warning_events_json)
-               VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (run_id, record_id, occurrence, role, self._file[record_id], LOCATION, key,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, record_id, occurrence, role, self._file[record_id], LOCATION, json.dumps(quality or {}), key,
              self._basis(run_id, "time", clock) if utc_s is not None else None, utc_s, on_ground, flight_state,
              motor_state, tracking_state, flight_mode, warning),
         )
@@ -324,7 +326,7 @@ class AnalysisRunTest(EngineCase):
                         "length(common_db_sha256), previous_analysis_run_id FROM analysis_run")
         self.assertEqual(len(run), 1)
         status, finished, scope, acquisition, version, rules, sha_length, previous = run[0]
-        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.5.0", 64, None))
+        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.6.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
         self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
@@ -476,7 +478,7 @@ class AnalysisRunTest(EngineCase):
 
         second = self.analyse(previous_run_id=1)
 
-        self.assertEqual(self.rows("PRAGMA user_version"), [(3,)])
+        self.assertEqual(self.rows("PRAGMA user_version"), [(4,)])
         self.assertEqual(self.rows("SELECT analysis_run_id, source_record_id, utc_s, rel_s, rel_clock FROM norm_record "
                                    "ORDER BY record_id"),
                          [(1, "old", 5.0, None, None),
@@ -2323,6 +2325,115 @@ class EventActionTest(EngineCase):
                 action["action_id"])
             result.append(action)
         return result
+
+    @staticmethod
+    def meaning(code, label="FOLLOW", basis="reference_sdk_verified", **extra):
+        """A code_meaning context (spec 9.6)."""
+        return {"codebook": "cb.heart.v1", "scope": "heart_r1", "code": code, "label": label, "basis": basis, **extra}
+
+    @staticmethod
+    def bits(raw, *active, basis="reference_app_supported"):
+        """The quality_json of a behavior row whose warning_events_json has a warning_bits context (spec 9.6)."""
+        return {"warning_events_json": {"context": {"warning_bits": {
+            "codebook": "cb.alarms.v1", "scope": "fcs_r1", "basis": basis, "raw": raw,
+            "active": [{"code": code, "definitions": definitions} for code, definitions in active]}}}}
+
+    def test_a_code_meaning_of_the_value_is_the_reference_of_its_event_and_nothing_more(self):
+        c = self.common
+        run = c.run("run-a")
+        follow = self.meaning(11, enum="TaskMode", evidence={"sha256": "ab"})
+
+        def context(entry, key="code_meaning"):
+            return {"flight_mode": {"status": "preserved", "context": {key: entry}}}
+
+        for name, utc_s, mode, quality in (
+                ("m0", 100.0, "1", context(self.meaning(1, label="NORMAL"))),
+                ("m1", 101.0, "11", context(follow)),
+                ("m2", 102.0, "11", {}),                                          # a repeat: no event
+                ("m3", 103.0, "7", context(self.meaning(8, label="OTHER"))),        # another code
+                ("m4", 104.0, "9", context(self.meaning(9, basis="unconfirmed"))),  # a candidate
+                ("m5", 105.0, "2", context(self.meaning(2), "fimi_interpretation")),  # a plugin's own key
+                ("m6", 106.0, "3", context({"code": 3, "label": "L", "basis": "reference_app_supported"}))):
+            c.record(run, name, "ios")
+            c.behavior(run, name, utc_s=utc_s, flight_mode=mode, quality=quality)
+
+        summary = self.analyse()
+
+        refs = dict(self.rows("SELECT n.source_record_id, e.reference FROM event e JOIN norm_record n "
+                              "ON n.record_id = e.record_id WHERE e.event_type = 'state_change'"))
+        self.assertEqual(json.loads(refs["m1"]), {"codebook": "cb.heart.v1", "scope": "heart_r1", "code": 11,
+                                                  "label": "FOLLOW", "basis": "reference_sdk_verified",
+                                                  "enum": "TaskMode", "evidence": {"sha256": "ab"}})
+        self.assertEqual(json.loads(refs["m0"])["label"], "NORMAL")
+        self.assertEqual({name: refs[name] for name in ("m3", "m4", "m5", "m6")}, dict.fromkeys(("m3", "m4", "m5", "m6")))
+        self.assertNotIn("m2", refs)
+        self.assertEqual(self.rows("SELECT DISTINCT meaning FROM event"), [("unknown",)])   # a label confirms nothing
+        self.assertEqual(summary.references, {"used": 2, "refused": {"code_differs": 1, "basis_not_accepted": 1,
+                                                                      "missing_field": 1}})
+        self.assertEqual(summary.actions, {})                                     # no request or action is made
+
+    def test_warning_bits_give_an_interval_per_active_code_and_keep_every_observation(self):
+        from cerberus_engine.analysis.trace import Tracer
+        c = self.common
+        run = c.run("run-a")
+        b12 = [{"text": "on the ground", "when": "IsInFlight=false"}, {"text": "in the air", "when": "IsInFlight=true"}]
+        for name, utc_s, raw, active in (
+                ("w0", 100.0, [0, 0, 0, 0], ()),                                 # all clear: no interval
+                ("w1", 101.0, [0, 4096, 0, 0], (("B12", b12),)),                 # one bit, two definitions
+                ("w2", 102.0, [0, 4096, 8192, 0], (("B12", b12), ("C13", []))),  # C13 has no definition
+                ("w3", 103.0, [0, 0, 8192, 0], (("C13", []),)),
+                ("w4", 109.0, [0, 0, 8192, 0], (("C13", []),)),                  # after a gap: a new interval
+                ("w5", 110.0, [0, 0, 8192, 0], (("C13", []),)),
+                ("w6", 111.0, [0, 0, 8192, 0], None)):                           # bits that are not of the value
+            c.record(run, name, "aircraft")
+            quality = self.bits([0, 0, 0, 1]) if active is None else self.bits(raw, *active)
+            c.behavior(run, name, utc_s=utc_s, warning=json.dumps(raw), quality=quality)
+
+        summary = self.analyse()
+
+        self.assertEqual(summary.events["warning"], 7)                            # every observation stays
+        rows = self.rows("""SELECT n.source_record_id, u.source_record_id, w.code, w.records, w.ended_by, w.reference
+                            FROM warning_interval w JOIN norm_record n ON n.record_id = w.record_id
+                            JOIN norm_record u ON u.record_id = w.until_record_id ORDER BY w.interval_id""")
+        self.assertEqual([row[:5] for row in rows], [("w1", "w2", "B12", 2, "cleared"), ("w2", "w3", "C13", 2, "gap"),
+                                                     ("w4", "w5", "C13", 2, "unread")])
+        self.assertEqual(json.loads(rows[0][5]), {"codebook": "cb.alarms.v1", "scope": "fcs_r1",
+                                                  "basis": "reference_app_supported", "definitions": b12})
+        self.assertEqual(json.loads(rows[1][5])["definitions"], [])
+        refs = dict(self.rows("SELECT n.source_record_id, e.reference FROM event e JOIN norm_record n "
+                              "ON n.record_id = e.record_id WHERE e.event_type = 'warning'"))
+        self.assertEqual((json.loads(refs["w0"])["active"], json.loads(refs["w2"])["active"], refs["w6"]),
+                         ([], ["B12", "C13"], None))
+        self.assertEqual((summary.warning_intervals, summary.references["refused"]), (3, {"raw_differs": 1}))
+        ids = self.record_ids()
+        with Tracer(self.analysis, c.path, []) as tracer:
+            self.assertEqual(tracer.records_of("warning_interval", 1),
+                             [("warning_start", ids["w1"]), ("warning_until", ids["w2"])])
+
+    def test_a_state_overlaps_control_input_and_warnings_of_its_source_on_its_clock_only(self):
+        c = self.common
+        run = c.run("run-a")
+        stick = (1.0, 0.0, 0.0, 0.0)
+        for name, utc_s, mode in (("s0", 100.0, "7"), ("s1", 103.0, "7"), ("s2", 106.0, "7"), ("s3", 108.0, "1")):
+            c.record(run, name, "android")
+            c.behavior(run, name, utc_s=utc_s, flight_mode=mode)
+        for name, utc_s in (("rc0", 101.0), ("rc1", 102.0), ("rc-late", 120.0)):
+            self.ctl(run, name, utc_s, event_role="control_input", role="Rc", stick=stick)
+        c.record(run, "w0", "android")
+        c.behavior(run, "w0", utc_s=105.0, warning="[1]", quality=self.bits([1], ("A0", [])))
+        c.record(run, "rc-rel", "android")                                       # the same seconds on a counter
+        c.sample(run, "rc-rel", elapsed=("boot_elapsed_s", 101.0))
+        c.control(run, "rc-rel", None, event_role="control_input", role="Rc", stick=stick)
+        other = c.run("run-b", input_ref=INPUT_B, parse_run=2)                   # another source at the same time
+        self.ctl(other, "rc-other", 101.0, input_ref=INPUT_B, event_role="control_input", role="Rc", stick=stick)
+
+        summary = self.analyse()
+
+        rows = self.rows("""SELECT n.source_record_id, o.other_kind, o.from_at, o.to_at, o.timeline FROM event_overlap o
+                            JOIN event e ON e.event_id = o.event_id JOIN norm_record n ON n.record_id = e.record_id
+                            ORDER BY 1, 2""")
+        self.assertEqual(rows, [("s0", "control_input", 101.0, 102.0, "utc"), ("s0", "warning", 105.0, 105.0, "utc")])
+        self.assertEqual((summary.overlaps, summary.actions), ({"control_input": 1, "warning": 1}, {}))
 
     def test_events_take_their_kind_from_the_common_roles_and_keep_the_text(self):
         c = self.common
