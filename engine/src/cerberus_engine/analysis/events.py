@@ -265,7 +265,8 @@ def _conditions(entry: object, codes: dict[str, list]) -> dict | None:
         return None
     results: dict[tuple[str, int], dict] = {}
     for item in entry["results"]:
-        if not isinstance(item, dict) or item.get("code") not in codes:
+        # the code is text before it is looked up: a list or an object as a code is refused, not raised (#140)
+        if not isinstance(item, dict) or not isinstance(item.get("code"), str) or item["code"] not in codes:
             return None
         definition = item.get("definition")
         if (isinstance(definition, bool) or not isinstance(definition, int)

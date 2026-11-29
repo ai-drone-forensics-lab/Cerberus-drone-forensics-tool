@@ -2460,6 +2460,29 @@ class EventActionTest(EngineCase):
             self.assertEqual(tracer.records_of("warning_condition", 1),
                              [("condition_start", ids["c0"]), ("condition_until", ids["c1"])])
 
+    def test_conditions_with_a_code_that_is_not_text_are_refused_and_the_bits_stay(self):
+        # #140 review: a list or an object as the code of a condition result raised TypeError and stopped the run
+        c = self.common
+        run = c.run("run-a")
+        for n, code in enumerate(([], {}, None, "other", 12)):
+            name = f"k{n}"
+            c.record(run, name, "aircraft")
+            conditions = {"method": "same-record.v1", "scope": "same_record",
+                          "results": [{"code": code, "definition": 0, "result": "satisfied"}]}
+            c.behavior(run, name, utc_s=100.0 + n, warning="[4096]",
+                       quality=self.bits([4096], ("B12", [{"text": "defined"}]), conditions=conditions))
+
+        summary = self.analyse()
+
+        self.assertEqual((summary.status, summary.events["warning"], summary.references),
+                         ("done", 5, {"used": 5, "refused": {"conditions_invalid": 5}}))
+        self.assertEqual(self.rows("SELECT code, records, ended_by FROM warning_interval"), [("B12", 5, "stream_end")])
+        self.assertEqual(self.rows("SELECT definition, result, method, records FROM warning_condition"),
+                         [(0, "not_assessed", None, 5)])
+        self.assertEqual({json.dumps(sorted(json.loads(ref))) for (ref,) in
+                          self.rows("SELECT reference FROM event WHERE event_type = 'warning'")},
+                         {json.dumps(["active", "basis", "codebook", "scope"])})     # no conditions kept
+
     def test_a_state_overlaps_control_input_and_warnings_of_its_source_on_its_clock_only(self):
         c = self.common
         run = c.run("run-a")
