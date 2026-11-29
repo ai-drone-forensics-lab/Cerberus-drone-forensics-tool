@@ -210,7 +210,9 @@ def _flight_verifier(root, manifest, evidence, cancel):
     """Recompute claims from the sealed mapped source, never from final claims."""
     from plugins.fimi_x8_se.normalization.flight_correspondence import FlightCorrespondence
     from plugins.fimi_x8_se.normalization.normalizer import _Anchors
+    from plugins.fimi_x8_se.loading.box_evidence import BoxBootEvidence
     collector = FlightCorrespondence()
+    collector.box_boot_evidence = BoxBootEvidence()
     anchors = _Anchors({'android': 32, 'ios': 5})
     mapped = manifest['artifacts']['mapped']
     path = _published_path(root, mapped['path'])
@@ -223,6 +225,7 @@ def _flight_verifier(root, manifest, evidence, cancel):
             if row['normalization'] is not None or row['record_seq'] != count:
                 raise ValueError('Flight correspondence needs an unchanged mapped source.')
             collector.observe(row)
+            collector.box_boot_evidence.observe(row)
             anchors.observe(row)
             count += 1
     if digest.hexdigest() != mapped['sha256'] or count != mapped['record_count']:

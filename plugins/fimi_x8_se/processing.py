@@ -9,6 +9,7 @@ import sqlite3
 from uuid import UUID
 from cerberus_engine.jobs import processing as jobs
 from plugins.fimi_x8_se.mapping.jsonl import _source_metadata, _app_scopes, _app_scope_contexts
+from plugins.fimi_x8_se.loading.rules import _LOADER_VERSION
 from plugins.fimi_x8_se.mapping.rules import MAPPING_VERSION
 from plugins.fimi_x8_se.normalization.rules import VERSION
 from plugins.fimi_x8_se.normalization.validation import _key, _number
@@ -24,7 +25,7 @@ def plan(case, prepared, registry, output, scopes, proofs, session_tolerance, an
     physical = [(list(scope), {k:dict(v) for k,v in sorted(kinds.items())})
                 for scope,kinds in sorted(indexed.items())]
     settings = {'mapping_version':MAPPING_VERSION, 'normalization_version':VERSION,
-                'loader_version':'fimi.common.v1', 'app_scopes':{str(k):v for k,v in scopes.items()},
+                'loader_version':_LOADER_VERSION, 'app_scopes':{str(k):v for k,v in scopes.items()},
                 'physical_evidence':physical, 'session_tolerance_ms':session,
                 'anchor_tolerance_ms':anchor_tolerance}
     job = jobs.plan(case, prepared, registry, settings)
@@ -121,7 +122,8 @@ def _legacy_complete(case, db, job, candidates):
     expected = {t["target_id"].replace("-", ""): t for t in job["request"]["targets"]}
     for row, meta in candidates:
         handoff = meta.get("handoff", {})
-        if (row["run_status"] != "SUCCEEDED" or row["mapping_version"] != MAPPING_VERSION
+        if (handoff.get("loader_version") != _LOADER_VERSION
+                or row["run_status"] != "SUCCEEDED" or row["mapping_version"] != MAPPING_VERSION
                 or row["normalization_version"] != VERSION
                 or handoff.get("normalization_config_hash") != job["request"]["normalization_config_hash"]):
             continue

@@ -364,9 +364,40 @@ def _projected_results(row, results):
         result = _project_spatial(row, item, definitions)
         if result is not None:
             _verify_app_position_time(row, result, definitions)
+            _project_box_navigation(row, result)
             projected.append(result)
     _project_flight_correspondence(row, projected)
     return projected
+
+
+def _project_box_navigation(row, result):
+    """Keep source status, but do not turn a no-satellite fix into GNSS evidence.
+
+    BOX 0x32 is an attitude/control-frame message, not a failed 0x0A GNSS
+    message. Preserve its own height stream rather than inventing coordinates.
+    """
+    if row['platform'] != 'aircraft' or result['table'] != 'time_position':
+        return
+    layout = row['record_ref']['structure'].get('record_structure')
+    if result['observation_role'] != 'state_sample':
+        return
+    if layout == BOX_ATTITUDE:
+        result['observation_role'] = 'box_attitude'
+        result['quality'] = {name: {**info, 'context': {
+            **info.get('context', {}), 'source_observation_role': 'state_sample',
+            'projected_observation_role': 'box_attitude', 'source_message': BOX_ATTITUDE}}
+            for name, info in result['quality'].items()}
+    elif layout == BOX_POSITION and result['values'].get('satellite_count') == 0:
+        values, quality = result['values'], result['quality']
+        reported = {column: values.get(column) for column in _POSITION_COLUMNS}
+        satellite_refs = quality.get('satellite_count', {}).get('source_refs', [])
+        _withhold_spatial(values, quality, _POSITION_COLUMNS, 'FIMI_GNSS_NO_SATELLITES')
+        for column in _POSITION_COLUMNS:
+            if column in quality:
+                quality[column]['context'].update(reported_coordinates=reported,
+                                                  satellite_count=0,
+                                                  satellite_source_refs=satellite_refs)
+        # Retain the datum link so a no-fix sample still splits the track.
 
 
 def _project_flight_correspondence(row, results):
@@ -388,14 +419,30 @@ def _project_flight_correspondence(row, results):
         if proof['navigation_unusable']:
             _withhold_spatial(values, quality, _POSITION_COLUMNS, 'FIMI_NAVIGATION_DISCONTINUOUS')
         boot = values.get('boot_elapsed_s')
-        if (not aircraft or boot is None
-                or not proof['clock_valid_boot_span_s'][0] <= boot <= proof['clock_valid_boot_span_s'][1]):
+        if not aircraft or boot is None:
             continue
+        anchor_span = proof['clock_valid_boot_span_s']
+        continuation = row.get('_verified_fimi_box_boot')
+        extended = not anchor_span[0] <= boot <= anchor_span[1]
+        if extended and (continuation is None
+                         or continuation['identity'] != proof['aircraft']['identity']
+                         or continuation['sha256'] != proof['aircraft']['sha256']
+                         or not continuation['boot_span_s'][0] <= boot <= continuation['boot_span_s'][1]):
+            continue
+        clock_extent = {
+            'method': 'same_file_monotonic_boot' if extended else 'within_observed_heartbeat_span',
+            'anchor_boot_span_s': anchor_span,
+            'applied_boot_span_s': continuation['boot_span_s'] if extended else anchor_span,
+            'extrapolation_s': max(anchor_span[0]-boot, boot-anchor_span[1], 0),
+            'clock_drift_bound_s': None,
+            'continuity_evidence': continuation if extended else None,
+        }
         basis = _basis('time', 's', {
             'description': 'FIMI FC boot aligned to verified app receipt UTC',
             'formula': 'boot_elapsed_s + utc_minus_boot_s',
             'utc_minus_boot_s': proof['utc_minus_boot_s'],
             'clock_role': 'app_receipt_alignment',
+            'clock_extent': clock_extent,
             'receipt_uncertainty_s': proof['receipt_uncertainty_s'],
             'flight_correspondence': {
                 'key': proof['key'], 'rule': proof['rule'],
@@ -409,7 +456,8 @@ def _project_flight_correspondence(row, results):
         }, time_basis='UTC', reference_key=proof['key'])
         basis['uncertainty'] = {'seconds': proof['receipt_uncertainty_s'],
                                 'kind': 'receipt_alignment_residual',
-                                'absolute_sensor_latency': 'unconfirmed'}
+                                'absolute_sensor_latency': 'unconfirmed',
+                                'extrapolated_clock_drift': 'unconfirmed' if extended else 'not_extrapolated'}
         values['sample_time_utc_s'] = boot + proof['utc_minus_boot_s']
         quality['sample_time_utc_s'] = {
             'status': 'valid', 'unit': 's', 'time_basis': 'UTC', 'coordinate_frame': None,
@@ -417,6 +465,7 @@ def _project_flight_correspondence(row, results):
             'rule_id': 'fimi.normalize.verified_boot_receipt_alignment',
             'source_refs': quality['boot_elapsed_s']['source_refs'],
             'context': {'clock_role': 'app_receipt_alignment',
+                        'clock_extent': clock_extent,
                         'receipt_uncertainty_s': proof['receipt_uncertainty_s'],
                         'flight_correspondence_key': proof['key']},
             'reason_code': None,
