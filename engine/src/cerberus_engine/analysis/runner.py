@@ -28,10 +28,11 @@ from . import sessions as step_sessions
 from . import track as step_track
 from .common_db import CommonDb, RecordSamples
 from .records import Rec
-from .store import (add_events_and_actions, add_identities, add_link, add_record, add_session, begin_run, finish_run,
-                    open_analysis_db, set_acquisition, set_members, set_relative)
+from .store import (add_events_and_actions, add_identities, add_link, add_overlaps, add_record, add_session,
+                    add_warning_intervals, begin_run, finish_run, open_analysis_db, set_acquisition, set_members,
+                    set_relative)
 
-ENGINE_VERSION = "0.5.0"
+ENGINE_VERSION = "0.6.0"        # 0.6.0: analysis DB schema 4 (code meanings, warning intervals, overlaps; #134)
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
@@ -62,6 +63,9 @@ class RunSummary:
     actions: dict = field(default_factory=dict)         # actions by link_state
     verdicts: dict = field(default_factory=dict)        # "request/execute" verdict pairs of the actions
     time_relative: int = 0                              # records with seconds on a relative clock
+    references: dict = field(default_factory=dict)      # events with a code reference, and refused entries by reason
+    warning_intervals: int = 0
+    overlaps: dict = field(default_factory=dict)        # event_overlap rows by other_kind
 
 
 def run_analysis(
@@ -183,6 +187,10 @@ def run_analysis(
                 conditions = {plugin: group["condition"] for plugin, group in acquired.items()}
                 actions = step_actions.build_actions(events, sessions, tracks, links, clock_bounds, conditions)
                 add_events_and_actions(db, events, actions)
+                intervals = step_events.warning_intervals(events)
+                overlaps = step_events.overlaps(events, intervals)
+                add_warning_intervals(db, intervals)
+                add_overlaps(db, overlaps)
 
                 common.unchanged()      # every COMMON row and the hash came from one state (issue #106)
                 finish_run(db, run_id, "done")
@@ -210,6 +218,10 @@ def run_analysis(
                 events=dict(Counter(event.event_type for event in events)),
                 actions=dict(Counter(action.link_state for action in actions)),
                 verdicts=dict(Counter(f"{a.request_verdict}/{a.execute_verdict}" for a in actions)),
+                references={"used": sum(1 for e in events if e.reference is not None),
+                            "refused": dict(Counter(e.refused for e in events if e.refused is not None))},
+                warning_intervals=len(intervals),
+                overlaps=dict(Counter(o.kind for o in overlaps)),
             )
         finally:
             db.close()
