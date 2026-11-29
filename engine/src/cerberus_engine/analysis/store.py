@@ -6,7 +6,9 @@ import time
 from pathlib import Path
 
 from .errors import AnalysisError
+from .identity import Identity
 from .position import Position
+from .sessions import Session
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
 SCHEMA_VERSION = 2
@@ -92,3 +94,28 @@ def add_record(
          p.x_m, p.y_m, p.pos_basis_ref, p.alt_m, p.height_ref, p.height_basis_ref, p.pos_status),
     )
     return cursor.lastrowid
+
+
+def add_session(db: sqlite3.Connection, run_id: int, session: Session) -> int:
+    """One flight_session row. The row is complete: its triggers refuse later changes of the run and the source."""
+    cursor = db.execute(
+        """INSERT INTO flight_session (analysis_run_id, model, source_type, acquisition, group_key, start_utc_s,
+                                       end_utc_s, start_raw, end_raw, duration_s, boundary, time_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (run_id, session.model, session.platform, session.acquisition, session.group_key, session.start_utc_s,
+         session.end_utc_s, session.start.rec.raw_time, session.end.rec.raw_time, session.duration_s,
+         _json([boundary.as_json() for boundary in session.boundaries]), session.time_status),
+    )
+    session.session_id = cursor.lastrowid
+    return session.session_id
+
+
+def set_members(db: sqlite3.Connection, session: Session) -> None:
+    """Session of the records of a session."""
+    db.executemany("UPDATE norm_record SET session_id = ? WHERE record_id = ?",
+                   ((session.session_id, rec.record_id) for rec in session.members))
+
+
+def add_identities(db: sqlite3.Connection, rows: list[Identity]) -> None:
+    db.executemany("INSERT INTO identity (record_id, id_kind, id_hash, id_masked) VALUES (?, ?, ?, ?)",
+                   ((row.record_id, row.id_kind, row.id_hash, row.id_masked) for row in rows))

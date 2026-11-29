@@ -1,8 +1,8 @@
 """One analysis run: read the COMMON DB, write the analysis result DB.
 
-Steps so far: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time) and
-step 2 (position check). Every step reads COMMON columns whose meaning is the same for all aircraft and applies
-one rule to all of them; nothing is decided per manufacturer or per plugin.
+Steps so far: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time),
+step 2 (position check) and step 3 (sessions, identifiers). Every step reads COMMON columns whose meaning is the
+same for all aircraft and applies one rule to all of them; nothing is decided per manufacturer or per plugin.
 The rows of a run are written in one transaction. A run that fails keeps its analysis_run row with the status
 failed and none of its other rows.
 """
@@ -12,15 +12,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import acquisition as step_acquisition
+from . import identity as step_identity
 from . import position as step_position
 from . import record_time as step_time
+from . import sessions as step_sessions
 from .common_db import CommonDb, RecordSamples
-from .store import add_record, begin_run, finish_run, open_analysis_db, set_acquisition
+from .records import Rec
+from .store import (add_identities, add_record, add_session, begin_run, finish_run, open_analysis_db,
+                    set_acquisition, set_members)
 
 ENGINE_VERSION = "0.2.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
-    "position": step_position.RULE_VERSION,
+    "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
+    "identity": step_identity.RULE_VERSION,
 }
 NO_SAMPLES = RecordSamples()
 
@@ -36,6 +41,8 @@ class RunSummary:
     acquisition: dict
     positions: dict = field(default_factory=dict)       # records by pos_status
     position_ambiguous: int = 0
+    sessions: dict = field(default_factory=dict)        # sessions by source
+    identities: dict = field(default_factory=dict)      # identifiers by kind
 
 
 def run_analysis(
@@ -63,27 +70,46 @@ def run_analysis(
                 acquired = step_acquisition.acquisition(common, runs)
                 set_acquisition(db, run_id, acquired)
 
-                records = confirmed = ambiguous = position_ambiguous = 0
-                statuses: Counter[str] = Counter()
+                recs: list[Rec] = []
+                readings: list[step_sessions.Reading] = []
+                identifiers: list[tuple[int, str, str]] = []
+                confirmed = ambiguous = position_ambiguous = 0
                 for run in runs:
                     times, samples = common.record_times(run), common.record_samples(run)
-                    frames = common.position_frames(run)
+                    frames, keys = common.position_frames(run), common.session_keys(run)
+                    models, ground, motor = common.aircraft_models(run), common.ground_states(run), common.motor_states(run)
+                    by_source: dict[str, Rec] = {}
                     for record in common.records(run):
                         source_id = record.source_record_id
                         when = step_time.record_time(times.get(source_id))
                         sample = samples.get(source_id, NO_SAMPLES)
                         position, differs = step_position.check(sample.positions, frames)
-                        add_record(
+                        record_id = add_record(
                             db, run_id, source_record_id=source_id, source_type=record.platform,
                             source_order=record.source_sequence, utc_s=when.utc_s, end_utc_s=when.end_utc_s,
                             time_status=when.time_status, position=position,
                         )
-                        records += 1
+                        rec = Rec(record_id, source_id, run.source_input_ref, run.plugin_id, record.platform,
+                                  record.source_file_ref, record.source_sequence, when.utc_s, when.end_utc_s,
+                                  sample.elapsed, position, keys.get(source_id), models.get(source_id))
+                        recs.append(rec)
+                        by_source[source_id] = rec
                         confirmed += when.time_status == step_time.CONFIRMED
                         ambiguous += when.ambiguous
                         position_ambiguous += differs
-                        if position is not None and position.pos_status is not None:
-                            statuses[position.pos_status] += 1
+                        if source_id in ground:         # 0 in the air
+                            readings.append(step_sessions.Reading(rec, step_sessions.ON_GROUND, ground[source_id] == 0))
+                        if source_id in motor:          # 1 running
+                            readings.append(step_sessions.Reading(rec, step_sessions.MOTOR_STATE, motor[source_id] == 1))
+                    for source_id, kind, value in common.identity_values(run):
+                        identifiers.append((by_source[source_id].record_id, kind, value))
+
+                identities = step_identity.identities(identifiers)
+                sessions = step_sessions.build_sessions(recs, readings)
+                for session in sessions:
+                    add_session(db, run_id, session)
+                    set_members(db, session)
+                add_identities(db, identities)
 
                 finish_run(db, run_id, "done")
                 db.execute("COMMIT")
@@ -92,8 +118,12 @@ def run_analysis(
                 finish_run(db, run_id, "failed")
                 raise
             return RunSummary(
-                run_id, "done", len(runs), records, confirmed, ambiguous, acquired,
-                positions=dict(statuses), position_ambiguous=position_ambiguous,
+                run_id, "done", len(runs), len(recs), confirmed, ambiguous, acquired,
+                positions=dict(Counter(rec.position.pos_status for rec in recs
+                                       if rec.position is not None and rec.position.pos_status is not None)),
+                position_ambiguous=position_ambiguous,
+                sessions=dict(Counter(session.platform or "unconfirmed" for session in sessions)),
+                identities=dict(Counter(row.id_kind for row in identities)),
             )
         finally:
             db.close()

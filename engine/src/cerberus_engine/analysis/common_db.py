@@ -73,6 +73,7 @@ class RecordSamples:
     """What the time_position rows of one source record say besides its UTC time."""
 
     positions: tuple[PositionRow, ...] = ()     # distinct rows that carry a position or a height
+    elapsed: tuple[str, float] | None = None    # first elapsed time of the record: column name and seconds
 
 
 class CommonDb:
@@ -140,11 +141,13 @@ class CommonDb:
             yield SourceRecord(*row)
 
     def record_samples(self, run: CommonRun) -> dict[str, RecordSamples]:
-        """Positions of the time_position rows of a run, by source record."""
+        """Positions and elapsed times of the time_position rows of a run, by source record."""
         positions: dict[str, list[PositionRow]] = {}
+        elapsed: dict[str, tuple[str, float]] = {}
         for row in self._db.execute(
             """SELECT source_record_id, latitude_deg, longitude_deg, position_x_m, position_y_m,
-                      height_m, height_ref, pos_basis_id, height_basis_id
+                      height_m, height_ref, pos_basis_id, height_basis_id,
+                      boot_elapsed_s, log_elapsed_s, flight_elapsed_s
                FROM time_position WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",
             (run.common_run_id,),
         ):
@@ -153,7 +156,15 @@ class CommonDb:
                 position = PositionRow(*row[1:9])
                 if position not in positions.setdefault(record_id, []):
                     positions[record_id].append(position)
-        return {record_id: RecordSamples(tuple(found)) for record_id, found in positions.items()}
+            if record_id not in elapsed:
+                for column, value in zip(("boot_elapsed_s", "log_elapsed_s", "flight_elapsed_s"), row[9:12]):
+                    if value is not None:
+                        elapsed[record_id] = (column, value)
+                        break
+        return {
+            record_id: RecordSamples(tuple(positions.get(record_id, ())), elapsed.get(record_id))
+            for record_id in positions.keys() | elapsed.keys()
+        }
 
     def position_frames(self, run: CommonRun) -> dict[str, str]:
         """coordinate_frame of the position bases of a run, by basis_id."""
@@ -162,6 +173,68 @@ class CommonDb:
             (run.common_run_id,),
         )
         return dict(rows.fetchall())
+
+    def session_keys(self, run: CommonRun) -> dict[str, str]:
+        """session_key of the result rows of a run, by source record. A record with two keys gets none."""
+        keys: dict[str, set[str]] = {}
+        for table in ("time_position", "behavior", "control", "media"):
+            for record_id, key in self._db.execute(
+                f"SELECT DISTINCT source_record_id, session_key FROM {table} "   # noqa: S608 - fixed table names
+                "WHERE common_run_id = ? AND session_key IS NOT NULL",
+                (run.common_run_id,),
+            ):
+                keys.setdefault(record_id, set()).add(key)
+        return {record_id: next(iter(found)) for record_id, found in keys.items() if len(found) == 1}
+
+    def ground_states(self, run: CommonRun) -> dict[str, int]:
+        """behavior.on_ground by source record: 1 on the ground, 0 in the air. A record with both gets none."""
+        values: dict[str, set[int]] = {}
+        for record_id, value in self._db.execute(
+            "SELECT source_record_id, on_ground FROM behavior WHERE common_run_id = ? AND on_ground IS NOT NULL",
+            (run.common_run_id,),
+        ):
+            values.setdefault(record_id, set()).add(value)
+        return {record_id: next(iter(found)) for record_id, found in values.items() if len(found) == 1}
+
+    def motor_states(self, run: CommonRun) -> dict[str, int]:
+        """behavior.motor_state by source record: 1 running, 0 stopped.
+
+        The column keeps a manufacturer's code where the source has one, so it is read only when every motor_state
+        of the run is written in the true/false form of spec 9.5, '1' or '0'. A run holding any other value has
+        none read. A record with both gets none.
+        """
+        values: dict[str, set[int]] = {}
+        for record_id, value in self._db.execute(
+            "SELECT source_record_id, motor_state FROM behavior WHERE common_run_id = ? AND motor_state IS NOT NULL",
+            (run.common_run_id,),
+        ):
+            if value not in ("0", "1"):
+                return {}
+            values.setdefault(record_id, set()).add(int(value))
+        return {record_id: next(iter(found)) for record_id, found in values.items() if len(found) == 1}
+
+    def identity_values(self, run: CommonRun) -> Iterator[tuple[str, str, str]]:
+        """(source_record_id, id_kind, value) of the identifiers a run stored in the identifier columns."""
+        for kind, sql in (
+            ("aircraft", "SELECT source_record_id, serial_number FROM aircraft "
+                         "WHERE common_run_id = ? AND serial_number IS NOT NULL"),
+            ("device", "SELECT source_record_id, model FROM device WHERE common_run_id = ? AND model IS NOT NULL"),
+            ("app", "SELECT source_record_id, app_id FROM app_info WHERE common_run_id = ? AND app_id IS NOT NULL"),
+            ("account", "SELECT source_record_id, account_email FROM app_info "
+                        "WHERE common_run_id = ? AND account_email IS NOT NULL"),
+        ):
+            for record_id, value in self._db.execute(sql, (run.common_run_id,)):
+                yield record_id, kind, value
+
+    def aircraft_models(self, run: CommonRun) -> dict[str, str]:
+        """aircraft.model by source record. A record naming two models gets none."""
+        models: dict[str, set[str]] = {}
+        for record_id, model in self._db.execute(
+            "SELECT source_record_id, model FROM aircraft WHERE common_run_id = ? AND model IS NOT NULL",
+            (run.common_run_id,),
+        ):
+            models.setdefault(record_id, set()).add(model)
+        return {record_id: next(iter(found)) for record_id, found in models.items() if len(found) == 1}
 
     def record_times(self, run: CommonRun) -> dict[str, RecordTimes]:
         """UTC values of the time_position, behavior, control and media rows of a run, by source record."""
