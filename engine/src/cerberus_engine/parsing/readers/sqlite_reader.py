@@ -139,6 +139,8 @@ class SqliteReader:
         return query, tuple(columns), tuple(identity_columns), identity_kind, declared
 
     def read_source(self, source, options):
+        if source.companion_states.get("wal") == "registered-but-unavailable":
+            raise fail("INPUT_NOT_FOUND", "The registered SQLite WAL is unavailable.", "parser.readers.sqlite")
         query = options.get("query")
         table = options.get("table")
         params = options.get("params", ())

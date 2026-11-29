@@ -182,11 +182,23 @@ class SqliteReaderTests(unittest.TestCase):
         after = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
         self.assertEqual(before, after)
 
-    def test_missing_wal_state_is_not_reported_as_original_absence(self):
+    def test_registered_unavailable_wal_fails_instead_of_reading_an_incomplete_snapshot(self):
         source = ReaderSource(self.path, companion_states={"wal": "registered-but-unavailable"})
+        with self.assertRaises(ParserError) as caught:
+            self.read(source=source)
+        self.assertEqual(caught.exception.diagnostic.code, "INPUT_NOT_FOUND")
+
+    def test_unregistered_wal_allows_a_main_database_snapshot(self):
+        source = ReaderSource(self.path, companion_states={"wal": "not-registered"})
         rows = self.read(source=source)
-        self.assertEqual(rows[0].locator["companions"]["wal"]["availability"], "registered-but-unavailable")
+        self.assertEqual(rows[0].locator["companions"]["wal"]["availability"], "not-registered")
         self.assertFalse(rows[0].locator["companions"]["wal"]["provided"])
+
+    def test_unavailable_shm_does_not_block_a_main_database_snapshot(self):
+        source = ReaderSource(self.path, companion_states={"shm": "registered-but-unavailable"})
+        rows = self.read(source=source)
+        self.assertEqual(rows[0].locator["companions"]["shm"]["availability"], "registered-but-unavailable")
+        self.assertFalse(rows[0].locator["companions"]["shm"]["provided"])
 
     def test_generator_close_removes_scratch_and_releases_connection(self):
         created = []

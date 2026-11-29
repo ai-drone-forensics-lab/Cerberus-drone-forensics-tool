@@ -96,7 +96,7 @@ class ParsedField:
                 or not isinstance(self.field_id, UUID)
                 or not isinstance(self.locator, Mapping) or not isinstance(self.context, Mapping)
                 or not isinstance(self.data_type, str) or not self.data_type
-                or self.value_encoding not in {"json", "base64", "hex", "json-number-lexeme", "structured-components-v1"}
+                or self.value_encoding not in {"json", "base64", "hex", "json-number-lexeme", "structured-components-v1", "object-pairs-v1"}
                 or not isinstance(self.origin, str) or not self.origin
                 or (self.diagnostic is not None and not isinstance(self.diagnostic, Diagnostic))):
             raise ValueError("Invalid parsed field contract")
@@ -107,6 +107,12 @@ class ParsedField:
                 or (self.value_state in {"absent", "unreadable"} and self.value is not MISSING)
                 or (self.value_state == "unreadable" and self.diagnostic is None)):
             raise ValueError("Invalid value for field state")
+        if self.value_state == "present" and self.value_encoding == "object-pairs-v1":
+            if (self.data_type != "object" or self.context.get("object_pairs") is not True
+                    or not isinstance(self.value, (list, tuple))
+                    or any(not isinstance(item, (list, tuple)) or len(item) != 2
+                           or not isinstance(item[0], str) for item in self.value)):
+                raise ValueError("Ordered object fields require their original named member pairs")
 
     def __post_init__(self):
         self.validate()

@@ -241,7 +241,7 @@ class HandoffTests(unittest.TestCase):
 
     def test_partial_parse_records_coverage_without_inventing_missing_counts(self):
         from dataclasses import replace
-        original = self.registry.available()[0]
+        original = self.registry.resolve("hover.x1_pro.aircraft.package_info", "1")
         def decode(record):
             yield record
             raise fail("PARSE_TRUNCATED_RECORD", "Synthetic truncated input")
