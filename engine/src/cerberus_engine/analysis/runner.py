@@ -105,6 +105,7 @@ def run_analysis(
                     frames, keys = common.position_frames(run), common.session_keys(run)
                     models, ground, motor = common.aircraft_models(run), common.ground_states(run), common.motor_states(run)
                     clocks, relative = common.record_clocks(run), common.record_rel_times(run)
+                    homes, speeds = common.home_points(run), common.horizontal_speeds(run)
                     for name, bound in common.time_clocks(run).values():
                         if bound is not None:   # names of one Evidence input
                             follows, low, high = bound
@@ -126,6 +127,7 @@ def run_analysis(
                                   record.source_file_ref, record.source_sequence, when.utc_s, when.end_utc_s,
                                   sample.roles, sample.elapsed, position, keys.get(source_id), models.get(source_id))
                         rec.run_ref = run.common_run_id
+                        rec.home, rec.speed = homes.get(source_id), speeds.get(source_id)
                         if source_id in clocks:
                             rec.clock = f"{run.source_input_ref}:{clocks[source_id]}"
                         rel = step_time.record_rel(relative.get(source_id))

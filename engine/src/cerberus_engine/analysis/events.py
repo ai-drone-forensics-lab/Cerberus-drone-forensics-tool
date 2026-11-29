@@ -26,7 +26,10 @@ input and platform) with the same observation role on one timeline, UTC or one r
 A new value is an event, with prev_record_id the last record of the value before it. A value seen again after more
 than STATE_GAP_S without a record of the stream is an event too, without prev_record_id: the source did not write
 the state in between. So is any value after a confirmed reset of a clock between the two records of one file (step
-1, the seconds of one clock went back): the source restarted, and no change is drawn across the reset (issue #101). So is a value seen again after a request that names it (shares a function with it as in
+1, the seconds of one clock went back): the source restarted, and no change is drawn across the reset (issue #101).
+A reset of another clock between them, a counter of another device written in the same file, parts nothing: COMMON
+does not say that the stream's states belong to the boot of that counter, and two aircraft or a late record would
+make the guess wrong (issue #115). So is a value seen again after a request that names it (shares a function with it as in
 step 4 chains, on the clock of the stream) and lies between the two records: the state was asked for again in
 between, and a gap of the stream's own length does not tell a restart from a late record. Repeats of one value are
 no events otherwise. Records with neither a UTC time nor a relative time do not take part, nor does a record that

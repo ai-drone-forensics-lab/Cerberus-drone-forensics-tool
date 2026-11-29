@@ -31,6 +31,8 @@ class Rec:
     rel_base: str | None = None     # the relative clock: one counter of one source (common_db.record_rel_times)
     rel_seg: int = 0                # the stretch of that counter in its file: resets before it, in source order
     run_ref: str | None = None      # COMMON common_run_id of the record: value_basis ids are per run
+    home: tuple[float, float] | None = None     # the home point the record states (role home_point), lat and lon
+    speed: float | None = None      # COMMON behavior.horizontal_speed_m_s of the record (the highest of its rows)
 
     @property
     def when(self) -> float | None:

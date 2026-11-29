@@ -779,6 +779,33 @@ class SessionTest(EngineCase):
         prev = dict(self.rows("SELECT record_id, prev_record_id FROM event WHERE state_item = 'on_ground'"))
         self.assertEqual((prev[ids["a3"]], prev[ids["b2"]]), (None, ids["b1"]))
 
+    def test_a_reset_of_another_clock_between_two_states_does_not_part_them(self):
+        # issue #115: the clock of the state records goes on while another counter of the file restarts between
+        # them. COMMON does not say that the states belong to the boot of that counter, so nothing is parted.
+        c = self.common
+        run = c.run("run-ios")
+        def state(name, utc_s, in_air, seconds):
+            self.state(run, name, "ios", utc_s, in_air)
+            c.sample(run, name, None, occurrence=1, elapsed=("log_elapsed_s", seconds), clock="BOOTA")
+        def packet(name, utc_s, seconds):
+            c.sample(run, c.record(run, name, "ios"), utc_s)
+            c.sample(run, name, None, occurrence=1, elapsed=("boot_elapsed_s", seconds), clock="BOOTB")
+        state("a0", 100.0, False, 10.0)
+        state("a1", 110.0, True, 20.0)
+        packet("k0", 115.0, 555.9)
+        packet("k1", 120.0, 15.7)                                             # the other counter restarts
+        state("a2", 130.0, False, 40.0)
+
+        self.analyse()
+
+        ids = self.record_ids()
+        names = {record_id: name for name, record_id in ids.items()}
+        (text,) = self.rows("SELECT boundary FROM flight_session")[0]
+        self.assertEqual([(b["kind"], names[b["record_id"]]) for b in json.loads(text)],
+                         [("takeoff", "a1"), ("landing", "a2")])
+        prev = dict(self.rows("SELECT record_id, prev_record_id FROM event WHERE state_item = 'on_ground'"))
+        self.assertEqual(prev[ids["a2"]], ids["a1"])
+
     def test_a_time_is_placed_in_the_one_session_that_holds_it_and_in_none_when_several_do(self):
         # issue #97: a later, shorter session that had ended hid the longer session around it. The flight's span has
         # a gap: G1 joins it through G0, whose records have no time and lie in the flight's file between its states
@@ -1431,6 +1458,39 @@ class IdentityTest(EngineCase):
 
 
 class TrackTest(EngineCase):
+    def test_the_summary_of_a_flight_reads_home_points_and_speeds_as_common_holds_them(self):
+        # issue #115: what a flight's observations give, from COMMON values alone, each with its record
+        c = self.common
+        run = c.run("run-android")
+        gps = lambda name, utc_s, lat: c.sample(run, c.record(run, name, "android"), utc_s,  # noqa: E731
+                                                 role="Gps", lat=lat, lon=127.0)
+        self.state(run, "s0", "android", 99.0, False)
+        self.state(run, "s1", "android", 100.0, True)
+        gps("g0", 100.5, 37.0)
+        c.sample(run, "g0", 100.5, occurrence=1, role="home_point", lat=37.0, lon=127.0)
+        gps("g1", 105.0, 37.001)
+        gps("g2", 108.0, 37.003)
+        gps("g2b", 108.0, 37.0031)                                            # the time of g2 again
+        gps("g3", 109.0, 37.0035)
+        c.sample(run, "g3", 109.0, occurrence=1, role="home_point", lat=37.0035, lon=127.0)   # a new home point
+        self.state(run, "s2", "android", 110.0, True)
+        self.state(run, "s3", "android", 111.0, False)
+        for name, speed in (("s1", 3.0), ("s2", 7.5)):
+            c.db.execute("UPDATE behavior SET horizontal_speed_m_s = ? WHERE source_record_id = ?", (speed, name))
+
+        self.analyse()
+
+        ids = self.record_ids()
+        deg = math.pi * 6_371_000 / 180
+        summary = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["summary"]
+        self.assertEqual(summary, {
+            "span": [100.5, 109.0], "fixes": 5, "repeated_times": 1, "segments": 1,
+            "path_m": round(0.0035 * deg, 1),                                 # g2b is counted once with g2
+            "max_from_takeoff": {"m": round(0.0035 * deg, 1), "record_id": ids["g3"], "takeoff_record_id": ids["g0"]},
+            "max_from_home": {"m": round(0.003 * deg, 1), "record_id": ids["g2"], "home_record_id": ids["g0"]},
+            "max_horizontal_speed": {"m_s": 7.5, "record_id": ids["s2"]},
+            "missing": {}, "not_in_common": ["battery"]})
+
     def test_track_segments_and_takeoff_and_landing_points(self):
         c = self.common
         run = c.run("run-android")
@@ -1475,6 +1535,14 @@ class TrackTest(EngineCase):
         self.assertAlmostEqual(lon_scale, math.cos(math.radians(sum(lats) / len(lats))), places=12)
         bounds = json.loads(bounds)
         axis, mean_lat, m_per_deg = bounds.pop("axis_m"), bounds.pop("mean_lat"), bounds.pop("m_per_deg")
+        deg = math.pi * 6_371_000 / 180                                       # metres of a degree of latitude
+        self.assertEqual(bounds.pop("summary"), {                             # issue #115
+            "span": [99.5, 129.5], "fixes": 9, "repeated_times": 0, "segments": 5,
+            "path_m": round(0.004 * deg, 1),                                  # p0-p1-p2 and p5-p6-p-late; no break
+            "max_from_takeoff": {"m": round(0.009 * deg, 1), "record_id": ids["p7"], "takeoff_record_id": ids["p0"]},
+            "max_from_home": None, "max_horizontal_speed": None,
+            "missing": {"max_from_home": "no_home_point", "max_horizontal_speed": "no_common_value"},
+            "not_in_common": ["battery"]})
         self.assertEqual(bounds, {"lat": [37.0, 37.009], "lon": [127.0, 127.0], "alt_m": [0.0, 6.0],
                                   "height_ref": "relative", "observation_role": "Gps",
                                   "height_basis": {"common_run_id": "run-android", "basis_id": "run-android.height.takeoff"},

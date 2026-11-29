@@ -60,7 +60,7 @@ from .position import GNSS, VIO
 from .records import UTC, Rec, order_key
 from .sessions import Session
 
-RULE_VERSION = "0.9.0"
+RULE_VERSION = "0.10.0"
 MAX_GAP_S = 5.0
 TRANSITION_POINT_S = 1.0
 EARTH_RADIUS_M = 6_371_000.0
@@ -242,4 +242,75 @@ def build_track(session: Session) -> Track:
     }
     if line != UTC:
         track.bounds["relative_clock"] = line      # the track's times are seconds on this clock, not UTC
+    track.bounds["summary"] = summary(track)
     return track
+
+
+def _near(point: Rec, homes: list[Rec]) -> Rec | None:
+    """The home point in force at a track point: the last one stated at or before it on its timeline (on a relative
+    clock, of its stretch), else the first one after it."""
+    line = timeline(point)
+    same = [home for home in homes
+            if timeline(home) == line and (line == UTC or home.rel_clock == point.rel_clock)]
+    before = [home for home in same if home.at <= point.at]
+    return before[-1] if before else (same[0] if same else None)
+
+
+def summary(track: Track) -> dict:
+    """bounds.summary: what the observations of a session with a track give, from the track's GNSS points and the
+    COMMON values of the session's records alone (issue #115). Nothing is computed that COMMON does not hold, and
+    each value names the record it comes from.
+
+        span                the time of the first and the last point on the track's timeline (bounds.relative_clock
+                            when it is not UTC)
+        fixes               the track's GNSS points; repeated_times of them have the time of the point before and
+                            are counted once for the lengths below
+        segments            the line segments of the track (break_before)
+        path_m              the length along the points within each segment, not across a break
+        max_from_takeoff    the farthest point from the takeoff point of the track
+        max_from_home       the farthest point from the home point in force (COMMON role home_point, spec 11.7)
+        max_horizontal_speed the highest behavior.horizontal_speed_m_s of the session's records, as COMMON holds it
+        missing             why a value is absent; not_in_common lists what COMMON has no column for (battery)
+    """
+    from .links import distance_m
+
+    def apart(a: Rec, b: tuple[float, float]) -> float:
+        return distance_m(a.position.lat, a.position.lon, b[0], b[1])
+
+    kept: list[TrackPoint] = []
+    for point in track.points:
+        if kept and point.rec.at == kept[-1].rec.at and point.rec.rel_clock == kept[-1].rec.rel_clock:
+            continue
+        kept.append(point)
+    path = sum(apart(b.rec, (a.rec.position.lat, a.rec.position.lon))
+               for a, b in zip(kept, kept[1:]) if a.segment_no == b.segment_no)
+    out = {"span": [kept[0].rec.at, kept[-1].rec.at], "fixes": len(track.points),
+           "repeated_times": len(track.points) - len(kept), "segments": track.points[-1].segment_no + 1,
+           "path_m": round(path, 1), "max_from_takeoff": None, "max_from_home": None, "max_horizontal_speed": None,
+           "missing": {}, "not_in_common": ["battery"]}
+    if track.takeoff is not None:
+        origin = (track.takeoff.position.lat, track.takeoff.position.lon)
+        far = max(kept, key=lambda point: apart(point.rec, origin))
+        out["max_from_takeoff"] = {"m": round(apart(far.rec, origin), 1), "record_id": far.rec.record_id,
+                                   "takeoff_record_id": track.takeoff.record_id}
+    else:
+        out["missing"]["max_from_takeoff"] = "no_takeoff_point"
+    homes = sorted((rec for rec in track.session.members if rec.home is not None and timeline(rec) is not None),
+                   key=lambda rec: (rec.at, order_key(rec)))
+    best = None
+    for point in kept:
+        home = _near(point.rec, homes)
+        if home is not None and (best is None or apart(point.rec, home.home) > best[0]):
+            best = (apart(point.rec, home.home), point.rec, home)
+    if best is not None:
+        out["max_from_home"] = {"m": round(best[0], 1), "record_id": best[1].record_id,
+                                "home_record_id": best[2].record_id}
+    else:
+        out["missing"]["max_from_home"] = "no_home_point"
+    speeds = [rec for rec in track.session.members if rec.speed is not None]
+    if speeds:
+        fastest = max(speeds, key=lambda rec: (rec.speed, -rec.record_id))
+        out["max_horizontal_speed"] = {"m_s": fastest.speed, "record_id": fastest.record_id}
+    else:
+        out["missing"]["max_horizontal_speed"] = "no_common_value"
+    return out
