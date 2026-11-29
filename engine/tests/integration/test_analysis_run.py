@@ -326,7 +326,7 @@ class AnalysisRunTest(EngineCase):
                         "length(common_db_sha256), previous_analysis_run_id FROM analysis_run")
         self.assertEqual(len(run), 1)
         status, finished, scope, acquisition, version, rules, sha_length, previous = run[0]
-        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.6.0", 64, None))
+        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.7.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
         self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
@@ -478,7 +478,7 @@ class AnalysisRunTest(EngineCase):
 
         second = self.analyse(previous_run_id=1)
 
-        self.assertEqual(self.rows("PRAGMA user_version"), [(4,)])
+        self.assertEqual(self.rows("PRAGMA user_version"), [(5,)])
         self.assertEqual(self.rows("SELECT analysis_run_id, source_record_id, utc_s, rel_s, rel_clock FROM norm_record "
                                    "ORDER BY record_id"),
                          [(1, "old", 5.0, None, None),
@@ -2332,11 +2332,13 @@ class EventActionTest(EngineCase):
         return {"codebook": "cb.heart.v1", "scope": "heart_r1", "code": code, "label": label, "basis": basis, **extra}
 
     @staticmethod
-    def bits(raw, *active, basis="reference_app_supported"):
+    def bits(raw, *active, basis="reference_app_supported", conditions=None):
         """The quality_json of a behavior row whose warning_events_json has a warning_bits context (spec 9.6)."""
-        return {"warning_events_json": {"context": {"warning_bits": {
-            "codebook": "cb.alarms.v1", "scope": "fcs_r1", "basis": basis, "raw": raw,
-            "active": [{"code": code, "definitions": definitions} for code, definitions in active]}}}}
+        bits = {"codebook": "cb.alarms.v1", "scope": "fcs_r1", "basis": basis, "raw": raw,
+                "active": [{"code": code, "definitions": definitions} for code, definitions in active]}
+        if conditions is not None:
+            bits["conditions"] = conditions
+        return {"warning_events_json": {"context": {"warning_bits": bits}}}
 
     def test_a_code_meaning_of_the_value_is_the_reference_of_its_event_and_nothing_more(self):
         c = self.common
@@ -2409,6 +2411,77 @@ class EventActionTest(EngineCase):
         with Tracer(self.analysis, c.path, []) as tracer:
             self.assertEqual(tracer.records_of("warning_interval", 1),
                              [("warning_start", ids["w1"]), ("warning_until", ids["w2"])])
+
+    def test_warning_conditions_are_kept_per_definition_and_never_taken_for_the_whole_interval(self):
+        from cerberus_engine.analysis.trace import Tracer
+        c = self.common
+        run = c.run("run-a")
+        b12 = [{"text": "on the ground"}, {"text": "in the air"}]       # two conditional definitions of one bit
+
+        def held(*results):
+            return {"method": "same-record.v1", "scope": "same_record", "source_refs": [{"field": "flight_state"}],
+                    "results": [{"code": code, "definition": n, "result": result, "criteria": {"IsInFlight": value}}
+                                for code, n, result, value in results]}
+
+        for name, utc_s, conditions in (
+                ("c0", 100.0, held(("B12", 0, "satisfied", True), ("B12", 1, "not_satisfied", False))),
+                ("c1", 101.0, held(("B12", 0, "satisfied", True), ("B12", 1, "unknown", None))),
+                ("c2", 102.0, None),                                              # not assessed
+                ("c3", 103.0, held(("B12", 5, "satisfied", True))),               # no such definition: refused
+                ("c4", 104.0, {"method": "m", "scope": "interval", "results": []})):  # another scope: refused
+            c.record(run, name, "aircraft")
+            c.behavior(run, name, utc_s=utc_s, warning="[4096]",
+                       quality=self.bits([4096], ("B12", b12), ("C13", []), conditions=conditions))
+
+        summary = self.analyse()
+
+        rows = self.rows("""SELECT w.definition, w.result, w.method, n.source_record_id, u.source_record_id, w.records
+                            FROM warning_condition w JOIN norm_record n ON n.record_id = w.record_id
+                            JOIN norm_record u ON u.record_id = w.until_record_id ORDER BY w.condition_id""")
+        self.assertEqual(rows, [(0, "satisfied", "same-record.v1", "c0", "c1", 2), (0, "not_assessed", None, "c2", "c4", 3),
+                                (1, "not_satisfied", "same-record.v1", "c0", "c0", 1),
+                                (1, "unknown", "same-record.v1", "c1", "c1", 1), (1, "not_assessed", None, "c2", "c4", 3)])
+        # the bits of the refused conditions are still taken: each code stays one interval of five records; C13 has
+        # no definition and so no condition
+        self.assertEqual(self.rows("SELECT code, records, ended_by FROM warning_interval ORDER BY interval_id"),
+                         [("B12", 5, "stream_end"), ("C13", 5, "stream_end")])
+        refs = dict(self.rows("SELECT n.source_record_id, e.reference FROM event e JOIN norm_record n "
+                              "ON n.record_id = e.record_id WHERE e.event_type = 'warning'"))
+        self.assertEqual(json.loads(refs["c0"])["conditions"], {
+            "method": "same-record.v1", "scope": "same_record", "source_refs": [{"field": "flight_state"}],
+            "results": [{"code": "B12", "definition": 0, "result": "satisfied", "criteria": {"IsInFlight": True}},
+                        {"code": "B12", "definition": 1, "result": "not_satisfied", "criteria": {"IsInFlight": False}}]})
+        self.assertNotIn("conditions", json.loads(refs["c3"]))
+        self.assertEqual((summary.references["refused"], summary.warning_conditions, summary.actions),
+                         ({"conditions_invalid": 2}, {"satisfied": 1, "not_assessed": 2, "not_satisfied": 1, "unknown": 1},
+                          {}))
+        ids = self.record_ids()
+        with Tracer(self.analysis, c.path, []) as tracer:
+            self.assertEqual(tracer.records_of("warning_condition", 1),
+                             [("condition_start", ids["c0"]), ("condition_until", ids["c1"])])
+
+    def test_conditions_with_a_code_that_is_not_text_are_refused_and_the_bits_stay(self):
+        # #140 review: a list or an object as the code of a condition result raised TypeError and stopped the run
+        c = self.common
+        run = c.run("run-a")
+        for n, code in enumerate(([], {}, None, "other", 12)):
+            name = f"k{n}"
+            c.record(run, name, "aircraft")
+            conditions = {"method": "same-record.v1", "scope": "same_record",
+                          "results": [{"code": code, "definition": 0, "result": "satisfied"}]}
+            c.behavior(run, name, utc_s=100.0 + n, warning="[4096]",
+                       quality=self.bits([4096], ("B12", [{"text": "defined"}]), conditions=conditions))
+
+        summary = self.analyse()
+
+        self.assertEqual((summary.status, summary.events["warning"], summary.references),
+                         ("done", 5, {"used": 5, "refused": {"conditions_invalid": 5}}))
+        self.assertEqual(self.rows("SELECT code, records, ended_by FROM warning_interval"), [("B12", 5, "stream_end")])
+        self.assertEqual(self.rows("SELECT definition, result, method, records FROM warning_condition"),
+                         [(0, "not_assessed", None, 5)])
+        self.assertEqual({json.dumps(sorted(json.loads(ref))) for (ref,) in
+                          self.rows("SELECT reference FROM event WHERE event_type = 'warning'")},
+                         {json.dumps(["active", "basis", "codebook", "scope"])})     # no conditions kept
 
     def test_a_state_overlaps_control_input_and_warnings_of_its_source_on_its_clock_only(self):
         c = self.common

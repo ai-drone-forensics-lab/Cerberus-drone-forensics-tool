@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .actions import Action, as_row, dumps
 from .errors import AnalysisError
-from .events import Event, Overlap, WarningInterval
+from .events import ConditionStretch, Event, Overlap, WarningInterval
 from .identity import Identity
 from .links import Link
 from .position import Position
@@ -15,7 +15,7 @@ from .sessions import Session
 from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
@@ -193,6 +193,16 @@ def add_warning_intervals(db: sqlite3.Connection, intervals: list[WarningInterva
            VALUES (?, ?, ?, ?, ?, ?, ?)""",
         ((i.interval_id, i.rec.record_id, i.until.record_id, i.code, i.records, i.ended_by, _json(i.reference))
          for i in intervals),
+    )
+
+
+def add_warning_conditions(db: sqlite3.Connection, stretches: list[ConditionStretch]) -> None:
+    """warning_condition rows, once the warning intervals have their ids."""
+    db.executemany(
+        """INSERT INTO warning_condition (interval_id, definition, result, method, record_id, until_record_id, records)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        ((s.interval.interval_id, s.definition, s.result, s.method, s.rec.record_id, s.until.record_id, s.records)
+         for s in stretches),
     )
 
 
