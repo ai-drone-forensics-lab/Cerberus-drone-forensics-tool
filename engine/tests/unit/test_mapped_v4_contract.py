@@ -13,6 +13,12 @@ from cerberus_engine.mapping.contracts import (component_envelope, decode_group,
     final_group_node, manifest_reader, require_common_reader)
 from cerberus_engine.mapping.validation import validate_record
 from cerberus_engine.mapping.value_codec import decode
+from cerberus_engine.normalization.models import NormalizationRule
+from cerberus_engine.normalization.routing import CommonRecordRouter
+from cerberus_engine.normalization.response import compound_response, typed_parameters
+from cerberus_engine.normalization.bundle import iter_common_inputs, normalize_bundle
+import test_normalized_bundle as bundle_fixtures
+from plugins.hover_x1_pro.normalization import rules_for
 
 
 def source_field(path, value, value_type="int32", encoding="native"):
@@ -65,6 +71,12 @@ class MappedV4ContractTests(unittest.TestCase):
         validate_record(row)
         observation = row["observations"][0]
         self.assertEqual(decode_group(observation), {"payload": b"\x00\x01", "label": "AAE="})
+        represented, marker = typed_parameters(observation)
+        nodes = {member["name"]: member["node"] for member in represented["payload"]["members"]}
+        self.assertEqual(nodes["payload"]["node_kind"], "bytes")
+        self.assertEqual(nodes["payload"]["value"], "AAE=")
+        self.assertEqual(nodes["label"]["node_kind"], "string")
+        self.assertEqual(marker["value_basis"], "parsed_snapshot")
         represented = final_group_node(observation)
         nodes = {member["name"]: member["node"] for member in represented["members"]}
         self.assertEqual(nodes["payload"]["node_kind"], "bytes")
@@ -96,6 +108,35 @@ class MappedV4ContractTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decode("ieee754_bits", invalid, value_type="float64")
 
+    def test_named_groups_route_through_common_normalization_without_reparsing(self):
+        row = base_row([source_field("packet.bytes", "AAE=", "bytes", "binary_base64"),
+                        source_field("packet.size", "9007199254740993", "uint64", "int_decimal")],
+                       group={"bytes": "AAE=", "size": "9007199254740993"})
+        before = deepcopy(row)
+        source = {"source_input_ref": uuid4().hex, "source_file_ref": uuid4().hex,
+            "run_id": row["run_id"], "record_id": row["record_ref"]["record_id"],
+            "profile_id": row["profile_id"], "profile_revision": "1", "snapshot_id": None,
+            "observation_id": None, "path": None}
+        rules = lambda *_: (NormalizationRule("control", "request_parameters_json", "json",
+                                              context={"event_role": "request"}),)
+        router = CommonRecordRouter(rules, run_id=uuid4(), version="test")
+        router.register_evidence(row, source)
+        router.seal_evidence()
+        result = router.route(row, source_ref=source)
+        self.assertEqual(row, before)
+        self.assertEqual(result.row["normalization"]["status"], "completed")
+        control, = result.common_records
+        represented = control["values"]["request_parameters_json"]
+        nodes = {item["name"]: item["node"] for item in represented["payload"]["members"]}
+        self.assertEqual(nodes["bytes"]["value"], "AAE=")
+        self.assertEqual(nodes["size"]["value"], "9007199254740993")
+
+    def test_grouped_response_is_a_typed_json_object_text(self):
+        row = base_row([source_field("result.code", 0), source_field("result.success", False, "bool")],
+                       common_field="request_result", group={"code": 0, "success": False})
+        encoded, marker = compound_response(row["observations"][0])
+        self.assertEqual(json.loads(encoded)["payload"]["node_kind"], "object")
+        self.assertEqual(marker["semantic_role"], "response_payload")
 
 
     def test_base_manifest_dispatch_does_not_misidentify_the_shared_schema(self):
@@ -121,3 +162,33 @@ class MappedV4ContractTests(unittest.TestCase):
         observation = base_row([source_field("x", 1), source_field("y", 2)], group={"x": 1, "y": 2})["observations"][0]
         with self.assertRaisesRegex(ValueError, "complexity"):
             final_group_node(observation, limits={"max_nodes": 2})
+
+    def bundle(self):
+        fixture = bundle_fixtures.NormalizedBundleTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        return fixture, fixture.mapped_bundle(count=1, observation=True)
+
+    def test_bundle_extensions_are_explicit_and_preserved_through_normalization(self):
+        fixture, mapped = self.bundle()
+        self.assertEqual(mapped["manifest"]["contract_extensions"], extensions())
+        normalized = normalize_bundle(mapped["manifest_path"], fixture.output, rules_for, version="contract-test")
+        self.assertEqual(normalized["manifest"]["contract_extensions"], mapped["manifest"]["contract_extensions"])
+        self.assertEqual(len(list(iter_common_inputs(mapped["manifest_path"], normalized["manifest_path"], rules_for))), 1)
+
+    def test_older_indexed_bundles_still_use_the_legacy_extension_reader(self):
+        fixture, mapped = self.bundle()
+        manifest = deepcopy(mapped["manifest"])
+        manifest.pop("contract_extensions")
+        Path(mapped["manifest_path"]).write_text(json.dumps(manifest), encoding="utf-8")
+        normalized = normalize_bundle(mapped["manifest_path"], fixture.output, rules_for, version="legacy-contract-test")
+        self.assertNotIn("contract_extensions", normalized["manifest"])
+        self.assertEqual(len(list(iter_common_inputs(mapped["manifest_path"], normalized["manifest_path"], rules_for))), 1)
+
+    def test_changed_extension_versions_do_not_reinterpret_a_finalized_bundle(self):
+        fixture, mapped = self.bundle()
+        manifest = deepcopy(mapped["manifest"])
+        manifest["contract_extensions"]["source_index"] = "vendor.unsupported-index.v99"
+        Path(mapped["manifest_path"]).write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Unsupported mapped contract extension"):
+            normalize_bundle(mapped["manifest_path"], fixture.output, rules_for, version="contract-test")

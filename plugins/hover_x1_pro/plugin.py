@@ -42,3 +42,8 @@ def get_plugins():
 def get_mapper():
     from .mapping import map_record
     return map_record
+
+
+def get_normalization_rules():
+    from .normalization import rules_for
+    return rules_for
