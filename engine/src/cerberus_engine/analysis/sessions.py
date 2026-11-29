@@ -19,7 +19,8 @@ with the boundary (reset_record_id). Runs of one
 source that overlap, a motor run around a flight among them, are one session.
 
 Where a source has runs and keys, a key group that overlaps exactly one session of runs is part of it. A key
-group that overlaps several is split by them.
+group that overlaps several is split by them. A key group that overlaps no run but a key group already part of one
+session of runs is part of that session too, since key groups that overlap are one session (issue #101).
 
 A session starts at its earliest boundary and ends at its latest, whichever column the boundaries came from, so
 start, end and duration mean the same for a source with on_ground records and for one without: the stretch its
@@ -48,7 +49,7 @@ from dataclasses import dataclass, field
 
 from .records import UTC, Rec, order_key, time_key
 
-RULE_VERSION = "0.7.0"
+RULE_VERSION = "0.8.0"
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 ON_GROUND, MOTOR_STATE = "on_ground", "motor_state"
 TRANSITIONS = {ON_GROUND: ("takeoff", "landing"), MOTOR_STATE: ("motor_start", "motor_stop")}
@@ -357,6 +358,20 @@ def build_sessions(recs: list[Rec], readings: list[Reading]) -> tuple[list[Sessi
                 hits[0].groups.append(group)
             elif not hits:
                 alone.append(group)
+        # a key group that overlaps a key group already part of a flight is part of it too, as overlapping key
+        # groups are one session; one that overlaps several flights is split by them (issue #101)
+        while alone:
+            rest, joined = [], False
+            for group in alone:
+                hits = [flight for flight in flights if any(_overlap(group, other) for other in flight.groups)]
+                if len(hits) == 1:
+                    hits[0].groups.append(group)
+                    joined = True
+                elif not hits:
+                    rest.append(group)
+            alone = rest
+            if not joined:
+                break
         source_sessions = flights + [Session(input_ref, plugin_id, platform, [], groups) for groups in _joined(alone)]
         for session in source_sessions:
             _finish(session)

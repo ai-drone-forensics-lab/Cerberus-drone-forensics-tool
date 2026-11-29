@@ -25,7 +25,8 @@ States. The values of one column are followed in time order inside one stream: t
 input and platform) with the same observation role on one timeline, UTC or one relative clock stretch (step 1).
 A new value is an event, with prev_record_id the last record of the value before it. A value seen again after more
 than STATE_GAP_S without a record of the stream is an event too, without prev_record_id: the source did not write
-the state in between. So is a value seen again after a request that names it (shares a function with it as in
+the state in between. So is any value after a confirmed reset of a clock between the two records of one file (step
+1, the seconds of one clock went back): the source restarted, and no change is drawn across the reset (issue #101). So is a value seen again after a request that names it (shares a function with it as in
 step 4 chains, on the clock of the stream) and lies between the two records: the state was asked for again in
 between, and a gap of the stream's own length does not tell a restart from a late record. Repeats of one value are
 no events otherwise. Records with neither a UTC time nor a relative time do not take part, nor does a record that
@@ -44,9 +45,9 @@ from bisect import bisect_right
 from dataclasses import dataclass
 
 from .common_db import EventRows
-from .records import UTC, Rec, order_key
+from .records import UTC, Rec, order_key, reset_between
 
-RULE_VERSION = "0.3.0"
+RULE_VERSION = "0.4.0"
 NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 STATE_GAP_S = 5.0
 INPUT_GAP_S = 5.0
@@ -221,12 +222,15 @@ def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Even
         current: Event | None = None
         last: Rec | None = None
         for rec, column, _, value, defined, link_key, rule_id in group:
+            # a confirmed reset between the two records: the source restarted, as after a gap (issue #101)
+            reset = last is not None and reset_between(last, rec)
             if (current is not None and value == current.value and rec.at - last.at <= STATE_GAP_S
-                    and not asked_again(last, rec, value)):
+                    and not asked_again(last, rec, value) and not reset):
                 current.until = last = rec
                 continue
-            prev = last if current is not None and value != current.value else None
-            if current is not None and value != current.value:
+            changed = current is not None and value != current.value and not reset
+            prev = last if changed else None
+            if changed:
                 current.changed_at = rec
             current = Event(rec, STATE, "state_change", rule_id, value=value,
                             meaning=CONFIRMED if defined else UNKNOWN, state_item=column, prev=prev, stream=stream,

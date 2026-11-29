@@ -744,15 +744,27 @@ class SessionTest(EngineCase):
         from cerberus_engine.analysis.trace import Tracer
         with Tracer(self.analysis, c.path, []) as tracer:
             self.assertIn(("last_observed_reset", ids["a3"]), tracer.records_of("flight_session", 1))
+        # issue #101: the state event after the reset has no state before it; on another clock it has
+        prev = dict(self.rows("SELECT record_id, prev_record_id FROM event WHERE state_item = 'on_ground'"))
+        self.assertEqual((prev[ids["a3"]], prev[ids["b2"]]), (None, ids["b1"]))
 
     def test_a_time_is_placed_in_the_one_session_that_holds_it_and_in_none_when_several_do(self):
-        # issue #97: a later, shorter session that had ended hid the longer session around it
+        # issue #97: a later, shorter session that had ended hid the longer session around it. The flight's span has
+        # a gap: G1 joins it through G0, whose records have no time and lie in the flight's file between its states
         c = self.common
         run = c.run("run-android")
-        self.flight(run, "android", ("s0", "s1", "s2", "s3"), (0.0, 0.5, 0.7, 1.0), input_ref=INPUT_A)
-        for name, utc_s, key, file_ref in (("k1", 0.8, "G1", FILE_2), ("k2", 10.0, "G1", FILE_2),     # joins the flight
-                                           ("m1", 5.0, "G2", FILE_3), ("m2", 6.0, "G2", FILE_3)):     # a session inside it
-            c.sample(run, c.record(run, name, "android", file_ref=file_ref), utc_s, key=key)
+        key_row = lambda name, utc_s, key, file_ref=FILE_1: c.sample(  # noqa: E731
+            run, c.record(run, name, "android", file_ref=file_ref), utc_s, key=key)
+        self.state(run, "s0", "android", 0.0, False)
+        self.state(run, "s1", "android", 0.5, True)
+        key_row("g0a", None, "G0")
+        self.state(run, "s2", "android", 0.7, True)
+        self.state(run, "s3", "android", 1.0, False)
+        key_row("k1", 9.0, "G1")
+        key_row("g0b", None, "G0")
+        key_row("k2", 10.0, "G1")
+        key_row("m1", 5.0, "G2", FILE_3)                                # a session inside the flight's span
+        key_row("m2", 6.0, "G2", FILE_3)
         for name, utc_s in (("x55", 5.5), ("x6", 6.0), ("x7", 7.0), ("x10", 10.0), ("x11", 11.0)):
             c.sample(run, c.record(run, name, "android", file_ref=FILE_4), utc_s)
 
@@ -762,6 +774,23 @@ class SessionTest(EngineCase):
         members = {name: sessions.get(session) for name, session in self.members().items() if name[0] == "x"}
         self.assertEqual(members, {"x55": None, "x6": None, "x7": 0.5, "x10": 0.5, "x11": None})   # 0.5: the flight
         self.assertEqual(summary.session_ambiguous, 2)                  # 5.5 and 6.0 lie in both sessions
+
+    def test_a_key_group_that_overlaps_a_key_group_of_a_flight_is_part_of_the_flight(self):
+        # issue #101: it overlapped no state record of the flight and became a session inside it
+        c = self.common
+        run = c.run("run-android")
+        self.flight(run, "android", ("s0", "s1", "s2", "s3"), (0.0, 0.5, 0.7, 1.0), input_ref=INPUT_A)
+        for name, utc_s, key, file_ref in (("k1", 0.8, "G1", FILE_2), ("k2", 10.0, "G1", FILE_2),     # joins the flight
+                                           ("m1", 5.0, "G2", FILE_3), ("m2", 6.0, "G2", FILE_3)):     # overlaps G1
+            c.sample(run, c.record(run, name, "android", file_ref=file_ref), utc_s, key=key)
+        c.sample(run, c.record(run, "x55", "android", file_ref=FILE_4), 5.5)
+
+        summary = self.analyse()
+
+        self.assertEqual(self.rows("SELECT start_utc_s, end_utc_s FROM flight_session"), [(0.5, 10.0)])
+        members = self.members()
+        self.assertEqual({members[name] for name in ("k1", "k2", "m1", "m2", "x55")}, {1})
+        self.assertEqual(summary.session_ambiguous, 0)
 
     def test_flights_from_on_ground_records_and_a_session_key(self):
         c = self.common
@@ -926,6 +955,20 @@ class SessionTest(EngineCase):
 
 
 class LinkTest(EngineCase):
+    def test_two_sessions_whose_spans_only_touch_are_no_pair(self):
+        # issue #101: 0 s shared made them a candidate, and so a rival of the session's true pair
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (100.0, 101.0, 109.0, 110.0), input_ref=INPUT_A)
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (109.0, 110.0, 115.0, 116.0), input_ref=INPUT_B)
+
+        summary = self.analyse()
+
+        self.assertEqual(self.rows("SELECT start_utc_s, end_utc_s FROM flight_session ORDER BY 1"),
+                         [(101.0, 110.0), (110.0, 116.0)])
+        self.assertEqual((summary.links, self.rows("SELECT count(*) FROM session_link")), ({}, [(0,)]))
+
     def test_same_key_and_boundaries_link_two_sessions_and_give_the_offset(self):
         c = self.common
         aircraft = c.run("run-aircraft")
@@ -2254,7 +2297,7 @@ class EventActionTest(EngineCase):
         a, c = by_name["a"], by_name["c"]
         self.assertEqual(a["steps"][2], ("st1", "status_report", "time", "state_change"))
         self.assertEqual((a["link_state"], a["request_verdict"], a["execute_verdict"], a["missing_links"]),
-                         ("linked", "user_request", "user_request", [{"reason": "aircraft_not_acquired", "step": "execute"}]))
+                         ("linked", "user_request", "undetermined", [{"reason": "time_only", "step": "status_report"}, {"reason": "aircraft_not_acquired", "step": "execute"}]))
         fact = a["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["accepted"], fact["time_ground"]), (True, {"same_clock": True, "sole_request": True}))
         # the accepted state change starts the execution; nothing ends it but the track
@@ -2286,7 +2329,7 @@ class EventActionTest(EngineCase):
             action = by_name[command]
             fact = action["confirmed_facts"]["status_report"][0]
             self.assertEqual((action["steps"][2][0], action["execute_verdict"], fact["accepted"], fact["time_ground"]),
-                             (step, "user_request", True, {"same_clock": True, "sole_request": True}), command)
+                             (step, "undetermined", True, {"same_clock": True, "sole_request": True}), command)   # time alone judges nothing
         for command in ("go2", "stop3", "go3"):
             action = by_name[command]
             self.assertEqual((action["execute_verdict"], action["confirmed_facts"]["status_report"][0]["time_ground"]),
@@ -2329,7 +2372,7 @@ class EventActionTest(EngineCase):
         self.assertEqual(go["steps"], [("send", "request", None, "request"), ("got", "receive", "function", "request"),
                                        ("mode", "state_change", "time", "state_change")])
         self.assertEqual((go["link_state"], go["request_verdict"], go["execute_verdict"]),
-                         ("linked", "user_request", "user_request"))
+                         ("linked", "user_request", "undetermined"))       # the reply holds, the state by time does not
         self.assertEqual(go["link_keys"], {"parameters": {"cmd": 7}})
         self.assertEqual(go["confirmed_facts"]["request"][0]["action_clock_s"], 112.0)   # device 110 + 2
         # times on the aircraft clock: the aircraft mode change starts it, the next mode ends it
@@ -2375,7 +2418,7 @@ class EventActionTest(EngineCase):
         fact = q["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["matched_by"], fact["accepted"], fact["time_ground"]["clock_bound"]),
                          ("time", True, {"earliest_s": 110.3, "latest_s": 111.3, "inside": True}))
-        self.assertEqual((q["link_state"], q["execute_verdict"]), ("linked", "user_request"))
+        self.assertEqual((q["link_state"], q["execute_verdict"]), ("linked", "undetermined"))
         self.assertEqual(q2["confirmed_facts"]["status_report"][0]["accepted"], False)
         self.assertEqual((q2["link_state"], q2["execute_verdict"]), ("pending", "undetermined"))
 
@@ -2461,7 +2504,7 @@ class EventActionTest(EngineCase):
         # only an execution found by request_id or function keeps an aircraft step found by time out
         self.assertEqual([s[:3] for s in go["steps"]], [("send", "request", None), ("dev", "state_change", "time"),
                                                        ("mode", "state_change", "time")])
-        self.assertEqual((go["link_state"], go["execute_verdict"]), ("pending", "user_request"))
+        self.assertEqual((go["link_state"], go["execute_verdict"]), ("pending", "undetermined"))
 
     def test_without_an_offset_the_kth_request_of_a_function_on_both_sides_is_joined(self):
         aircraft, device = self.pair(boundaries=False)
@@ -2487,13 +2530,13 @@ class EventActionTest(EngineCase):
         self.keyed(run, "s0", 100.0, "F")
         self.keyed(run, "s1", 200.0, "F")
         self.ctl(run, "go", 110.0, event_role="request", command="fly", params='"UP"')
-        self.ctl(run, "did", 110.1, event_role="action", action="TAKEOFF", role="Fc")
+        self.ctl(run, "did", 110.1, event_role="action", action="UP", role="Fc")        # names the request parameter
         self.ctl(run, "look", 150.0, event_role="request", command="cam")
         self.ctl(run, "seen", 150.5, event_role="action", action="TURN", role="Fc", clock="CAM")
         self.analyse()
         by_name = {a["function_name"]: a for a in self.actions()}
         fly, cam = by_name["fly"], by_name["cam"]
-        self.assertEqual(fly["steps"][1], ("did", "status_report", "time", "start"))
+        self.assertEqual(fly["steps"][1], ("did", "status_report", "function", "start"))
         self.assertEqual((fly["request_verdict"], fly["execute_verdict"]), ("user_request", "user_request"))
         self.assertEqual(fly["missing_links"], [{"reason": "no_reply", "step": "receive"}, {"reason": "aircraft_not_acquired", "step": "execute"}])
         self.assertEqual((cam["request_verdict"], cam["execute_verdict"]), ("undetermined", "undetermined"))
