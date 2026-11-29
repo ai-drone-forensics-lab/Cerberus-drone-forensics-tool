@@ -6,9 +6,11 @@ import time
 from pathlib import Path
 
 from .errors import AnalysisError
+from .position import Position
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
 SCHEMA_VERSION = 2
+NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
 def _json(value: object) -> str:
@@ -77,12 +79,16 @@ def add_record(
     utc_s: float | None,
     end_utc_s: float | None,
     time_status: str,
+    position: Position | None = None,
 ) -> int:
     """One norm_record row for a COMMON source record. basis_id stays NULL: the time is the COMMON value."""
+    p = position or NO_POSITION
     cursor = db.execute(
         """INSERT INTO norm_record (analysis_run_id, source_record_id, source_type, source_order, utc_s, end_utc_s,
-                                    time_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (run_id, source_record_id, source_type, source_order, utc_s, end_utc_s, time_status),
+                                    time_status, pos_kind, lat, lon, x_m, y_m, pos_basis_ref, alt_m, height_ref,
+                                    height_basis_ref, pos_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (run_id, source_record_id, source_type, source_order, utc_s, end_utc_s, time_status, p.pos_kind, p.lat, p.lon,
+         p.x_m, p.y_m, p.pos_basis_ref, p.alt_m, p.height_ref, p.height_basis_ref, p.pos_status),
     )
     return cursor.lastrowid

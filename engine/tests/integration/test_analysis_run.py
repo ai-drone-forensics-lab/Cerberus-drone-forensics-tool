@@ -1,6 +1,6 @@
 """Analysis run on a COMMON DB built from the repository migrations.
 
-Run row and base records, step 0 (acquisition) and step 1 (record time).
+Run row and base records, step 0 (acquisition), step 1 (record time) and step 2 (position check).
 """
 
 import json
@@ -197,7 +197,7 @@ class AnalysisRunTest(EngineCase):
         self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.2.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
-        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time"})
+        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -317,6 +317,70 @@ class AnalysisRunTest(EngineCase):
         with self.assertRaises(AnalysisError) as raised:
             run_analysis(self.common.path, newer)
         self.assertEqual(raised.exception.code, "UNSUPPORTED_VERSION")
+
+
+class PositionTest(EngineCase):
+    def test_position_kind_status_and_height_reference(self):
+        c = self.common
+        run = c.run("run-android")
+        new = lambda name: c.record(run, name, "android")  # noqa: E731
+        c.sample(run, new("gnss"), 100.0, lat=37.5, lon=127.25, height=10.0, height_ref="takeoff_relative")
+        c.sample(run, new("zero"), 101.0, lat=0.0, lon=0.0)
+        c.sample(run, new("status-text"), 102.0, lat=37.5, lon=127.25, status="no fix")    # a maker's text is not read
+        c.sample(run, new("local"), 104.0, x=3.0, y=4.0)
+        c.sample(run, new("local-axis"), 105.0, x=1.0, frame="WGS84")
+        c.sample(run, new("height-only"), 106.0, height=5.0, height_ref="weird")
+        c.sample(run, new("height-no-ref"), 107.0, height=6.0)
+        c.sample(run, new("msl"), 108.0, lat=37.5, lon=127.25, height=120.0, height_ref="msl")
+        same = new("same-place")                                                 # two rows differing only in status
+        c.sample(run, same, 108.5, 0, lat=37.5, lon=127.25, status="fix")
+        c.sample(run, same, 108.5, 1, lat=37.5, lon=127.25, status="no fix")
+        two = new("two")
+        c.sample(run, two, 109.0, 0, lat=37.5, lon=127.25)
+        c.sample(run, two, 109.0, 1, lat=38.5, lon=127.25)
+        c.sample(run, new("none"), 110.0)
+
+        summary = self.analyse()
+
+        rows = self.rows("SELECT source_record_id, pos_kind, lat, lon, x_m, y_m, alt_m, height_ref, pos_status, "
+                         "pos_basis_ref, height_basis_ref FROM norm_record ORDER BY record_id")
+        wgs, neu, height = "run-android.position.WGS84", "run-android.position.NEU", "run-android.height.takeoff"
+        self.assertEqual(rows, [
+            ("gnss", "gnss", 37.5, 127.25, None, None, 10.0, "relative", "valid", wgs, height),
+            ("zero", "gnss", 0.0, 0.0, None, None, None, None, "zero_coord", wgs, None),
+            ("status-text", "gnss", 37.5, 127.25, None, None, None, None, "valid", wgs, None),
+            ("local", "vio", None, None, 3.0, 4.0, None, None, "valid", neu, None),
+            ("local-axis", "vio", None, None, 1.0, None, None, None, "axis_unknown", wgs, None),
+            ("height-only", None, None, None, None, None, 5.0, "unknown", None, None, height),
+            ("height-no-ref", None, None, None, None, None, 6.0, "unknown", None, None, height),
+            ("msl", "gnss", 37.5, 127.25, None, None, 120.0, "msl", "valid", wgs, height),
+            ("same-place", "gnss", 37.5, 127.25, None, None, None, None, "valid", wgs, None),
+            ("two", None, None, None, None, None, None, None, None, None, None),
+            ("none", None, None, None, None, None, None, None, None, None, None),
+        ])
+        self.assertEqual(summary.positions, {"valid": 5, "zero_coord": 1, "axis_unknown": 1})
+        self.assertEqual(summary.position_ambiguous, 1)
+
+    def test_native_frames_of_common_v5(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        c.sample(run, c.record(run, "native", "aircraft"), 1.0, lat=37.5, lon=127.25, frame="GNSS_NATIVE")
+        c.sample(run, c.record(run, "source-axes", "aircraft"), 2.0, x=1.0, y=2.0, frame="SOURCE_LOCAL")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT source_record_id, pos_kind, pos_status, pos_basis_ref FROM norm_record ORDER BY 1"), [
+            ("native", "gnss", "valid", "run-aircraft.position.GNSS_NATIVE"),
+            ("source-axes", "vio", "axis_unknown", "run-aircraft.position.SOURCE_LOCAL"),
+        ])
+
+    def test_a_common_db_of_schema_4_is_refused(self):
+        old = CommonFixture(self.folder, schema_version=4)
+        self.addCleanup(old.close)
+        run = old.run("run-ios")
+        old.sample(run, old.record(run, "i1", "ios"), 5.0, lat=37.5, lon=127.25, key="K")
+        with self.assertRaises(AnalysisError) as raised:
+            run_analysis(old.path, self.analysis)
+        self.assertEqual(raised.exception.code, "UNSUPPORTED_VERSION")
+        self.assertFalse(self.analysis.exists())                # refused before the analysis DB is opened
 
 
 class StepRuleTest(unittest.TestCase):
