@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .errors import AnalysisError
 from .identity import Identity
+from .links import Link
 from .position import Position
 from .sessions import Session
 from .track import Track
@@ -122,6 +123,17 @@ def set_members(db: sqlite3.Connection, session: Session, track: Track) -> None:
                    ((session.session_id, rec.record_id) for rec in session.members))
     db.executemany("UPDATE norm_record SET segment_no = ?, break_before = ? WHERE record_id = ?",
                    ((point.segment_no, point.break_before, point.rec.record_id) for point in track.points))
+
+
+def add_link(db: sqlite3.Connection, link: Link) -> int:
+    cursor = db.execute(
+        """INSERT INTO session_link (aircraft_session_id, device_session_id, state, matched, mismatched,
+                                     candidate_count, offset_s, offset_records)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (link.aircraft.session_id, link.device.session_id, link.state, _json(link.matched), _json(link.mismatched),
+         link.candidate_count, link.offset_s, None if link.offset_records is None else _json(link.offset_records)),
+    )
+    return cursor.lastrowid
 
 
 def add_identities(db: sqlite3.Connection, rows: list[Identity]) -> None:

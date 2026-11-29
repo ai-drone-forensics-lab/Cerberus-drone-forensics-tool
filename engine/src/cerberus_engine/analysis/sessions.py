@@ -22,8 +22,9 @@ A session starts at its earliest boundary and ends at its latest, whichever colu
 start, end and duration mean the same for a source with on_ground records and for one without: the stretch its
 records cover. Takeoff and landing are kept in the boundary list, where a reader finds the time in the air.
 
-Nothing is joined because of a shared file or serial number, and the sessions of two sources are never merged.
-The acquisition of a session is aircraft_only or device_only by its source.
+Nothing is joined because of a shared file or serial number, and the sessions of two sources are never merged
+here; pairing an aircraft session with a device session is the job of links.py. The acquisition of a session is
+aircraft_only or device_only by its source here, and links.py makes it both for a linked pair.
 
 Records are put in a session by their key when the key group is part of it, by their time when it falls inside
 the session, and, without a time, by their place between the first and last record of a flight in the same file.
@@ -127,7 +128,7 @@ class Session:
     end: Boundary | None = None
     group_key: str | None = None
     model: str | None = None
-    acquisition: str | None = None      # by the source
+    acquisition: str | None = None      # by the source; both once linked (links.py)
     session_id: int | None = None
 
     @property

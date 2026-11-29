@@ -1,9 +1,9 @@
 """One analysis run: read the COMMON DB, write the analysis result DB.
 
-Steps so far: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time),
-step 2 (position check), step 3 (sessions, identifiers) and step 6 (tracks). Every step reads COMMON columns
-whose meaning is the same for all aircraft and applies one rule to all of them; nothing is decided per
-manufacturer or per plugin.
+Steps so far: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time and the
+clock offset of linked sessions), step 2 (position check), step 3 (sessions, session links, identifiers) and
+step 6 (tracks). Every step reads COMMON columns whose meaning is the same for all aircraft and applies one
+rule to all of them; nothing is decided per manufacturer or per plugin.
 The rows of a run are written in one transaction. A run that fails keeps its analysis_run row with the status
 failed and none of its other rows.
 """
@@ -14,20 +14,22 @@ from pathlib import Path
 
 from . import acquisition as step_acquisition
 from . import identity as step_identity
+from . import links as step_links
 from . import position as step_position
 from . import record_time as step_time
 from . import sessions as step_sessions
 from . import track as step_track
 from .common_db import CommonDb, RecordSamples
 from .records import Rec
-from .store import (add_identities, add_record, add_session, begin_run, finish_run, open_analysis_db,
+from .store import (add_identities, add_link, add_record, add_session, begin_run, finish_run, open_analysis_db,
                     set_acquisition, set_members)
 
 ENGINE_VERSION = "0.2.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
-    "identity": step_identity.RULE_VERSION, "track": step_track.RULE_VERSION,
+    "session_link": step_links.RULE_VERSION, "identity": step_identity.RULE_VERSION,
+    "track": step_track.RULE_VERSION,
 }
 NO_SAMPLES = RecordSamples()
 
@@ -44,6 +46,8 @@ class RunSummary:
     positions: dict = field(default_factory=dict)       # records by pos_status
     position_ambiguous: int = 0
     sessions: dict = field(default_factory=dict)        # sessions by source
+    links: dict = field(default_factory=dict)           # session links by state
+    offsets: int = 0                                    # linked pairs with a clock offset
     identities: dict = field(default_factory=dict)      # identifiers by kind
     track_points: int = 0
 
@@ -108,13 +112,26 @@ def run_analysis(
                         identifiers.append((by_source[source_id].record_id, kind, value))
 
                 identities = step_identity.identities(identifiers)
+                serials: dict[int, set[str]] = {}
+                for row in identities:
+                    if row.id_kind == "aircraft":
+                        serials.setdefault(row.record_id, set()).add(row.id_hash)
+                own_serials: dict[str, set[str]] = {}       # every serial number an input carries
+                for rec in recs:
+                    if rec.record_id in serials:
+                        own_serials.setdefault(rec.input_ref, set()).update(serials[rec.record_id])
+                masks = {row.id_hash: row.id_masked for row in identities if row.id_kind == "aircraft"}
+
                 sessions = step_sessions.build_sessions(recs, readings)
+                links = step_links.build_links(sessions, serials, own_serials, masks)
                 track_points = 0
                 for session in sessions:
                     track = step_track.build_track(session)
                     add_session(db, run_id, session, track)
                     set_members(db, session, track)
                     track_points += len(track.points)
+                for link in links:
+                    add_link(db, link)
                 add_identities(db, identities)
 
                 finish_run(db, run_id, "done")
@@ -129,6 +146,8 @@ def run_analysis(
                                        if rec.position is not None and rec.position.pos_status is not None)),
                 position_ambiguous=position_ambiguous,
                 sessions=dict(Counter(session.platform or "unconfirmed" for session in sessions)),
+                links=dict(Counter(link.state for link in links)),
+                offsets=sum(1 for link in links if link.offset_s is not None),
                 identities=dict(Counter(row.id_kind for row in identities)),
                 track_points=track_points,
             )

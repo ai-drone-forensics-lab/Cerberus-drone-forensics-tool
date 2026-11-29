@@ -1,7 +1,7 @@
 """Analysis run on a COMMON DB built from the repository migrations.
 
-Run row and base records, step 0 (acquisition), step 1 (record time), step 2 (position check),
-step 3 (sessions, identifiers) and step 6 (tracks).
+Run row and base records, step 0 (acquisition), step 1 (record time, clock offset), step 2 (position check),
+step 3 (sessions, session links, identifiers) and step 6 (tracks).
 """
 
 import hashlib
@@ -12,11 +12,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "engine" / "src"))
 
-from cerberus_engine.analysis import AnalysisError, run_analysis  # noqa: E402
+from cerberus_engine.analysis import AnalysisError, links, run_analysis  # noqa: E402
 from cerberus_engine.analysis.acquisition import condition  # noqa: E402
 from cerberus_engine.analysis.common_db import RecordTimes  # noqa: E402
 from cerberus_engine.analysis.identity import mask  # noqa: E402
@@ -192,6 +193,11 @@ class EngineCase(unittest.TestCase):
         c.sample(run, c.record(run, name, platform, input_ref=input_ref, file_ref=file_ref), utc_s, role="State", key=key)
         c.behavior(run, name, on_ground=0 if in_air else 1)
 
+    def flight(self, run, platform, names, times, *, input_ref, key=None, file_ref=FILE_1):
+        """A flight of four state records: on the ground, in the air, in the air, on the ground."""
+        for name, utc_s, in_air in zip(names, times, (False, True, True, False)):
+            self.state(run, name, platform, utc_s, in_air, input_ref=input_ref, file_ref=file_ref, key=key)
+
 
 class AnalysisRunTest(EngineCase):
     def test_run_writes_the_run_row_and_one_record_row_per_source_record(self):
@@ -214,8 +220,8 @@ class AnalysisRunTest(EngineCase):
         self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.2.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
-        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "identity",
-                                                  "track"})
+        self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
+                                                  "identity", "track"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -231,7 +237,7 @@ class AnalysisRunTest(EngineCase):
         ])
         for table in ("time_basis", "flight_session", "session_link", "identity"):  # no on_ground, keys or identifiers
             self.assertEqual(self.rows(f"SELECT count(*) FROM {table}"), [(0,)], table)
-        self.assertEqual((summary.sessions, summary.identities, summary.track_points), ({}, {}, 0))
+        self.assertEqual((summary.sessions, summary.links, summary.identities, summary.track_points), ({}, {}, {}, 0))
 
     def test_only_runs_with_rows_are_read_and_of_two_loads_the_later_one(self):
         c = self.common
@@ -580,6 +586,311 @@ class SessionTest(EngineCase):
                                           "b6": second})
 
 
+class LinkTest(EngineCase):
+    def test_same_key_and_boundaries_link_two_sessions_and_give_the_offset(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (1000.0, 1010.0, 1100.0, 1110.0),
+                    input_ref=INPUT_A, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (998.0, 1008.0, 1098.5, 1108.5),
+                    input_ref=INPUT_B, key="K1")
+        c.aircraft(aircraft, c.record(aircraft, "config", "aircraft", file_ref=FILE_2), serial="SN-0001-ABCD")
+        c.aircraft(phone, "p1", serial="SN-0001-ABCD")
+        self.flight(phone, "android", ("q0", "q1", "q2", "q3"), (9000.0, 9010.0, 9100.0, 9110.0),
+                    input_ref=INPUT_B, file_ref=FILE_3)                          # another flight, hours later, no key
+
+        summary = self.analyse()
+
+        ids = self.record_ids()
+        sessions = dict(self.rows("SELECT source_type, session_id FROM flight_session WHERE group_key = 'K1'"))
+        self.assertEqual(self.rows("SELECT source_type, acquisition, group_key FROM flight_session ORDER BY start_utc_s"),
+                         [("android", "both", "K1"), ("aircraft", "both", "K1"), ("android", "device_only", None)])
+        links = self.rows("SELECT aircraft_session_id, device_session_id, state, candidate_count, offset_s, "
+                          "offset_records, matched, mismatched FROM session_link")
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0][:5], (sessions["aircraft"], sessions["android"], "linked", 1, 1.75))
+        self.assertEqual(json.loads(links[0][5]), [[ids["a1"], ids["p1"]], [ids["a3"], ids["p3"]]])
+        self.assertEqual(json.loads(links[0][6]), {
+            "aircraft_serial": [mask("aircraft", "SN-0001-ABCD")], "group_key": "K1",
+            "time_range": {"overlap_s": 108.5},
+            "boundary_order": {"diff_s": {"takeoff": 2.0, "landing": 1.5}, "spread_s": 0.5},
+        })
+        self.assertEqual(json.loads(links[0][7]), {})
+        self.assertEqual(summary.links, {"linked": 1})
+
+    def test_overlapping_times_alone_leave_a_pair_pending_and_another_serial_unlinks_it(self):
+        c = self.common
+        video = c.run("run-aircraft")                                           # no serial number, no boundaries
+        other = c.run("run-other", input_ref=INPUT_C, parse_run=3)              # another aircraft
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        far = c.run("run-ios", input_ref=INPUT_D, parse_run=4)
+        c.sample(video, c.record(video, "v1", "aircraft"), 2000.0, lat=37.0, lon=127.0, key="V")
+        c.sample(video, c.record(video, "v2", "aircraft"), 2050.0, lat=37.0001, lon=127.0, key="V")
+        c.sample(video, c.record(video, "v3", "aircraft"), 2100.0, lat=37.0002, lon=127.0, key="V")
+        c.sample(other, c.record(other, "o1", "aircraft", input_ref=INPUT_C), 2001.0, key="O")
+        c.sample(other, c.record(other, "o2", "aircraft", input_ref=INPUT_C), 2100.0, key="O")
+        c.aircraft(other, "o1", serial="OTHER-AIRCRAFT")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (2000.0, 2008.0, 2098.0, 2108.0), input_ref=INPUT_B)
+        c.aircraft(phone, "p1", serial="SN-0001-ABCD")
+        c.sample(phone, c.record(phone, "g1", "android", input_ref=INPUT_B), 2050.5, lat=37.0001, lon=127.0, role="Gps")
+        self.flight(far, "ios", ("i0", "i1", "i2", "i3"), (2000.0, 2010.0, 2090.0, 2095.0), input_ref=INPUT_D)
+        c.sample(far, c.record(far, "g2", "ios", input_ref=INPUT_D), 2050.5, lat=37.01, lon=127.0, role="Gps")
+
+        summary = self.analyse()
+
+        sessions = {(source, start): session for session, source, start in self.rows(
+            "SELECT session_id, source_type, start_utc_s FROM flight_session")}
+        video_session, other_session = sessions[("aircraft", 2000.0)], sessions[("aircraft", 2001.0)]
+        android, ios = sessions[("android", 2008.0)], sessions[("ios", 2010.0)]
+        links = {(a, d): (state_, count, offset, json.loads(matched), json.loads(mismatched))
+                 for a, d, state_, count, offset, matched, mismatched in self.rows(
+                     "SELECT aircraft_session_id, device_session_id, state, candidate_count, offset_s, matched, mismatched "
+                     "FROM session_link")}
+        self.assertEqual(links[(video_session, android)], (
+            "pending", 1, None, {"time_range": {"overlap_s": 92.0}, "position": {"pairs": 1, "median_m": 0.0}}, {}))
+        state_, count, offset, matched, mismatched = links[(video_session, ios)]
+        self.assertEqual((state_, count, offset, matched), ("pending", 2, None, {"time_range": {"overlap_s": 85.0}}))
+        self.assertEqual(mismatched["position"]["pairs"], 1)
+        self.assertGreater(mismatched["position"]["median_m"], 1000)
+        state_, count, offset, matched, mismatched = links[(other_session, android)]
+        self.assertEqual((state_, count, offset), ("unlinked", 1, None))
+        self.assertEqual(mismatched["aircraft_serial"], {"aircraft": [mask("aircraft", "OTHER-AIRCRAFT")],
+                                                         "device": [mask("aircraft", "SN-0001-ABCD")]})
+        self.assertEqual(links[(other_session, ios)][0], "pending")         # the iOS session names no serial number
+        self.assertEqual(summary.links, {"pending": 3, "unlinked": 1})
+        self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session ORDER BY 1"),
+                         [("aircraft_only",), ("device_only",)])
+
+    def test_two_candidates_or_disagreeing_boundaries_are_not_linked(self):
+        c = self.common
+        one = c.run("run-one")
+        two = c.run("run-two", input_ref=INPUT_C, parse_run=3)
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        late = c.run("run-ios", input_ref=INPUT_D, parse_run=4)
+        self.flight(one, "aircraft", ("a0", "a1", "a2", "a3"), (1000.0, 1010.0, 1100.0, 1110.0), input_ref=INPUT_A, key="K1")
+        self.flight(two, "aircraft", ("b0", "b1", "b2", "b3"), (1000.0, 1010.0, 1100.0, 1110.0), input_ref=INPUT_C, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (998.0, 1008.0, 1098.0, 1108.0), input_ref=INPUT_B, key="K1")
+        self.flight(late, "ios", ("i0", "i1", "i2", "i3"), (998.0, 1008.0, 1078.0, 1088.0), input_ref=INPUT_D, key="K2")
+
+        self.analyse()
+
+        links = self.rows("SELECT d.source_type, l.state, l.candidate_count, l.offset_s, l.matched, l.mismatched "
+                          "FROM session_link l JOIN flight_session d ON d.session_id = l.device_session_id ORDER BY 1")
+        self.assertEqual([row[:4] for row in links], [("android", "pending", 2, None), ("android", "pending", 2, None),
+                                                      ("ios", "pending", 2, None), ("ios", "pending", 2, None)])
+        self.assertIn("boundary_order", json.loads(links[0][4]))
+        self.assertEqual(json.loads(links[2][5])["boundary_order"],
+                         {"diff_s": {"takeoff": 2.0, "landing": 22.0}, "spread_s": 20.0})
+        self.assertNotIn("group_key", json.loads(links[2][4]))
+
+    def test_sessions_without_on_ground_records_link_by_key_and_time(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        c.sample(aircraft, c.record(aircraft, "a1", "aircraft"), 1000.0, key="K1")
+        c.sample(aircraft, c.record(aircraft, "a2", "aircraft"), 1100.0, key="K1")
+        c.aircraft(aircraft, "a1", serial="SN-0001-ABCD")
+        c.sample(phone, c.record(phone, "p1", "android", input_ref=INPUT_B), 1005.0, key="K1")
+        c.sample(phone, c.record(phone, "p2", "android", input_ref=INPUT_B), 1095.0, key="K1")
+        c.aircraft(phone, "p1", serial="SN-0001-ABCD")
+
+        summary = self.analyse()
+
+        self.assertEqual(self.rows("SELECT source_type, acquisition, start_utc_s, end_utc_s, boundary FROM flight_session "
+                                   "ORDER BY 1"), [
+            ("aircraft", "both", 1000.0, 1100.0, json.dumps([
+                {"kind": "key_start", "record_id": self.record_ids()["a1"], "utc_s": 1000.0},
+                {"kind": "key_end", "record_id": self.record_ids()["a2"], "utc_s": 1100.0}],
+                sort_keys=True, separators=(",", ":"))),
+            ("android", "both", 1005.0, 1095.0, json.dumps([
+                {"kind": "key_start", "record_id": self.record_ids()["p1"], "utc_s": 1005.0},
+                {"kind": "key_end", "record_id": self.record_ids()["p2"], "utc_s": 1095.0}],
+                sort_keys=True, separators=(",", ":"))),
+        ])
+        links = self.rows("SELECT state, candidate_count, offset_s, offset_records, matched, mismatched FROM session_link")
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0][:4], ("linked", 1, None, None))               # no boundary on both sides: no offset
+        self.assertEqual(json.loads(links[0][4]), {"aircraft_serial": [mask("aircraft", "SN-0001-ABCD")],
+                                                   "group_key": "K1", "time_range": {"overlap_s": 90.0}})
+        self.assertEqual(json.loads(links[0][5]), {})
+        self.assertEqual(summary.links, {"linked": 1})
+
+    def test_on_ground_on_one_side_or_for_one_boundary_does_not_hold_a_link_back(self):
+        c = self.common
+        video = c.run("run-aircraft")                                           # the aircraft has no on_ground
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        c.sample(video, c.record(video, "v1", "aircraft"), 1000.0, key="K1")
+        c.sample(video, c.record(video, "v2", "aircraft"), 1100.0, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (998.0, 1008.0, 1098.0, 1108.0), input_ref=INPUT_B, key="K1")
+        cut = c.run("run-cut", input_ref=INPUT_C, parse_run=3, plugin="other_plugin")     # its log ends in the air
+        tablet = c.run("run-ios", input_ref=INPUT_D, parse_run=4, plugin="other_plugin")
+        for name, utc_s, in_air in (("a0", 1000.0, False), ("a1", 1010.0, True), ("a2", 1100.0, True)):
+            self.state(cut, name, "aircraft", utc_s, in_air, input_ref=INPUT_C, key="K1")
+        self.flight(tablet, "ios", ("i0", "i1", "i2", "i3"), (998.0, 1008.0, 1098.0, 1108.0), input_ref=INPUT_D, key="K1")
+
+        self.analyse()
+
+        ids = self.record_ids()
+        links = {source: (state_, count, offset, records and json.loads(records), json.loads(matched), json.loads(mismatched))
+                 for source, state_, count, offset, records, matched, mismatched in self.rows(
+                     "SELECT d.source_type, l.state, l.candidate_count, l.offset_s, l.offset_records, l.matched, l.mismatched "
+                     "FROM session_link l JOIN flight_session d ON d.session_id = l.device_session_id")}
+        self.assertEqual(links["android"], ("linked", 1, None, None, {
+            "group_key": "K1", "time_range": {"overlap_s": 100.0}}, {}))
+        self.assertEqual(links["ios"], ("linked", 1, 2.0, [[ids["a1"], ids["i1"]]], {
+            "group_key": "K1", "time_range": {"overlap_s": 100.0},
+            "boundary_order": {"diff_s": {"takeoff": 2.0}, "spread_s": 0.0, "partial": True}}, {}))
+        self.assertEqual(len(links), 2)                                         # sessions of two plugins are not paired
+
+    def track(self, run, platform, prefix, times, *, input_ref, key, lat=37.0):
+        """GNSS records of one key group, one every listed second, moving north."""
+        c = self.common
+        for n, utc_s in enumerate(times):
+            c.sample(run, c.record(run, f"{prefix}{n}", platform, input_ref=input_ref), utc_s, key=key,
+                     lat=lat + n * 0.00001, lon=127.0, role="Gps")
+
+    def test_positions_that_agree_link_a_single_pair_whose_keys_differ(self):
+        c = self.common
+        video = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.track(video, "aircraft", "v", [1000.0 + n for n in range(12)], input_ref=INPUT_A, key="PTSC_0001.SRT")
+        self.track(phone, "android", "p", [1000.4 + n for n in range(12)], input_ref=INPUT_B, key="flight-17.txt")
+
+        summary = self.analyse()
+
+        links = self.rows("SELECT state, candidate_count, offset_s, matched, mismatched FROM session_link")
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0][:3], ("linked", 1, -0.4))     # the device fixes lie 0.4 s after the aircraft ones
+        matched = json.loads(links[0][3])
+        self.assertEqual((matched["time_range"], matched["position"]),
+                         ({"overlap_s": 10.6}, {"pairs": 12, "median_m": 0.0}))
+        self.assertEqual((matched["track_shift"]["shift_s"], matched["track_shift"]["median_m"]), (-0.4, 0.0))
+        self.assertEqual(json.loads(links[0][4]), {})
+        self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session"), [("both",)])
+        self.assertEqual((summary.links, summary.offsets), ({"linked": 1}, 1))
+
+    def test_too_few_position_pairs_or_a_second_candidate_leave_differing_keys_pending(self):
+        c = self.common
+        video = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.track(video, "aircraft", "v", [1000.0 + n for n in range(9)], input_ref=INPUT_A, key="V")     # 9 pairs
+        self.track(phone, "android", "p", [1000.4 + n for n in range(9)], input_ref=INPUT_B, key="P")
+        long_video = c.run("run-long", input_ref=INPUT_C, parse_run=3, plugin="other_plugin")              # one video, two flights
+        tablet = c.run("run-ios", input_ref=INPUT_D, parse_run=4, plugin="other_plugin")
+        self.track(long_video, "aircraft", "w", [2000.0 + n for n in range(40)], input_ref=INPUT_C, key="W")
+        self.track(tablet, "ios", "i", [2000.4 + n for n in range(12)], input_ref=INPUT_D, key="I1")
+        self.track(tablet, "ios", "j", [2020.4 + n for n in range(12)], input_ref=INPUT_D, key="I2", lat=37.0002)
+
+        self.analyse()
+
+        links = self.rows("SELECT d.source_type, l.state, l.candidate_count, json_extract(l.matched, '$.position.pairs'), "
+                          "l.mismatched FROM session_link l JOIN flight_session d ON d.session_id = l.device_session_id "
+                          "ORDER BY 1, d.start_utc_s")
+        self.assertEqual(links, [("android", "pending", 1, 9, "{}"), ("ios", "pending", 1, 12, "{}"),
+                                 ("ios", "pending", 1, 12, "{}")])
+        self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session ORDER BY 1"),
+                         [("aircraft_only",), ("device_only",)])
+
+    def moving(self, run, platform, prefix, start, count, *, input_ref, key, step=0.00002):
+        """GNSS records every 0.5 s along a line north. Record n of every call is at the same place."""
+        c = self.common
+        for n in range(count):
+            c.sample(run, c.record(run, f"{prefix}{n}", platform, input_ref=input_ref), start + 0.5 * n, key=key,
+                     lat=37.0 + n * step, lon=127.0, role="Gps")
+
+    def test_the_offset_of_a_pair_without_boundaries_comes_from_its_tracks(self):
+        c = self.common
+        video = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.moving(video, "aircraft", "v", 1000.0, 40, input_ref=INPUT_A, key="PTSC_0001.SRT")
+        self.moving(phone, "android", "p", 998.8, 40, input_ref=INPUT_B, key="flight-17.txt")   # 1.2 s behind
+
+        summary = self.analyse()
+
+        state_, offset, records, matched = self.rows("SELECT state, offset_s, offset_records, matched FROM session_link")[0]
+        self.assertEqual((state_, offset), ("linked", 1.2))
+        shift = json.loads(matched)["track_shift"]
+        self.assertEqual((shift["shift_s"], shift["median_m"]), (1.2, 0.0))
+        self.assertGreaterEqual(shift["rise_m"], 1.0)
+        names = {record_id: name for name, record_id in self.record_ids().items()}
+        pairs = [(names[a], names[d]) for a, d in json.loads(records)]
+        self.assertEqual(len(pairs), shift["pairs"])
+        self.assertGreaterEqual(len(pairs), 38)
+        self.assertTrue(all(a[1:] == d[1:] for a, d in pairs), pairs[:3])      # v<n> with p<n>
+        self.assertEqual(summary.offsets, 1)
+
+    def test_boundaries_give_the_offset_before_tracks_and_a_still_track_gives_none(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (999.0, 1001.0, 1015.0, 1017.0), input_ref=INPUT_A, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (997.0, 999.0, 1013.0, 1015.0), input_ref=INPUT_B, key="K1")
+        self.moving(aircraft, "aircraft", "v", 1000.0, 30, input_ref=INPUT_A, key="K1")
+        self.moving(phone, "android", "g", 998.8, 30, input_ref=INPUT_B, key="K1")    # the tracks say 1.2 s
+        hover = c.run("run-hover", input_ref=INPUT_C, parse_run=3, plugin="other_plugin")
+        tablet = c.run("run-ios", input_ref=INPUT_D, parse_run=4, plugin="other_plugin")
+        self.moving(hover, "aircraft", "h", 1000.0, 30, input_ref=INPUT_C, key="K2", step=0.0)
+        self.moving(tablet, "ios", "i", 998.8, 30, input_ref=INPUT_D, key="K2", step=0.0)
+
+        summary = self.analyse()
+
+        ids = self.record_ids()
+        links = {source: (state_, offset, records and json.loads(records), json.loads(matched))
+                 for source, state_, offset, records, matched in self.rows(
+                     "SELECT d.source_type, l.state, l.offset_s, l.offset_records, l.matched "
+                     "FROM session_link l JOIN flight_session d ON d.session_id = l.device_session_id")}
+        state_, offset, records, matched = links["android"]
+        self.assertEqual((state_, offset, records), ("linked", 2.0, [[ids["a1"], ids["p1"]], [ids["a3"], ids["p3"]]]))
+        self.assertNotIn("track_shift", matched)
+        state_, offset, records, matched = links["ios"]
+        self.assertEqual((state_, offset, records), ("linked", None, None))
+        self.assertNotIn("track_shift", matched)
+        self.assertEqual(summary.offsets, 1)
+
+    def test_times_that_overlap_without_a_common_key_stay_pending(self):
+        c = self.common
+        video = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        c.sample(video, c.record(video, "v1", "aircraft"), 1000.0, key="V")
+        c.sample(video, c.record(video, "v2", "aircraft"), 1100.0, key="V")
+        c.sample(phone, c.record(phone, "p1", "android", input_ref=INPUT_B), 1005.0, key="P")
+        c.sample(phone, c.record(phone, "p2", "android", input_ref=INPUT_B), 1095.0, key="P")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT state, candidate_count, offset_s, matched, mismatched FROM session_link"),
+                         [("pending", 1, None, '{"time_range":{"overlap_s":90.0}}', "{}")])
+        self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session ORDER BY 1"),
+                         [("aircraft_only",), ("device_only",)])
+
+    def test_boundaries_that_disagree_keep_a_single_pair_with_the_same_key_pending(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (1000.0, 1010.0, 1100.0, 1110.0), input_ref=INPUT_A, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (998.0, 1008.0, 1078.0, 1088.0), input_ref=INPUT_B, key="K1")
+        self.analyse()
+        links = self.rows("SELECT state, candidate_count, offset_s, offset_records, matched, mismatched FROM session_link")
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0][:4], ("pending", 1, None, None))
+        self.assertEqual(json.loads(links[0][4]), {"group_key": "K1", "time_range": {"overlap_s": 88.0}})
+        self.assertEqual(json.loads(links[0][5]), {"boundary_order": {"diff_s": {"takeoff": 2.0, "landing": 22.0},
+                                                                      "spread_s": 20.0}})
+
+    def test_equal_keys_whose_times_do_not_overlap_are_unlinked(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (1000.0, 1010.0, 1100.0, 1110.0), input_ref=INPUT_A, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (5000.0, 5010.0, 5100.0, 5110.0), input_ref=INPUT_B, key="K1")
+        self.analyse()
+        links = self.rows("SELECT state, candidate_count, offset_s, matched, mismatched FROM session_link")
+        self.assertEqual(len(links), 1)
+        state_, count, offset, matched, mismatched = links[0]
+        self.assertEqual((state_, count, offset), ("unlinked", 0, None))
+        self.assertEqual(json.loads(matched)["group_key"], "K1")
+        self.assertEqual(json.loads(mismatched)["time_range"], {"gap_s": 3890.0})
+
+
 class IdentityTest(EngineCase):
     def test_identifiers_are_hashed_masked_and_written_once_per_record(self):
         c = self.common
@@ -779,6 +1090,21 @@ class MissingValueTest(EngineCase):
         self.assertEqual(self.rows("SELECT scope FROM analysis_run WHERE analysis_run_id = ?", summary.analysis_run_id),
                          [('{"common_runs":[],"inputs":[]}',)])
 
+    def test_records_without_a_platform_form_sessions_that_are_not_linked(self):
+        c = self.common
+        unknown = c.run("run-unknown")
+        aircraft = c.run("run-aircraft", input_ref=INPUT_B, parse_run=2)
+        c.sample(unknown, c.record(unknown, "u1", None), 10.0, key="K", lat=37.0, lon=127.0)
+        c.sample(unknown, c.record(unknown, "u2", None), 20.0, key="K", lat=37.0, lon=127.0)
+        c.sample(aircraft, c.record(aircraft, "a1", "aircraft", input_ref=INPUT_B), 10.0, key="K")
+        c.sample(aircraft, c.record(aircraft, "a2", "aircraft", input_ref=INPUT_B), 20.0, key="K")
+        summary = self.analyse()
+        self.assertEqual(self.rows("SELECT source_type, acquisition, group_key, track_pos_kind FROM flight_session "
+                                   "ORDER BY source_type IS NULL"),
+                         [("aircraft", "aircraft_only", "K", None), (None, None, "K", "gnss")])
+        self.assertEqual(self.rows("SELECT count(*) FROM session_link"), [(0,)])
+        self.assertEqual(summary.sessions, {"aircraft": 1, "unconfirmed": 1})
+
     def test_a_record_with_two_session_keys_is_placed_by_its_time(self):
         c = self.common
         run = c.run("run-ios")
@@ -835,6 +1161,58 @@ class MissingValueTest(EngineCase):
             self.motor(coded, name, "aircraft", utc_s, value)
         summary = self.analyse()
         self.assertEqual(summary.sessions, {})                                  # no key, no state read: no session
+
+    def test_motor_boundaries_pair_an_aircraft_and_a_device_session(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        for name, utc_s, value in (("a0", 80.0, "0"), ("a1", 90.0, "1"), ("a2", 130.0, "1"), ("a3", 140.0, "0")):
+            self.motor(aircraft, name, "aircraft", utc_s, value, key="K1")
+        for name, utc_s, value in (("p0", 77.0, "0"), ("p1", 87.0, "1"), ("p2", 127.0, "1"), ("p3", 137.5, "0")):
+            self.motor(phone, name, "android", utc_s, value, key="K1", input_ref=INPUT_B)
+        self.analyse()
+        ids = self.record_ids()
+        state_, offset, records, matched = self.rows("SELECT state, offset_s, offset_records, matched FROM session_link")[0]
+        self.assertEqual((state_, offset), ("linked", 2.75))
+        self.assertEqual(json.loads(records), [[ids["a1"], ids["p1"]], [ids["a3"], ids["p3"]]])
+        self.assertEqual(json.loads(matched)["boundary_order"],
+                         {"diff_s": {"motor_start": 3.0, "motor_stop": 2.5}, "spread_s": 0.5})
+
+    def test_the_last_motor_stop_of_a_session_is_paired(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        for name, utc_s, value in (("a0", 80.0, "0"), ("a1", 90.0, "1"), ("a2", 100.0, "0"),     # two motor runs
+                                   ("a3", 110.0, "1"), ("a4", 130.0, "1"), ("a5", 140.0, "0")):
+            self.motor(aircraft, name, "aircraft", utc_s, value, key="K1")
+        for name, utc_s, in_air in (("g0", 95.0, False), ("g1", 98.0, True), ("g2", 125.0, True), ("g3", 126.0, False)):
+            self.state(aircraft, name, "aircraft", utc_s, in_air, key="K1")                 # one flight over both
+        for name, utc_s, value in (("p0", 77.0, "0"), ("p1", 87.0, "1"), ("p2", 128.0, "1"), ("p3", 138.0, "0")):
+            self.motor(phone, name, "android", utc_s, value, key="K1", input_ref=INPUT_B)
+        self.analyse()
+        ids = self.record_ids()
+        state_, offset, records = self.rows("SELECT state, offset_s, offset_records FROM session_link")[0]
+        self.assertEqual((state_, offset), ("linked", 2.5))
+        self.assertEqual(json.loads(records), [[ids["a1"], ids["p1"]], [ids["a5"], ids["p3"]]])
+
+    def test_the_position_check_uses_the_same_stream_as_the_track(self):
+        c = self.common
+        video = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        for n in range(12):                                                      # the main stream: 12 fixes
+            c.sample(video, c.record(video, f"m{n}", "aircraft"), 1000.0 + n, key="V", role="Main",
+                     lat=37.0 + n * 0.0001, lon=127.0)
+        for n in range(5):                                                       # another stream later on
+            c.sample(video, c.record(video, f"x{n}", "aircraft"), 1020.0 + n, key="V", role="Extra", lat=38.0, lon=127.0)
+        for n in range(12):
+            c.sample(phone, c.record(phone, f"p{n}", "android", input_ref=INPUT_B), 1000.2 + n, key="P",
+                     lat=37.0 + n * 0.0001, lon=127.0, role="Gps")
+        for n in range(5):
+            c.sample(phone, c.record(phone, f"q{n}", "android", input_ref=INPUT_B), 1020.2 + n, key="P",
+                     lat=38.0, lon=127.0, role="Gps")
+        self.analyse()
+        position = json.loads(self.rows("SELECT matched FROM session_link")[0][0])["position"]
+        self.assertEqual(position, {"pairs": 12, "median_m": 0.0})                # the Extra fixes are not compared
 
     def test_a_session_with_two_position_streams_draws_its_track_from_one(self):
         c = self.common
@@ -895,6 +1273,16 @@ class MissingValueTest(EngineCase):
         self.analyse()
         self.assertEqual(json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["other_streams"], [])
 
+    def test_sessions_without_a_time_are_compared_by_key_only(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        c.sample(aircraft, c.record(aircraft, "a1", "aircraft"), key="K", elapsed=("boot_elapsed_s", 1.0))
+        c.sample(phone, c.record(phone, "p1", "android", input_ref=INPUT_B), key="K", elapsed=("log_elapsed_s", 2.0))
+        self.analyse()
+        self.assertEqual(self.rows("SELECT state, candidate_count, matched, mismatched FROM session_link"),
+                         [("pending", 1, '{"group_key":"K"}', "{}")])
+
     def test_records_without_a_source_sequence_follow_the_numbered_ones(self):
         c = self.common
         run = c.run("run-aircraft")
@@ -929,6 +1317,53 @@ class MissingValueTest(EngineCase):
         self.analyse()
         self.assertEqual(self.rows("SELECT group_key, model FROM flight_session ORDER BY group_key"),
                          [("X", "Model X"), ("Y", "Model Y"), ("Z", None)])
+
+
+class TrackOffsetTest(unittest.TestCase):
+    """The track shift of 11.2 on fixes made here: (utc_s, lat, lon, record_id)."""
+
+    @staticmethod
+    def fixes(times, *, clock=0.0, step=0.00045, first_id=1):
+        """Fixes along a line north at 50 m/s; a fix is written at its true time plus clock."""
+        return [(t + clock, 37.0 + step * t, 127.0, first_id + n) for n, t in enumerate(times)]
+
+    def test_aircraft_fixes_more_than_the_track_gap_apart_are_not_joined(self):
+        device = self.fixes([10.2 + 0.2 * n for n in range(29)], clock=-1.0, first_id=2000)   # true times 10.2 to 15.8
+        whole = self.fixes([0.5 * n for n in range(61)], first_id=1000)
+        shift = links.track_offset(whole, device)
+        self.assertEqual(shift.offset_s, 1.0)
+        holed = [fix for fix in whole if not 10.0 < fix[0] < 16.0]                           # 6 s without a fix
+        self.assertIsNone(links.track_offset(holed, device))
+
+    def test_a_device_fix_is_paired_with_the_nearer_aircraft_fix(self):
+        aircraft = self.fixes([float(n) for n in range(15)], first_id=100)
+        device = self.fixes([n + 0.8 for n in range(12)], first_id=200)
+        times = [fix[0] for fix in aircraft]
+        cost, records = links._shift_cost(aircraft, times, device, 0.0)
+        self.assertAlmostEqual(cost, 0.0, places=6)
+        self.assertEqual(records, [[101 + n, 200 + n] for n in range(12)])                 # 0.8 s on: the next one
+        cost, records = links._shift_cost(aircraft, times, device, -0.6)
+        self.assertEqual(records, [[100 + n, 200 + n] for n in range(12)])                 # 0.2 s on: the earlier one
+
+    def score(self, curve):
+        """track_offset with the score of each shift given by curve (None: too few pairs)."""
+        def fake(aircraft, times, device, shift):
+            value = curve(round(shift, 2))
+            return None if value is None else (value, [[1, 2]] * 10)
+        with mock.patch.object(links, "_shift_cost", fake):
+            return links.track_offset([], [])
+
+    def test_the_score_has_to_rise_on_both_sides(self):
+        both = self.score(lambda s: abs(s - 2.0))
+        self.assertEqual((both.offset_s, both.summary["median_m"], both.summary["rise_m"]), (2.0, 0.0, 5.0))
+        one = self.score(lambda s: abs(s - 2.0) if s < 2.0 else 0.1 * (s - 2.0))      # 0.5 m on the right
+        self.assertIsNone(one)
+        far = self.score(lambda s: 60.0 + abs(s - 2.0))                                   # never within 50 m
+        self.assertIsNone(far)
+
+    def test_a_best_shift_at_the_end_of_what_can_be_scored_is_not_taken(self):
+        self.assertIsNone(self.score(lambda s: s if s >= 0 else None))                    # nothing left of 0
+        self.assertIsNone(self.score(lambda s: -s if s <= 0 else None))                   # nothing right of 0
 
 
 class StepRuleTest(unittest.TestCase):
