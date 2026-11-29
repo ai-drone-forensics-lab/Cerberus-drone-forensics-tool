@@ -57,7 +57,8 @@ on the timeline that holds most of its fixes, UTC or one clock stretch. With no 
 must be the same GNSS fixes (an app writes the fixes the aircraft sends), so a shift fits only within
 TRACK_AGREE_M; a shift that fits, and that no shift far from it fits about as well, relates the two timelines.
 The pair is then compared on the device track's timeline with the aircraft's times moved by it, on the grounds
-above, and time_relation.track records the clocks, the shift, its score and fix pair count. Without one (too
+above, and time_relation.track records the clocks, the shift, its score, fix pair count and, in records, the
+aircraft and device record_id pairs the score was taken on, so the trace reaches them (issue #94). Without one (too
 few fixes, no fit, or an ambiguous fit) the pair stays pending with matched.position_area. Such a pair
 gets no offset_s, and no UTC is made for either session. A candidate whose times are not known on the timeline
 of the other candidates of a session is not apart from them, so it keeps them pending; but a candidate whose
@@ -78,7 +79,7 @@ from .records import UTC, Rec
 from .sessions import Session
 from .track import MAX_GAP_S, track_stream
 
-RULE_VERSION = "0.9.0"
+RULE_VERSION = "0.10.0"
 RELATION_MIN_SAMPLES = 2
 RELATION_TOLERANCE_S = 1.0
 TRACK_CELL_M = 5.0          # fixes this close vote for a shift between two tracks
@@ -466,8 +467,9 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
                     fit, reason, detail = track_relation(_fixes(aircraft, View(a_line)), _fixes(device, View(d_line)))
                     if fit is not None:
                         a_view, d_view = View(a_line, -fit.offset_s), View(d_line)
+                        # the record pairs the relation rests on, kept apart from offset_records (issue #94)
                         relation["track"] = {"status": "confirmed", "method": "track", "aircraft_clock": a_line,
-                                             "device_clock": d_line, **fit.summary}
+                                             "device_clock": d_line, **fit.summary, "records": fit.records}
                     else:
                         relation["track"] = {"status": "unconfirmed", "method": "track", "reason": reason, **detail}
             timed = a_view is not None and d_view is not None

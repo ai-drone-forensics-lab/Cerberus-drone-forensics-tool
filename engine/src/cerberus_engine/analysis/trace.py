@@ -112,8 +112,18 @@ class Tracer:
                     roles.append((role, found[column]))
             return roles
         if table == "session_link":
-            return [(role, record_id) for pair in _json(found["offset_records"]) or []
-                    for role, record_id in zip(("aircraft", "device"), pair)]
+            # the clock offset pairs, and for a session without a UTC span the records its time relation rests on:
+            # the aircraft and device pairs of a track relation and the clock samples of a relation of samples
+            # (issue #94). A link written without them (schema 2, or before #94) has none; none are made up.
+            roles = [(role, record_id) for pair in _json(found["offset_records"]) or []
+                     for role, record_id in zip(("aircraft", "device"), pair)]
+            relation = _json(found.get("time_relation")) or {}
+            roles += [(f"track_{role}", record_id) for pair in (relation.get("track") or {}).get("records") or []
+                      for role, record_id in zip(("aircraft", "device"), pair)]
+            for side in ("aircraft", "device"):
+                roles += [(f"{side}_clock_sample", record_id)
+                          for record_id in (relation.get(side) or {}).get("records") or []]
+            return roles
         return [("basis", record_id) for record_id in _json(found["basis_records"]) or []]    # time_basis
 
     def trace(self, record_id: int) -> dict:

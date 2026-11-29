@@ -1617,6 +1617,35 @@ class RelativeClockTest(EngineCase):
                           "tolerance_s": 1.0})
         self.assertEqual(self.rows("SELECT source_type, acquisition, start_utc_s, rel_start_s FROM flight_session "
                                    "ORDER BY source_type"), [("aircraft", "both", None, 1.0), ("android", "both", 1001.0, None)])
+        from cerberus_engine.analysis.trace import Tracer
+        with Tracer(self.analysis, self.common.path, []) as tracer:     # the samples the relation rests on (#94)
+            self.assertEqual(tracer.records_of("session_link", 1),
+                             [("aircraft_clock_sample", ids["c0"]), ("aircraft_clock_sample", ids["c1"])])
+
+    def test_the_trace_of_a_track_relation_reaches_the_records_it_rests_on(self):
+        # issue #94: a link related on its tracks kept no record_id, so its trace was empty
+        from cerberus_engine.analysis.trace import Tracer
+        computed = []
+        original = links.track_relation
+
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if result[0] is not None:
+                computed.extend(result[0].records)
+            return result
+
+        with mock.patch.object(links, "track_relation", capture):
+            self.pair(samples=((0.5, 1000.5),))         # one clock sample: no relation of samples, a track relation
+        ids = {record_id: name for name, record_id in self.record_ids().items()}
+        link_id, offset_records = self.rows("SELECT link_id, offset_records FROM session_link")[0]
+        self.assertIsNone(offset_records)               # no UTC offset is made
+        with Tracer(self.analysis, self.common.path, []) as tracer:
+            traced = tracer.trace_row("session_link", link_id)["records"]
+        expected = [(role, record_id) for pair in computed for role, record_id in zip(("track_aircraft", "track_device"), pair)]
+        self.assertEqual([(r["role"], r["analysis"]["record_id"]) for r in traced], expected)
+        self.assertEqual(len(computed), 13)
+        self.assertTrue(all(ids[a].startswith("g") and ids[d].startswith("p") for a, d in computed))
+        self.assertTrue(all(r["common"] is not None for r in traced))
 
     def test_relative_time_only_the_tracks_relate_the_clocks_and_the_pair_links(self):
         links_ = self.pair(samples=())
