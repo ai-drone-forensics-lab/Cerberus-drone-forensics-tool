@@ -28,7 +28,7 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
     rule_versions = None
     clock_proofs = {}
     flight_claims = {}
-    flight_verifier = None
+    flight_verifier = _flight_verifier(final_path.parent, manifest, evidence, cancel)
     with final_path.open("rb") as stream:
         for index, line in enumerate(stream):
             _cancel_if_requested(cancel)
@@ -57,7 +57,7 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
                 elif rule_versions != versions:
                     raise ValueError("Rules or normalization settings changed within the same final artifact.")
                 input_id, file_id = _source_location(row, span, evidence)
-                if '_verified_fimi_flight' in row:
+                if '_verified_fimi_flight' in row or '_verified_fimi_box_boot' in row:
                     raise ValueError('A normalized artifact cannot grant a private verification receipt.')
                 claim = final.get('flight_correspondence')
                 if claim is not None:
@@ -66,7 +66,10 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
                     proof = _verify_flight_claim(row, claim, flight_claims, flight_verifier, evidence)
                 else:
                     proof = None
+                box_boot = flight_verifier[0].box_boot_evidence.proof_for(row)
                 row = _apply_session_link(row, evidence, input_id, file_id)
+                if box_boot is not None:
+                    row = {**row, '_verified_fimi_box_boot': box_boot}
                 if proof is not None:
                     row = {**row, '_verified_fimi_flight': proof}
                 key = span.parse_run_id, input_id
