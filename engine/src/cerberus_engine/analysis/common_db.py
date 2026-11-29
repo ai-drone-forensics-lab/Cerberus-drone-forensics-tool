@@ -1,0 +1,162 @@
+"""Read-only access to the COMMON DB an analysis run works on."""
+
+import hashlib
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from .errors import AnalysisError
+
+# The engine reads COMMON schema 5 (migration 0005: coordinate frames GNSS_NATIVE and SOURCE_LOCAL).
+COMMON_SCHEMA_VERSION = 5
+# Runs that hold stored rows. A FAILED, CANCELLED or INTERRUPTED run has none the analysis may use.
+USABLE_STATUS = ("SUCCEEDED", "PARTIAL")
+PLATFORMS = ("aircraft", "android", "ios")
+
+
+@dataclass(frozen=True, slots=True)
+class CommonRun:
+    common_run_id: str
+    plugin_id: str
+    manufacturer: str | None
+    run_status: str
+    started_at_utc: str
+    source_input_ref: str
+    source_parse_run_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRecord:
+    source_record_id: str
+    common_run_id: str
+    platform: str | None
+    source_sequence: int | None
+    source_file_ref: str = ""     # Evidence file_entry_id, hex
+
+
+@dataclass(frozen=True, slots=True)
+class RecordTimes:
+    """Distinct UTC values the result rows of one source record carry.
+
+    samples holds the times of the record itself: time_position.sample_time_utc_s, behavior.sample_time_utc_s
+    and control.event_time_utc_s. media_starts and media_ends hold the media times.
+    """
+
+    samples: tuple[float, ...] = ()
+    media_starts: tuple[float, ...] = ()
+    media_ends: tuple[float, ...] = ()
+
+
+# Columns that hold the UTC time of the record itself, by result table. The names go into SQL.
+RECORD_TIME_COLUMNS = (("time_position", "sample_time_utc_s"), ("behavior", "sample_time_utc_s"),
+                       ("control", "event_time_utc_s"))
+
+
+class CommonDb:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        if not self.path.is_file():
+            raise AnalysisError("INPUT_NOT_FOUND", f"The COMMON DB {self.path} does not exist.")
+        self._db = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True)
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version != COMMON_SCHEMA_VERSION:
+            self._db.close()
+            raise AnalysisError("UNSUPPORTED_VERSION", f"The COMMON DB has schema version {version}.")
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> "CommonDb":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def sha256(self) -> str:
+        digest = hashlib.sha256()
+        with self.path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def runs(self) -> list[CommonRun]:
+        rows = self._db.execute(
+            """SELECT common_run_id, plugin_id, manufacturer, run_status, started_at_utc,
+                      hex(source_input_ref), hex(source_parse_run_id)
+               FROM common_run ORDER BY started_at_utc, common_run_id"""
+        )
+        return [CommonRun(r[0], r[1], r[2], r[3], r[4], r[5].lower(), r[6].lower()) for r in rows]
+
+    def select_runs(self, common_run_ids: list[str] | None = None) -> list[CommonRun]:
+        """The runs an analysis reads.
+
+        Named runs are taken as given when they hold rows. Otherwise every usable run is taken, and of
+        several loads of the same parsing attempt only the latest, so a record is not counted twice.
+        """
+        usable = [run for run in self.runs() if run.run_status in USABLE_STATUS]
+        if common_run_ids is not None:
+            known = {run.common_run_id: run for run in usable}
+            missing = [run_id for run_id in common_run_ids if run_id not in known]
+            if missing:
+                raise AnalysisError("INPUT_NOT_FOUND", f"COMMON runs without stored rows: {missing[:5]}")
+            return [known[run_id] for run_id in dict.fromkeys(common_run_ids)]
+        latest: dict[tuple[str, str], CommonRun] = {}
+        for run in usable:  # ordered by start time, so a later load replaces an earlier one
+            latest[(run.source_input_ref, run.source_parse_run_id)] = run
+        return sorted(latest.values(), key=lambda run: (run.started_at_utc, run.common_run_id))
+
+    def records(self, run: CommonRun) -> Iterator[SourceRecord]:
+        rows = self._db.execute(
+            """SELECT source_record_id, common_run_id, platform, source_sequence, lower(hex(source_file_ref))
+               FROM source_record
+               WHERE common_run_id = ? ORDER BY source_file_ref, source_sequence IS NULL, source_sequence,
+                                              source_record_id""",
+            (run.common_run_id,),
+        )
+        for row in rows:
+            yield SourceRecord(*row)
+
+    def record_times(self, run: CommonRun) -> dict[str, RecordTimes]:
+        """UTC values of the time_position, behavior, control and media rows of a run, by source record."""
+        found: dict[str, set[float]] = {}
+        starts: dict[str, list[float]] = {}
+        ends: dict[str, list[float]] = {}
+        for table, column in RECORD_TIME_COLUMNS:
+            for record_id, value in self._db.execute(
+                f"SELECT DISTINCT source_record_id, {column} FROM {table} "      # noqa: S608 - fixed names
+                f"WHERE common_run_id = ? AND {column} IS NOT NULL",
+                (run.common_run_id,),
+            ):
+                found.setdefault(record_id, set()).add(value)
+        samples = {record_id: sorted(values) for record_id, values in found.items()}
+        for record_id, start, end in self._db.execute(
+            """SELECT source_record_id, media_start_utc_s, media_end_utc_s FROM media
+               WHERE common_run_id = ? AND (media_start_utc_s IS NOT NULL OR media_end_utc_s IS NOT NULL)
+               ORDER BY 1, occurrence""",
+            (run.common_run_id,),
+        ):
+            if start is not None and start not in starts.setdefault(record_id, []):
+                starts[record_id].append(start)
+            if end is not None and end not in ends.setdefault(record_id, []):
+                ends[record_id].append(end)
+        return {
+            record_id: RecordTimes(
+                tuple(samples.get(record_id, ())), tuple(starts.get(record_id, ())), tuple(ends.get(record_id, ()))
+            )
+            for record_id in samples.keys() | starts.keys() | ends.keys()
+        }
+
+    def models(self, run: CommonRun) -> list[str]:
+        rows = self._db.execute(
+            "SELECT DISTINCT model FROM aircraft WHERE common_run_id = ? AND model IS NOT NULL ORDER BY 1",
+            (run.common_run_id,),
+        )
+        return [row[0] for row in rows]
+
+    def platform_counts(self, run: CommonRun) -> dict[str | None, int]:
+        rows = self._db.execute(
+            "SELECT platform, count(*) FROM source_record WHERE common_run_id = ? GROUP BY platform",
+            (run.common_run_id,),
+        )
+        return dict(rows.fetchall())
