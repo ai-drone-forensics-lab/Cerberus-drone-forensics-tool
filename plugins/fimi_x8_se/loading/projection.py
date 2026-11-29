@@ -1,5 +1,6 @@
 """Prepare FIMI result rows for Common."""
 
+from plugins.fimi_x8_se.loading.common_contract import common_code_meaning, common_warning_bits
 from plugins.fimi_x8_se.loading.semantics import reference_interpretation
 from plugins.fimi_x8_se.loading.reviewed_semantics import source_interpretation, warning_interpretation, tracking_assessment, assess_height
 
@@ -152,9 +153,15 @@ def _quality(row, index, observation, status, unit, basis):
     interpretation = reference_interpretation(row, observation) or source_interpretation(row, observation)
     if interpretation is not None:
         context["fimi_interpretation"] = interpretation
+        common = common_code_meaning(interpretation)
+        if common is not None:
+            context["code_meaning"] = common
     warnings = warning_interpretation(row, observation)
     if warnings is not None:
         context["fimi_warning_interpretation"] = warnings
+        common = common_warning_bits(warnings)
+        if common is not None:
+            context["warning_bits"] = common
     tracking = tracking_assessment(row, observation)
     if tracking is not None:
         context["fimi_tracking_assessment"] = tracking

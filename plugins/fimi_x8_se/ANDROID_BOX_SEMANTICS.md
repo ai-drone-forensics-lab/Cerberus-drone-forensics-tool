@@ -1,6 +1,6 @@
 # Android / BOX interpretation boundaries
 
-Loader `fimi.common.v5` adds reference meanings to quality context. It leaves
+Loader `fimi.common.v6` adds reference meanings to quality context. It leaves
 source codes, warning masks, units, source_refs, height values and basis links
 intact. It creates no commands, action chains, target identities or crash verdicts.
 
@@ -107,7 +107,7 @@ request or a datum from these annotations.
 
 ## Additional review for PR #135
 
-Codebook `fimi.semantic.android-box.v2`, loader `fimi.common.v5`:
+Codebook `fimi.semantic.android-box.v2`, loader `fimi.common.v6`:
 
 - Android 8: EMERGENCY_RETURN, native_label VCM_EMERGENCY_RTH.
 - Android 9: EMERGENCY_LANDING, native_label VCM_EMERGENCY_LANDING.
@@ -130,3 +130,5 @@ Codebook `fimi.semantic.android-box.v2`, loader `fimi.common.v5`:
 See [remaining evidence requirements](REMAINING_PLUGIN_EVIDENCE.md). No original
 emergency-flight recording or firmware enum was recovered by this follow-up;
 BOX emergency modes and actual emergency causes remain unconfirmed.
+
+Common-key delivery and retained audit context: [COMMON_REFERENCE_CONTRACT.md](COMMON_REFERENCE_CONTRACT.md).
