@@ -63,6 +63,14 @@ class Rec:
         return None if self.elapsed is None else f"{self.elapsed[0]}={self.elapsed[1]!r}"
 
 
+def source_key(rec: Rec) -> tuple[str, str | None, str]:
+    """The source of a record: one analysis group, the plugin of its COMMON run, of one Evidence input and platform.
+    One extraction may give an input the records of two plugins (a flight log plugin and an app media plugin, say);
+    they are two sources, so no session, stream or attachment mixes them and none takes the plugin of whichever
+    record was read first (issue #145)."""
+    return rec.input_ref, rec.platform, rec.plugin_id
+
+
 def order_key(rec: Rec) -> tuple[bool, int, int]:
     """Source order inside one file; records without a sequence number come last."""
     return rec.order is None, rec.order or 0, rec.record_id
