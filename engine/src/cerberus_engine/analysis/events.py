@@ -22,7 +22,7 @@ as it is and meaning is unknown, except where COMMON itself fixes the reading:
     capture               the media times
 
 States. The values of one column are followed in time order inside one stream: the records of one source (Evidence
-input and platform) with the same observation role on one timeline, UTC or one relative clock stretch (step 1).
+input, platform and plugin, records.source_key) with the same observation role on one timeline, UTC or one relative clock stretch (step 1).
 A new value is an event, with prev_record_id the last record of the value before it. A value seen again after more
 than STATE_GAP_S without a record of the stream is an event too, without prev_record_id: the source did not write
 the state in between. So is any value after a confirmed reset of a clock between the two records of one file (step
@@ -93,9 +93,9 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from .common_db import EventRows
-from .records import UTC, Rec, order_key, reset_between
+from .records import UTC, Rec, order_key, reset_between, source_key
 
-RULE_VERSION = "0.6.0"
+RULE_VERSION = "0.7.0"
 NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 STATE_GAP_S = 5.0
 INPUT_GAP_S = 5.0
@@ -336,8 +336,8 @@ def _time_order(rec: Rec) -> tuple:
 
 
 def _stream(rec: Rec, column: str, role: str | None) -> tuple:
-    """A stream of one source, column and role on the record's timeline; a UTC stream keeps its four parts."""
-    key = (rec.input_ref, rec.platform, column, role)
+    """A stream of one source (records.source_key), column and role on the record's timeline."""
+    key = (*source_key(rec), column, role)
     return key if rec.line == UTC else (*key, rec.line)
 
 
@@ -367,7 +367,7 @@ def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tupl
                                     meaning, link_key=row.link_key, params=_object(row.request_result)))
             elif role == "action" and row.flight_action is not None:
                 events.append(Event(rec, EXECUTE, "start", rule_id, row.flight_action, link_key=row.link_key,
-                                    stream=(rec.input_ref, rec.platform, "flight_action", row.observation_role)))
+                                    stream=(*source_key(rec), "flight_action", row.observation_role)))
             elif role == "control_input":
                 inputs.append((rec, row.observation_role, rule_id))
     for row in rows.states:
@@ -532,7 +532,7 @@ def overlaps(events: list[Event], intervals: list[WarningInterval]) -> list[Over
     others: dict[tuple, list[tuple[float, float, str, object]]] = {}
 
     def side(rec: Rec) -> tuple:
-        return rec.input_ref, rec.platform, rec.line
+        return *source_key(rec), rec.line
 
     for event in events:
         if event.kind == INPUT and event.rec.line is not None and event.until.line == event.rec.line:

@@ -1192,6 +1192,42 @@ class LinkTest(EngineCase):
             c.sample(run, c.record(run, f"{prefix}{n}", platform, input_ref=input_ref), utc_s, key=key,
                      lat=lat + n * 0.00001, lon=127.0, role="Gps")
 
+    def test_records_of_another_plugin_in_the_same_input_are_another_source_whichever_is_read_first(self):
+        # issue #145: an iOS input holds the flight log of one plugin and the media of another (one extraction).
+        # The session took the plugin of the record read first, so with the media first the iOS flight was no
+        # candidate for the aircraft of its own plugin.
+        def analyse(folder: Path, media_started: str) -> tuple:
+            folder.mkdir()
+            c = CommonFixture(folder)
+            video = c.run("run-aircraft")
+            phone = c.run("run-ios", input_ref=INPUT_B, parse_run=2)
+            media = c.run("run-ios-media", input_ref=INPUT_B, parse_run=3, plugin="dji_fly.app", started=media_started)
+            self.common = c
+            self.track(video, "aircraft", "v", [1000.0 + n for n in range(12)], input_ref=INPUT_A, key="FLY001")
+            self.track(phone, "ios", "p", [1000.4 + n for n in range(12)], input_ref=INPUT_B, key="flight-9.txt")
+            c.record(media, "m0", "ios", input_ref=INPUT_B)
+            c.media(media, "m0", 1005.0, 1006.0, media_id="IMG_1", media_type="photo")
+            c.db.close()
+            summary = run_analysis(c.path, folder / "analysis.db")
+            db = sqlite3.connect(folder / "analysis.db")
+            try:
+                links = db.execute("SELECT state, matched FROM session_link").fetchall()
+                media_session = db.execute("SELECT session_id FROM norm_record WHERE source_record_id = 'm0'").fetchall()
+                captures = db.execute("SELECT count(*) FROM event WHERE event_type = 'capture'").fetchall()
+            finally:
+                db.close()
+            return (summary.sessions, [(state, sorted(grounds(matched))) for state, matched in links], media_session,
+                    captures, summary.actions)
+
+        first = analyse(self.folder / "media-first", "2025-12-31T00:00:00Z")
+        later = analyse(self.folder / "media-later", "2026-01-02T00:00:00Z")
+        self.assertEqual(first, later)
+        sessions, links, media_session, captures, actions = first
+        self.assertEqual(sessions, {"aircraft": 1, "ios": 1})
+        self.assertEqual(links, [("linked", ["position", "time_range", "track_shift"])])
+        # the media record stays, as an event of its own source; it is put in no session of the flight log plugin
+        self.assertEqual((media_session, captures, actions), ([(None,)], [(1,)], {}))
+
     def test_positions_that_agree_link_a_single_pair_whose_keys_differ(self):
         c = self.common
         video = c.run("run-aircraft")

@@ -1,8 +1,10 @@
 """Step 3: the flights of each source.
 
-A source is one Evidence input: an aircraft, an Android phone or an iOS phone. The same COMMON columns are read
-for every aircraft, and nothing a single manufacturer writes is interpreted here. Any of them is enough for a
-session; a source that has none has no session.
+A source is one analysis group of one Evidence input and platform: the records of one plugin (the plugin_id of their
+COMMON runs) from an aircraft, an Android phone or an iOS phone (records.source_key). An input whose extraction gave
+records to two plugins has two sources, and a session takes the plugin of its own records, not of the record read
+first (issue #145). The same COMMON columns are read for every aircraft, and nothing a single manufacturer writes is
+interpreted here. Any of them is enough for a session; a source that has none has no session.
 
     session_key           records that share a key belong together. A key group is a session of its own, bounded
                           by its first and last record, and key groups that overlap each other are one session.
@@ -53,9 +55,9 @@ in the span of a session on their own clock stretch.
 import bisect
 from dataclasses import dataclass, field
 
-from .records import UTC, Rec, order_key, time_key
+from .records import UTC, Rec, order_key, source_key, time_key
 
-RULE_VERSION = "0.8.0"
+RULE_VERSION = "0.9.0"
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 ON_GROUND, MOTOR_STATE = "on_ground", "motor_state"
 TRANSITIONS = {ON_GROUND: ("takeoff", "landing"), MOTOR_STATE: ("motor_start", "motor_stop")}
@@ -186,6 +188,11 @@ class Session:
     line: str | None = None             # utc, or the relative clock stretch of a session without a UTC span
     rel_lo: float | None = None         # the span on that stretch
     rel_hi: float | None = None
+
+    @property
+    def source(self) -> tuple[str, str | None, str]:
+        """The source of the session's records (records.source_key)."""
+        return self.input_ref, self.platform, self.plugin_id
 
     @property
     def start_utc_s(self) -> float | None:
@@ -341,16 +348,15 @@ def build_sessions(recs: list[Rec], readings: list[Reading]) -> tuple[list[Sessi
     UTC time lies in several sessions of their source."""
     sources: dict[tuple[str, str | None], list[Rec]] = {}
     for rec in recs:
-        sources.setdefault((rec.input_ref, rec.platform), []).append(rec)
+        sources.setdefault(source_key(rec), []).append(rec)
     source_readings: dict[tuple[str, str | None], list[Reading]] = {}
     for reading in readings:
-        source_readings.setdefault((reading.rec.input_ref, reading.rec.platform), []).append(reading)
+        source_readings.setdefault(source_key(reading.rec), []).append(reading)
 
     sessions: list[Session] = []
     several = 0
     for source, source_recs in sources.items():
-        input_ref, platform = source
-        plugin_id = source_recs[0].plugin_id
+        input_ref, platform, plugin_id = source
         flights = [Session(input_ref, plugin_id, platform, runs, [])
                    for runs in _joined(find_runs(source_readings.get(source, [])))]
         by_key: dict[str, list[Rec]] = {}
@@ -393,7 +399,7 @@ def build_sessions(recs: list[Rec], readings: list[Reading]) -> tuple[list[Sessi
             for session in source_sessions:
                 session.model = session.model or next(iter(source_models))
         sessions.extend(source_sessions)
-    sessions.sort(key=lambda s: (s.input_ref, s.lo is None, s.lo or 0.0, order_key(s.start.rec)))
+    sessions.sort(key=lambda s: (s.input_ref, s.lo is None, s.lo or 0.0, s.plugin_id, order_key(s.start.rec)))
     return sessions, several
 
 

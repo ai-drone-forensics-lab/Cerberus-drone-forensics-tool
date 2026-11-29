@@ -4,7 +4,7 @@ Every rule reads the events of step 4 and the sessions, links and tracks of step
 writes is interpreted, and the same rule holds for every aircraft.
 
 Sessions. An event belongs to the session of its record. An event of a record outside every session belongs to
-the nearest session of the same source whose span, widened by EVENT_ATTACH_S on both sides, holds its time, or
+the nearest session of the same source (records.source_key: Evidence input, platform and plugin) whose span, widened by EVENT_ATTACH_S on both sides, holds its time, or
 that has records of the same file (the same log of the app or the aircraft): a command written on the ground
 before or after a flight is not lost. An event far from every session of its file and its source has none.
 
@@ -141,11 +141,11 @@ from .acquisition import (AIRCRAFT_NOT_ACQUIRED, AIRCRAFT_ONLY, BOTH, DEVICE_NOT
 from .events import CAPTURE, EXECUTE, INPUT, REPLY, REQUEST, STATE, STATE_GAP_S, Event, shared
 from .links import LINKED as LINK_LINKED
 from .links import Link, distance_m
-from .records import Rec, order_key
+from .records import Rec, order_key, source_key
 from .sessions import Session
 from .track import MAX_GAP_S, Track, height_origin
 
-RULE_VERSION = "0.10.0"
+RULE_VERSION = "0.11.0"
 NO_LINKED_DEVICE, NO_LINKED_AIRCRAFT = "no_linked_device_session", "no_linked_aircraft_session"
 STATUS_REPORT = "status_report"
 EVENT_ATTACH_S = 5.0
@@ -262,13 +262,13 @@ def _session_of(events: list[Event], sessions: list[Session]) -> None:
     files: dict[int, set] = {}
     for session in sessions:
         if session.lo is not None:
-            by_source.setdefault((session.input_ref, session.platform), []).append(session)
+            by_source.setdefault(session.source, []).append(session)
             files[id(session)] = {rec.file_ref for rec in session.members if rec.file_ref is not None}
     for event in events:
         event.session = member.get(id(event.rec))
         if event.session is None and event.utc_s is not None:
             near = []
-            for session in by_source.get((event.rec.input_ref, event.rec.platform), []):
+            for session in by_source.get(source_key(event.rec), []):
                 if (session.lo - EVENT_ATTACH_S <= event.utc_s <= session.hi + EVENT_ATTACH_S
                         or event.rec.file_ref in files[id(session)]):
                     near.append((max(session.lo - event.utc_s, event.utc_s - session.hi, 0.0), session.lo, session))
@@ -798,7 +798,7 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
     inputs_of: dict[tuple, list[Event]] = {}       # a stretch of control input may begin before the session
     for event in events:
         if event.kind == INPUT:
-            inputs_of.setdefault((event.rec.input_ref, event.rec.platform), []).append(event)
+            inputs_of.setdefault(source_key(event.rec), []).append(event)
 
     actions: list[Action] = []
     for session in sessions:
@@ -829,7 +829,7 @@ def build_actions(events: list[Event], sessions: list[Session], tracks: dict[int
                 shift = None if side is None else action.shift(side)
                 if shift is None:
                     continue
-                for event in inputs_of.get((side.input_ref, side.platform), []):
+                for event in inputs_of.get(side.source, []):
                     if event.utc_s is None or event.until.when is None:
                         continue        # a stretch on a relative clock: no checked relation to the UTC span
                     if event.utc_s + shift <= action.exec_to and event.until.when + shift >= action.exec_from:
