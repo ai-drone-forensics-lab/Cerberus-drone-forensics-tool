@@ -199,12 +199,21 @@ def _wal_index(path: Path) -> tuple[bytes, int] | None | object:
 
 
 class CommonDb:
-    """The COMMON DB as one read snapshot (issue #93).
+    """The COMMON DB as one committed state (issue #93).
 
-    The connection begins one read transaction and keeps it until close, so every query of an analysis run or
-    of a trace reads the same committed state, commits that are only in the -wal file included, whatever is
-    committed meanwhile. sha256() hashes the pages of that state. The connection is read-only and does not
-    checkpoint on close: the DB file and its -wal are left as they are, and no copy of the DB is made.
+    Every query of an analysis run or of a trace, and the hash, have to see the same committed state, while the
+    plugins go on loading other inputs into the same DB. How depends on the journal mode of the file:
+
+        WAL       one read transaction is begun and kept until close. A WAL reader does not block writers, so
+                  loads go on and are not seen; commits only in the -wal file are part of the state.
+        rollback  (the default of the COMMON DB) a reader holding its lock blocks every commit of a writer until
+                  it lets go, for the whole analysis. So no transaction is kept: each query reads on its own, and
+                  unchanged() tells whether any other connection committed since the DB was opened
+                  (PRAGMA data_version). A run or a trace that saw a commit stops instead of mixing two states
+                  (issue #106: an analysis beside a load).
+
+    The connection is read-only and does not checkpoint on close: the DB file and its -wal are left as they are,
+    and no copy of the DB is made.
     """
 
     def __init__(self, path: Path):
@@ -214,7 +223,12 @@ class CommonDb:
         self._db = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True, isolation_level=None)
         try:
             self._db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
-            self._wal = self._begin_snapshot()
+            self._held = self._db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            if self._held:
+                self._wal = self._begin_snapshot()
+            else:       # rollback journal: no lock is kept, a change is found by the data version
+                self._wal = None
+                self._version = self._db.execute("PRAGMA data_version").fetchone()[0]
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
         except BaseException:
             self._db.close()
@@ -222,6 +236,14 @@ class CommonDb:
         if version != COMMON_SCHEMA_VERSION:
             self._db.close()
             raise AnalysisError("UNSUPPORTED_VERSION", f"The COMMON DB has schema version {version}.")
+
+    def unchanged(self) -> None:
+        """Raise when another connection committed to the COMMON DB since it was opened. In WAL mode the kept read
+        transaction holds one state, and nothing it reads can change."""
+        if not self._held and self._db.execute("PRAGMA data_version").fetchone()[0] != self._version:
+            raise AnalysisError("INPUT_READ_FAILED",
+                                f"The COMMON DB {self.path} was changed by another connection while it was read; "
+                                "run again once the load is done.")
 
     def _begin_snapshot(self) -> tuple[bytes, int] | None:
         """Begin the read transaction. Gives the wal-index header it reads with and the frames then in the DB
@@ -254,7 +276,18 @@ class CommonDb:
         """SHA-256 of the pages the read snapshot holds, in page order (issue #93). A page a commit put only in
         the -wal is taken from its newest frame the snapshot sees, every other page from the DB file. When the
         -wal holds nothing the DB file has not taken in, this is the SHA-256 of the DB file, the value runs before
-        #93 recorded, so their trace still matches."""
+        #93 recorded, so their trace still matches. In rollback mode the file is hashed under a short read
+        transaction, so no writer changes it meanwhile; a commit before or after that is found by unchanged()."""
+        if self._held:
+            return self._hash()
+        self._db.execute("BEGIN")
+        try:
+            self._db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+            return self._hash()
+        finally:
+            self._db.execute("COMMIT")
+
+    def _hash(self) -> str:
         page_size = self._db.execute("PRAGMA page_size").fetchone()[0]
         pages = self._db.execute("PRAGMA page_count").fetchone()[0]
         frames = self._wal_frames(page_size, pages)

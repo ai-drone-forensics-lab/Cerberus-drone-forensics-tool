@@ -182,6 +182,7 @@ def run_analysis(
                 actions = step_actions.build_actions(events, sessions, tracks, links, clock_bounds, conditions)
                 add_events_and_actions(db, events, actions)
 
+                common.unchanged()      # every COMMON row and the hash came from one state (issue #106)
                 finish_run(db, run_id, "done")
                 db.execute("COMMIT")
             except BaseException as error:
