@@ -9,6 +9,7 @@ from .errors import AnalysisError
 from .identity import Identity
 from .position import Position
 from .sessions import Session
+from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
 SCHEMA_VERSION = 2
@@ -96,24 +97,31 @@ def add_record(
     return cursor.lastrowid
 
 
-def add_session(db: sqlite3.Connection, run_id: int, session: Session) -> int:
-    """One flight_session row. The row is complete: its triggers refuse later changes of the run and the source."""
+def add_session(db: sqlite3.Connection, run_id: int, session: Session, track: Track) -> int:
+    """One flight_session row with its track summary. The row is complete: its triggers refuse later changes of
+    the run and the source."""
     cursor = db.execute(
         """INSERT INTO flight_session (analysis_run_id, model, source_type, acquisition, group_key, start_utc_s,
-                                       end_utc_s, start_raw, end_raw, duration_s, boundary, time_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                       end_utc_s, start_raw, end_raw, duration_s, boundary, time_status,
+                                       track_pos_kind, takeoff_record_id, landing_record_id, lon_scale, bounds)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (run_id, session.model, session.platform, session.acquisition, session.group_key, session.start_utc_s,
          session.end_utc_s, session.start.rec.raw_time, session.end.rec.raw_time, session.duration_s,
-         _json([boundary.as_json() for boundary in session.boundaries]), session.time_status),
+         _json([boundary.as_json() for boundary in session.boundaries]), session.time_status, track.pos_kind,
+         None if track.takeoff is None else track.takeoff.record_id,
+         None if track.landing is None else track.landing.record_id, track.lon_scale,
+         None if track.bounds is None else _json(track.bounds)),
     )
     session.session_id = cursor.lastrowid
     return session.session_id
 
 
-def set_members(db: sqlite3.Connection, session: Session) -> None:
-    """Session of the records of a session."""
+def set_members(db: sqlite3.Connection, session: Session, track: Track) -> None:
+    """Session and track segment of the records of a session."""
     db.executemany("UPDATE norm_record SET session_id = ? WHERE record_id = ?",
                    ((session.session_id, rec.record_id) for rec in session.members))
+    db.executemany("UPDATE norm_record SET segment_no = ?, break_before = ? WHERE record_id = ?",
+                   ((point.segment_no, point.break_before, point.rec.record_id) for point in track.points))
 
 
 def add_identities(db: sqlite3.Connection, rows: list[Identity]) -> None:

@@ -1,8 +1,9 @@
 """One analysis run: read the COMMON DB, write the analysis result DB.
 
 Steps so far: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time),
-step 2 (position check) and step 3 (sessions, identifiers). Every step reads COMMON columns whose meaning is the
-same for all aircraft and applies one rule to all of them; nothing is decided per manufacturer or per plugin.
+step 2 (position check), step 3 (sessions, identifiers) and step 6 (tracks). Every step reads COMMON columns
+whose meaning is the same for all aircraft and applies one rule to all of them; nothing is decided per
+manufacturer or per plugin.
 The rows of a run are written in one transaction. A run that fails keeps its analysis_run row with the status
 failed and none of its other rows.
 """
@@ -16,6 +17,7 @@ from . import identity as step_identity
 from . import position as step_position
 from . import record_time as step_time
 from . import sessions as step_sessions
+from . import track as step_track
 from .common_db import CommonDb, RecordSamples
 from .records import Rec
 from .store import (add_identities, add_record, add_session, begin_run, finish_run, open_analysis_db,
@@ -25,7 +27,7 @@ ENGINE_VERSION = "0.2.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
-    "identity": step_identity.RULE_VERSION,
+    "identity": step_identity.RULE_VERSION, "track": step_track.RULE_VERSION,
 }
 NO_SAMPLES = RecordSamples()
 
@@ -43,6 +45,7 @@ class RunSummary:
     position_ambiguous: int = 0
     sessions: dict = field(default_factory=dict)        # sessions by source
     identities: dict = field(default_factory=dict)      # identifiers by kind
+    track_points: int = 0
 
 
 def run_analysis(
@@ -91,7 +94,7 @@ def run_analysis(
                         )
                         rec = Rec(record_id, source_id, run.source_input_ref, run.plugin_id, record.platform,
                                   record.source_file_ref, record.source_sequence, when.utc_s, when.end_utc_s,
-                                  sample.elapsed, position, keys.get(source_id), models.get(source_id))
+                                  sample.roles, sample.elapsed, position, keys.get(source_id), models.get(source_id))
                         recs.append(rec)
                         by_source[source_id] = rec
                         confirmed += when.time_status == step_time.CONFIRMED
@@ -106,9 +109,12 @@ def run_analysis(
 
                 identities = step_identity.identities(identifiers)
                 sessions = step_sessions.build_sessions(recs, readings)
+                track_points = 0
                 for session in sessions:
-                    add_session(db, run_id, session)
-                    set_members(db, session)
+                    track = step_track.build_track(session)
+                    add_session(db, run_id, session, track)
+                    set_members(db, session, track)
+                    track_points += len(track.points)
                 add_identities(db, identities)
 
                 finish_run(db, run_id, "done")
@@ -124,6 +130,7 @@ def run_analysis(
                 position_ambiguous=position_ambiguous,
                 sessions=dict(Counter(session.platform or "unconfirmed" for session in sessions)),
                 identities=dict(Counter(row.id_kind for row in identities)),
+                track_points=track_points,
             )
         finally:
             db.close()

@@ -18,6 +18,7 @@ class Rec:
     order: int | None               # COMMON source_sequence
     utc_s: float | None
     end_utc_s: float | None
+    roles: tuple[str, ...] = ()     # observation roles of its time_position rows
     elapsed: tuple[str, float] | None = None
     position: Position | None = None
     session_key: str | None = None
