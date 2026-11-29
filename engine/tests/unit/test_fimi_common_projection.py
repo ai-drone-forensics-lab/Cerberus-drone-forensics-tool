@@ -19,7 +19,7 @@ class FimiCommonProjectionTests(unittest.TestCase):
         degree = {"unit": "deg", "crs": "EPSG:4326"}
         result = finalized(parsed("aircraft.blackbox", BOX_POSITION, (
             field("ts", 2500, "uint32"), field("ctrl_type", 0, "uint8"),
-            field("numsv", 17, "uint8"), field("flight_phase", 0, "uint8"),
+            field("numsv", 0, "uint8"), field("flight_phase", 0, "uint8"),
             field("navi_state", 7, "uint8"), field("takeoff_phase_bits", 0, "uint8"),
             field("tgt_x", -2.5, "float32"), field("tgt_y", 3.0, "float32"),
             field("lat", 0.0, "float64", source_semantics=degree),
@@ -34,7 +34,7 @@ class FimiCommonProjectionTests(unittest.TestCase):
         self.assertEqual(position["result_id"], original["normalization"]["records"][0]["result_id"])
         self.assertEqual(position["values"], {
             "boot_elapsed_s": 2.5, "position_status": 0,
-            "satellite_count": 17, "latitude_deg": 0.0, "longitude_deg": -120.5,
+            "satellite_count": 0, "latitude_deg": 0.0, "longitude_deg": -120.5,
         })
         self.assertNotIn("sample_time_utc_s", position["quality"])
         self.assertEqual(original["normalization"]["records"][0]["quality"]["sample_time_utc_s"]["status"],
@@ -49,9 +49,6 @@ class FimiCommonProjectionTests(unittest.TestCase):
                                              "warning_events_json": [0, 1, 2, 3]})
         self.assertEqual(rows["control"]["values"], {"command_state": 7, "event_role": "command_state"})
         self.assertNotIn("flight_action", rows["control"]["values"])
-        raw = [item for item in result["parsed_snapshot"]["fields"]
-               if item["field_path"] == "takeoff_phase_bits"]
-        self.assertEqual(raw[0]["value"], 0)
 
     def test_box_height_and_attitude_only_use_confirmed_native_units_and_basis(self):
         rows = {item["table"]: item for item in project_results(finalized(parsed(

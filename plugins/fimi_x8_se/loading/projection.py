@@ -397,9 +397,7 @@ def _project_box_navigation(row, result):
                 quality[column]['context'].update(reported_coordinates=reported,
                                                   satellite_count=0,
                                                   satellite_source_refs=satellite_refs)
-        # Keep the source datum/stream link even though the fix is unavailable.
-        # It does not certify these coordinates. Removing it would make this
-        # navigation failure look time-only and bridge the neighbouring fixes.
+        # Retain the datum link so a no-fix sample still splits the track.
 
 
 def _project_flight_correspondence(row, results):
