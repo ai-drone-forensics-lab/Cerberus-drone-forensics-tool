@@ -1,7 +1,7 @@
 """Analysis run on a COMMON DB built from the repository migrations.
 
 Run row and base records, step 0 (acquisition), step 1 (record time, clock offset), step 2 (position check),
-step 3 (sessions, session links, identifiers) and step 6 (tracks).
+step 3 (sessions, session links, identifiers), step 6 (tracks) and the trace back to the evidence.
 """
 
 import hashlib
@@ -1317,6 +1317,199 @@ class MissingValueTest(EngineCase):
         self.analyse()
         self.assertEqual(self.rows("SELECT group_key, model FROM flight_session ORDER BY group_key"),
                          [("X", "Model X"), ("Y", "Model Y"), ("Z", None)])
+
+
+CONTAINER = bytes([10]) * 16
+
+
+class EvidenceFixture:
+    """An Evidence DB built from the repository migration, holding one input."""
+
+    def __init__(self, folder: Path, input_ref: bytes, name: str = "evidence.sqlite3"):
+        self.path = folder / name
+        self.db = sqlite3.connect(self.path, isolation_level=None)
+        self.db.executescript((REPO / "database/evidence/migrations/0001_init.sql").read_text(encoding="utf-8"))
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute(
+            """INSERT INTO investigation_case (case_id, case_name, case_number, case_status, workspace_uri, opened_at)
+               VALUES (?, 'test', ?, 'OPEN', 'file:///case', '2026-01-01T00:00:00Z')""", (CASE, name))
+        self.db.execute(
+            """INSERT INTO input_source (input_source_id, case_id, source_kind, original_uri, source_sha256)
+               VALUES (?, ?, 'TAR', 'file:///evidence.tar', ?)""", (input_ref, CASE, "b" * 64))
+        self.input_ref = input_ref
+
+    def file(self, file_id, logical_path, *, parent=None, entry_type="file", sha256="c" * 64):
+        self.db.execute(
+            """INSERT INTO file_entry (file_entry_id, input_source_id, parent_file_id, entry_type, logical_path,
+                   vfs_path_spec, size_bytes, sha256, hash_status, access_state, discovered_at)
+               VALUES (?, ?, ?, ?, ?, '{"member":1}', 10, ?, 'COMPUTED', 'READY', '2026-01-01T00:00:00Z')""",
+            (file_id, self.input_ref, parent, entry_type, logical_path, sha256))
+
+    def target(self, target_id, parse_run, members):
+        """A READY target with members [(file_id, snapshot)] and its first parse run, SUCCEEDED."""
+        self.db.execute(
+            """INSERT INTO parsing_target (target_id, case_id, profile_key, profile_version, data_format,
+                   target_fingerprint, target_status, created_at)
+               VALUES (?, ?, 'potensic.atom2.ios.flight_log', '1', 'flight_log', ?, 'READY', '2026-01-01T00:00:00Z')""",
+            (target_id, CASE, target_id.hex()))
+        for n, (file_id, snapshot) in enumerate(members):
+            self.db.execute(
+                """INSERT INTO target_file (target_file_id, target_id, file_entry_id, file_role, is_required,
+                       content_hash_snapshot) VALUES (?, ?, ?, 'primary', 1, ?)""",
+                (bytes([n + 40]) * 16, target_id, file_id, snapshot))
+        self.db.execute(
+            """INSERT INTO parse_run (parse_run_id, target_id, attempt_number, plugin_id, plugin_version, parse_status,
+                   parsed_record_count, started_at, finished_at)
+               VALUES (?, ?, 1, 'potensic_atom2', '0.5.0', 'SUCCEEDED', 2, '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z')""",
+            (parse_run, target_id))
+
+    def close(self):
+        self.db.close()
+
+
+class TraceTest(EngineCase):
+    def evidence(self, input_ref=INPUT_A, name="evidence.sqlite3"):
+        fixture = EvidenceFixture(self.folder, input_ref, name)
+        self.addCleanup(fixture.close)
+        return fixture
+
+    def tracer(self, *evidence):
+        from cerberus_engine.analysis.trace import Tracer
+        tracer = Tracer(self.analysis, self.common.path, [e.path for e in evidence])
+        self.addCleanup(tracer.close)
+        return tracer
+
+    def test_a_record_is_traced_to_its_file_the_files_around_it_and_its_place(self):
+        c = self.common
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0, role="state_sample")
+        c.sample(run, c.record(run, "r2", "ios", file_ref=FILE_2), 11.0)
+        self.analyse()
+        e = self.evidence()
+        e.file(CONTAINER, "evidence.tar", entry_type="archive")
+        e.file(FILE_1, "Documents/FlightLogFiles/10.txt", parent=CONTAINER)
+        e.file(FILE_2, "Documents/FlightLogFiles/11.txt", parent=CONTAINER)
+        e.target(bytes([30]) * 16, bytes([1]) * 16, [(FILE_1, "c" * 64), (FILE_2, "d" * 64)])
+
+        tracer = self.tracer(e)
+        ids = self.record_ids()
+        result = tracer.trace(ids["r1"])
+
+        self.assertEqual(result["analysis"], {"record_id": ids["r1"], "analysis_run_id": 1, "source_record_id": "r1",
+                                              "source_type": "ios", "utc_s": 10.0})
+        common = result["common"]
+        self.assertEqual((common["record_kind"], common["source_input_ref"], common["source_file_ref"],
+                          common["record_locator"]), ("state_sample", INPUT_A.hex(), FILE_1.hex(), {"line": 1}))
+        self.assertEqual((common["run"]["common_run_id"], common["run"]["plugin_id"], common["run"]["source_parse_run_id"]),
+                         ("run-ios", PLUGIN, (bytes([1]) * 16).hex()))
+        self.assertEqual(common["rows"], [{"table": "time_position", "occurrence": 0, "observation_role": "state_sample",
+                                           "source_location": json.loads(LOCATION)}])
+        evidence = result["evidence"]
+        self.assertEqual(evidence["database"], str(e.path))
+        self.assertEqual((evidence["input_source"]["input_source_id"], evidence["input_source"]["source_kind"]),
+                         (INPUT_A.hex(), "TAR"))
+        self.assertEqual((evidence["file"]["file_entry_id"], evidence["file"]["logical_path"], evidence["file"]["vfs_path_spec"]),
+                         (FILE_1.hex(), "Documents/FlightLogFiles/10.txt", {"member": 1}))
+        self.assertEqual([(x["file_entry_id"], x["logical_path"]) for x in evidence["containers"]],
+                         [(CONTAINER.hex(), "evidence.tar")])
+        self.assertEqual((evidence["parse_run"]["parse_status"], evidence["parse_run"]["attempt_number"],
+                          evidence["target"]["profile_key"], evidence["target"]["file_role"]),
+                         ("SUCCEEDED", 1, "potensic.atom2.ios.flight_log", "primary"))
+        self.assertIs(evidence["file_hash_matches_target"], True)
+        self.assertIsNone(result["missing"])
+        self.assertIs(tracer.trace(ids["r2"])["evidence"]["file_hash_matches_target"], False)   # snapshot d…, file c…
+
+    def test_rows_of_the_analysis_tables_name_their_records(self):
+        c = self.common
+        aircraft = c.run("run-aircraft", parse_run=1)
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (1000.0, 1010.0, 1100.0, 1110.0), input_ref=INPUT_A, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (998.0, 1008.0, 1098.5, 1108.5), input_ref=INPUT_B, key="K1")
+        c.app(phone, "p0", email="pilot@example.com")
+        self.analyse()
+        ids = self.record_ids()
+        db = sqlite3.connect(self.analysis)
+        aircraft_session = db.execute("SELECT session_id FROM flight_session WHERE source_type = 'aircraft'").fetchone()[0]
+        db.execute("INSERT INTO action (action_id, session_id, link_state) VALUES (1, ?, 'unlinked')", (aircraft_session,))
+        db.execute("INSERT INTO event (record_id, action_id, step, step_no, matched_by, event_type, meaning) "
+                   "VALUES (?, 1, 'request', 0, 'order', 'request', 'confirmed')", (ids["a1"],))
+        db.execute("INSERT INTO event (record_id, prev_record_id, action_id, step, step_no, matched_by, event_type, state_item, "
+                   "meaning) VALUES (?, ?, 1, 'state_change', 1, 'order', 'state_change', 'on_ground', 'confirmed')",
+                   (ids["a3"], ids["a2"]))
+        db.execute("INSERT INTO time_basis (basis_id, analysis_run_id, basis_kind, method, basis_records) "
+                   "VALUES (1, 1, 'clock_align', 'test', ?)", (json.dumps([ids["p0"], ids["p1"]]),))
+        db.commit()
+        db.close()
+
+        tracer = self.tracer()
+        roles = lambda table, row: [(role, record_id) for role, record_id in tracer.records_of(table, row)]  # noqa: E731
+        self.assertEqual(roles("norm_record", ids["a1"]), [("record", ids["a1"])])
+        self.assertEqual(roles("identity", 1), [("identity", ids["p0"])])
+        self.assertEqual(roles("flight_session", aircraft_session), [   # boundaries in time order, then the points
+            ("key_start", ids["a0"]), ("takeoff", ids["a1"]), ("landing", ids["a3"]), ("key_end", ids["a3"])])
+        self.assertEqual(roles("session_link", 1), [("aircraft", ids["a1"]), ("device", ids["p1"]),
+                                                    ("aircraft", ids["a3"]), ("device", ids["p3"])])
+        self.assertEqual(roles("action", 1), [("step 0 request", ids["a1"]), ("step 1 state_change", ids["a3"]),
+                                              ("step 1 before_change", ids["a2"])])
+        self.assertEqual(roles("event", 2), [("event", ids["a3"]), ("before_change", ids["a2"])])
+        self.assertEqual(roles("time_basis", 1), [("basis", ids["p0"]), ("basis", ids["p1"])])
+        traced = tracer.trace_row("session_link", 1)
+        self.assertEqual([(r["role"], r["analysis"]["source_record_id"], r["evidence"]) for r in traced["records"]],
+                         [("aircraft", "a1", None), ("device", "p1", None), ("aircraft", "a3", None), ("device", "p3", None)])
+        self.assertTrue(all(r["missing"].startswith("No Evidence DB was given") for r in traced["records"]))
+        for table, row, code in (("norm_record", 999, "INPUT_NOT_FOUND"), ("flight_session", 999, "INPUT_NOT_FOUND"),
+                                 ("source_record", 1, "UNSUPPORTED_FORMAT")):
+            with self.assertRaises(AnalysisError) as raised:
+                tracer.records_of(table, row)
+            self.assertEqual(raised.exception.code, code)
+        with self.assertRaises(AnalysisError) as raised:
+            tracer.trace(999)
+        self.assertEqual(raised.exception.code, "INPUT_NOT_FOUND")
+
+    def test_a_common_db_that_changed_after_the_analysis_is_refused(self):
+        c = self.common
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        self.analyse()
+        c.sample(run, c.record(run, "r2", "ios"), 11.0)
+        with self.assertRaises(AnalysisError) as raised:
+            self.tracer().trace(self.record_ids()["r1"])
+        self.assertEqual(raised.exception.code, "PARSE_CHECKSUM_MISMATCH")
+
+    def test_evidence_dbs_that_cannot_be_used_are_refused(self):
+        c = self.common
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        self.analyse()
+        one, two = self.evidence(name="one.sqlite3"), self.evidence(name="two.sqlite3")        # the same input twice
+        with self.assertRaises(AnalysisError) as raised:
+            self.tracer(one, two)
+        self.assertEqual(raised.exception.code, "INPUT_READ_FAILED")
+        other = self.folder / "other.sqlite3"
+        sqlite3.connect(other).close()
+        from cerberus_engine.analysis.trace import Tracer
+        with self.assertRaises(AnalysisError) as raised:
+            Tracer(self.analysis, c.path, [other])
+        self.assertEqual(raised.exception.code, "UNSUPPORTED_VERSION")
+        with self.assertRaises(AnalysisError) as raised:
+            Tracer(self.analysis, c.path, [self.folder / "missing.sqlite3"])
+        self.assertEqual(raised.exception.code, "INPUT_NOT_FOUND")
+
+    def test_the_command_line_prints_the_trace_or_the_error(self):
+        import contextlib
+        import io
+        from cerberus_engine.analysis.trace import main
+        c = self.common
+        run = c.run("run-ios", parse_run=1)
+        c.sample(run, c.record(run, "r1", "ios"), 10.0)
+        self.analyse()
+        record = str(self.record_ids()["r1"])
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["--analysis", str(self.analysis), "--common", str(c.path), "--record", record]), 0)
+            self.assertEqual(main(["--analysis", str(self.analysis), "--common", str(c.path), "--record", "999"]), 1)
+        self.assertEqual(json.loads(out.getvalue())["common"]["source_record_id"], "r1")
+        self.assertEqual(json.loads(err.getvalue())["code"], "INPUT_NOT_FOUND")
 
 
 class TrackOffsetTest(unittest.TestCase):
