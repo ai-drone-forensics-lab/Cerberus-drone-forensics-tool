@@ -6,6 +6,10 @@ from datetime import UTC, datetime
 from .limits import ResourceLimitError
 
 
+class InputRegistrationCancelled(InterruptedError):
+    """The caller cancelled evidence registration."""
+
+
 _MESSAGES = {
     "INPUT_NOT_FOUND": "The input could not be opened because it was not found.",
     "INPUT_ACCESS_DENIED": "Permission to access the input was denied.",
@@ -52,7 +56,9 @@ def error_detail(
     if detail:
         diagnostic.setdefault("detail", detail)
     message = _MESSAGES.get(code, _MESSAGES["INTERNAL_UNEXPECTED"])
-    if isinstance(error, KeyboardInterrupt):
+    if isinstance(error, InputRegistrationCancelled):
+        message = "Evidence registration was cancelled."
+    elif isinstance(error, KeyboardInterrupt):
         message = "The operation was interrupted."
     return {
         "code": code,

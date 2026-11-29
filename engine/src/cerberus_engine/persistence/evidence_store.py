@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from ..evidence.entry_identity import EntryIndex, image_child_index
-from ..evidence.errors import error_detail
+from ..evidence.errors import InputRegistrationCancelled, error_detail
 from ..evidence.format_probe import probe_file_format
 from ..evidence.limits import ResourceLimitError, check_entry_limit
 from ..evidence.readers import EvidenceEntry, EvidenceReadError
@@ -151,7 +151,8 @@ def create_evidence(
                     code="STORE_WRITE_FAILED" if isinstance(error, sqlite3.Error) else None,
                 )
                 _audit(db, case_id.bytes, "input_open_finished", {
-                    "status": "INTERRUPTED" if isinstance(error, KeyboardInterrupt) else "FAILED",
+                    "status": ("CANCELLED" if isinstance(error, InputRegistrationCancelled) else
+                               "INTERRUPTED" if isinstance(error, KeyboardInterrupt) else "FAILED"),
                     "detail": str(error), "error": diagnostic,
                 }, reason="INPUT_OPEN_ABORTED")
             raise
@@ -839,6 +840,9 @@ def record_workspace_closed(path: Path, case_id: UUID, workspace: Path, error: s
     uri = workspace.as_uri()
     status = "CLEANUP_PENDING" if error else "DELETED"
     with _connect(path) as db, db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"audit_event", "investigation_case"} <= tables:
+            return
         work = db.execute(
             """SELECT 1 FROM audit_event
                WHERE case_id = ? AND event_type IN ('input_open_started', 'workspace_restored')
@@ -873,3 +877,24 @@ def record_input_reused(path: Path, case_id: UUID, input_id: UUID) -> None:
             raise ValueError("The reused input does not belong to this case.")
         _audit(db, case_id.bytes, "input_reused", {"input_source_id": str(input_id),
                "original_uri": row["original_uri"], "source_sha256": row["source_sha256"]})
+
+
+def registered_folder_entries(path: Path, case_id: UUID, input_id: UUID) -> tuple[dict, ...] | None:
+    """Read a completed folder inventory without updating its evidence rows."""
+    with _connect(path, read_only=True) as db:
+        source = db.execute("""SELECT c.inventory_manifest_hash FROM input_source i
+            JOIN investigation_case c USING (case_id)
+            WHERE i.case_id=? AND i.input_source_id=? AND i.source_kind='FS_FOLDER'""",
+            (case_id.bytes, input_id.bytes)).fetchone()
+        event = _latest_inventory_event(db, case_id.bytes)
+        if source is None or not source[0] or event is None:
+            return None
+        detail = json.loads(event["event_detail"])
+        if (detail.get("status") != "SUCCEEDED" or detail.get("inventory_manifest_hash") != source[0]
+                or _persisted_manifest(db, input_id.bytes) != source[0]):
+            return None
+        rows = db.execute("""SELECT entry_type, access_state, sha256, size_bytes, vfs_path_spec
+            FROM file_entry WHERE input_source_id=?""", (input_id.bytes,)).fetchall()
+        if len(rows) != detail.get("entry_count"):
+            return None
+        return tuple(dict(row) for row in rows)
