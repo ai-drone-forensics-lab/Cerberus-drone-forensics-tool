@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from plugins.fimi_x8_se.mapping.rules import MAPPING_VERSIONS, PROFILE_PREFIX
 from plugins.fimi_x8_se.normalization.normalizer import _bad_constant, _cancel_if_requested, _finite_json_number, _object, normalize_jsonl
 from plugins.fimi_x8_se.normalization.session_links import MobileSessionLinks
+from plugins.fimi_x8_se.publication import publish_directory
 
 
 _PROCESSING = "cerberus.fimi.processing.v1"
@@ -262,9 +263,7 @@ def normalize_mapped_handoff(mapped_manifest: Path, output_dir: Path, *, anchor_
         root["artifacts"]["normalized"] = {**final, "manifest_path": normalized_manifest}
         _write_manifest(private / "manifest.json", root)
         _cancel_if_requested(cancel)
-        if output_dir.exists() or output_dir.is_symlink():
-            raise FileExistsError(output_dir)
-        private.rename(output_dir)
+        publish_directory(private, output_dir, check_cancel=lambda: _cancel_if_requested(cancel))
     return FimiNormalizationResult(
         status=root["status"], manifest=output_dir / "manifest.json",
         mapped=output_dir / mapped["path"], mapped_manifest=output_dir / stage_path.name,
