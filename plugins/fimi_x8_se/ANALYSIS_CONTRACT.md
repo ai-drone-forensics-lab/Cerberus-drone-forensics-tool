@@ -13,7 +13,7 @@ The elapsed counter remains on its verified source clock; a session's UTC bounds
 do not establish an individual response's UTC time.
 
 Numeric codes remain with their field locations. For the reviewed iOS FcHeart
-profile, loader v6 adds independently checked reference-SDK mode/phase labels
+profile, loader v7 adds independently checked reference-SDK mode/phase labels
 to quality context; see [the codebook](VERIFIED_SEMANTICS.md). This is the
 meaning of a reported code in that SDK, not proof of a request or physical event.
 Other task, substate, navigation, tracking and unsupported-profile codes have no
@@ -51,13 +51,13 @@ flight/control recordings in addition to DB integrity and repeatability checks.
 version, original integer code, label, reference status, SDK SHA-256 and file
 offsets. The original Common column, quality status and source_refs stay intact.
 The loader derives this context from its reviewed codebook after validating the
-source field, not from labels asserted by a normalized artifact. Analysis v0.5.0 does not consume this plugin-only key. Loader v6 additionally
+source field, not from labels asserted by a normalized artifact. Analysis v0.5.0 does not consume this plugin-only key. Loader v7 additionally
 emits the common keys consumed by #136; generic event.meaning remains distinct
 from the reference label and is not promoted to confirmed by that label.
 No request, execution, actor, crash or tracking-loss event is synthesized here.
 
 
-## Android/BOX reference candidates (loader v6)
+## Android/BOX reference candidates (loader v7)
 
 See [the separate evidence review](ANDROID_BOX_SEMANTICS.md). Android mode/phase
 labels have status reference_app_supported; BOX equivalents have the distinct
@@ -76,3 +76,5 @@ assessment covers both platforms and distinguishes playback/barometric/GNSS
 fields while preserving unknown origins. See REMAINING_PLUGIN_EVIDENCE.md.
 
 Common-key delivery and retained audit context: [COMMON_REFERENCE_CONTRACT.md](COMMON_REFERENCE_CONTRACT.md).
+
+Limited same-record warning predicate assessment (not app display): [WARNING_REFERENCE_CONDITIONS.md](WARNING_REFERENCE_CONDITIONS.md).

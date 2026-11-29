@@ -37,7 +37,7 @@ class FimiIssue130LoadingTests(unittest.TestCase):
             self.assertEqual(loaded,ingest_fimi_results(case,final.normalized_manifest))
             with closing(sqlite3.connect(loaded.database)) as db:
                 manifests=[json.loads(r[0]) for r in db.execute('SELECT source_manifest_json FROM common_run')]
-                self.assertTrue(all(m['handoff']['loader_version']==_LOADER_VERSION=='fimi.common.v6' for m in manifests))
+                self.assertTrue(all(m['handoff']['loader_version']==_LOADER_VERSION=='fimi.common.v7' for m in manifests))
                 self.assertEqual(db.execute('SELECT count(*) FROM source_record').fetchone()[0],1)
 
     def test_attitude_does_not_break_navigation_but_a_real_no_fix_still_does(self):
@@ -65,7 +65,7 @@ class FimiIssue130LoadingTests(unittest.TestCase):
                 self.assertEqual(nofix[:2],(None,None))
                 self.assertIsNotNone(nofix[2])
 
-    def test_v6_processing_job_reuses_completion_without_reparsing(self):
+    def test_v7_processing_job_reuses_completion_without_reparsing(self):
         from unittest.mock import patch
         from plugins.fimi_x8_se import pipeline
         import test_fimi_source_parsing as source
@@ -77,24 +77,27 @@ class FimiIssue130LoadingTests(unittest.TestCase):
             self.assertFalse(first.reused)
             with closing(sqlite3.connect(first.common.database)) as db:
                 metadata=json.loads(db.execute("SELECT source_manifest_json FROM common_run WHERE run_status='SUCCEEDED'").fetchone()[0])
-                self.assertEqual(metadata['processing_job']['request']['loader_version'],'fimi.common.v6')
-            with patch.object(pipeline,'map_prepared_inputs',side_effect=AssertionError('completed v6 job reparsed')):
+                self.assertEqual(metadata['processing_job']['request']['loader_version'],'fimi.common.v7')
+            with patch.object(pipeline,'map_prepared_inputs',side_effect=AssertionError('completed v7 job reparsed')):
                 again=pipeline.process_prepared_inputs(case,(ready,),root,registry=fixture.registry)
             self.assertTrue(again.reused)
             self.assertEqual(first.job_key,again.job_key)
             self.assertEqual(again.common.new_source_records,0)
 
-    def test_v2_completed_processing_job_is_not_reused_as_v6(self):
+    def test_v2_completed_processing_job_is_not_reused_as_v7(self):
         self._previous_completion_is_not_reused("fimi.common.v2")
 
-    def test_v3_completed_processing_job_is_not_reused_as_v6(self):
+    def test_v3_completed_processing_job_is_not_reused_as_v7(self):
         self._previous_completion_is_not_reused("fimi.common.v3")
 
-    def test_v4_completed_processing_job_is_not_reused_as_v6(self):
+    def test_v4_completed_processing_job_is_not_reused_as_v7(self):
         self._previous_completion_is_not_reused("fimi.common.v4")
 
-    def test_v5_completed_processing_job_is_not_reused_as_v6(self):
+    def test_v5_completed_processing_job_is_not_reused_as_v7(self):
         self._previous_completion_is_not_reused("fimi.common.v5")
+
+    def test_v6_completed_processing_job_is_not_reused_as_v7(self):
+        self._previous_completion_is_not_reused("fimi.common.v6")
 
     def _previous_completion_is_not_reused(self, previous_version):
         from unittest.mock import patch
@@ -115,5 +118,5 @@ class FimiIssue130LoadingTests(unittest.TestCase):
             with closing(sqlite3.connect(current.common.database)) as db:
                 active=[json.loads(x[0]) for x in db.execute("SELECT source_manifest_json FROM common_run WHERE run_status='SUCCEEDED'")]
                 self.assertEqual(len(active),1)
-                self.assertEqual(active[0]['handoff']['loader_version'],'fimi.common.v6')
-                self.assertEqual(active[0]['processing_job']['request']['loader_version'],'fimi.common.v6')
+                self.assertEqual(active[0]['handoff']['loader_version'],'fimi.common.v7')
+                self.assertEqual(active[0]['processing_job']['request']['loader_version'],'fimi.common.v7')

@@ -39,3 +39,13 @@ APK SHA-256 3e8e8af37ca8934a20fa697e58c28eecb3ad226ef45282570eeeca8dd1d36093.
 
 Engine consumption/interval reconstruction belongs to issue #134. None of the
 missing source semantics above should be guessed in that implementation.
+
+
+## Warning condition follow-up
+
+Supported IsInFlight/FlightPhase/CtrlMode predicates now receive a same-record
+reference assessment; definitions are not filtered. Missing Android heartbeat
+state, ConditionBits/ConstraintBits correspondence, display/inhibition priority,
+actual UI/speech and interval-wide applicability remain unresolved.
+See WARNING_REFERENCE_CONDITIONS.md. The three source-semantic gaps above are
+not closed by this change.

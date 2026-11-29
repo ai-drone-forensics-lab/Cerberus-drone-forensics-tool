@@ -1,6 +1,6 @@
 # Verified FIMI reference-SDK semantics
 
-Loader: `fimi.common.v6` (iOS codebook unchanged). Codebook: `fimi.semantic.ios-fc-heart.v1`.
+Loader: `fimi.common.v7` (iOS codebook unchanged). Codebook: `fimi.semantic.ios-fc-heart.v1`.
 
 ## Evidence checked
 
@@ -45,7 +45,7 @@ Example quality context for a preserved flight_mode code 11:
 
 This is supplementary Common quality evidence. It does not overwrite an integer
 with a label, infer an app command, create an action chain, or grant a missing
-time basis. The legacy plugin key alone is not consumed by Analysis. Loader v6 also emits
+time basis. The legacy plugin key alone is not consumed by Analysis. Loader v7 also emits
 code_meaning for the common contract read by #136; see COMMON_REFERENCE_CONTRACT.md.
 Its extension must validate the scope/version and trace to the Common field.
 
@@ -60,3 +60,5 @@ plugin work; generic state-interval and multi-event correlation remain engine wo
 The later Android APK review and remaining BOX limits are recorded in [ANDROID_BOX_SEMANTICS.md](ANDROID_BOX_SEMANTICS.md); the earlier missing-artifact note above describes the initial iOS-only review.
 
 Common-key delivery and retained audit context: [COMMON_REFERENCE_CONTRACT.md](COMMON_REFERENCE_CONTRACT.md).
+
+Limited same-record warning predicate assessment (not app display): [WARNING_REFERENCE_CONDITIONS.md](WARNING_REFERENCE_CONDITIONS.md).

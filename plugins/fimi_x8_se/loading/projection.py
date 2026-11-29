@@ -1,5 +1,6 @@
 """Prepare FIMI result rows for Common."""
 
+from plugins.fimi_x8_se.loading.warning_conditions import assess_warning_conditions
 from plugins.fimi_x8_se.loading.common_contract import common_code_meaning, common_warning_bits
 from plugins.fimi_x8_se.loading.semantics import reference_interpretation
 from plugins.fimi_x8_se.loading.reviewed_semantics import source_interpretation, warning_interpretation, tracking_assessment, assess_height
@@ -387,6 +388,7 @@ def _projected_results(row, results):
             assess_height(row, result)
             projected.append(result)
     _project_flight_correspondence(row, projected)
+    assess_warning_conditions(row, projected)
     return projected
 
 

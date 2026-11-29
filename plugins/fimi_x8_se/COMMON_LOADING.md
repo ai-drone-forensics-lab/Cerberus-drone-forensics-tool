@@ -15,11 +15,11 @@ The Common rows preserve source locations, value bases, reported-home observatio
 
 ## Projection version and existing cases
 
-Loader `fimi.common.v6` records its version in each run's handoff metadata and in
-its processing request. Completed v1/v2/v3/v4/v5 jobs cannot be adopted as v6 completion:
-v6 adds Android/BOX reference meanings and conditional warning candidates to quality context. Use the processing
+Loader `fimi.common.v7` records its version in each run's handoff metadata and in
+its processing request. Completed v1/v2/v3/v4/v5/v6 jobs cannot be adopted as v7 completion:
+v7 adds Android/BOX reference meanings and conditional warning candidates to quality context. Use the processing
 pipeline's replacement flow or a fresh case/evidence snapshot. Directly loading
-v6 alongside old runs leaves both publications visible to analysis.
+v7 alongside old runs leaves both publications visible to analysis.
 The BOX v2 navigation and clock rules are unchanged.
 See [BOX navigation](README.md#box-navigation-and-receipt-clock-extent-130) and
 [verified code meanings](VERIFIED_SEMANTICS.md).
@@ -29,3 +29,5 @@ Android/BOX interpretation limits: [reviewed semantics](ANDROID_BOX_SEMANTICS.md
 The #136 common reference contract is emitted by v6; see [COMMON_REFERENCE_CONTRACT.md](COMMON_REFERENCE_CONTRACT.md).
 
 Common-key delivery and retained audit context: [COMMON_REFERENCE_CONTRACT.md](COMMON_REFERENCE_CONTRACT.md).
+
+Limited same-record warning predicate assessment (not app display): [WARNING_REFERENCE_CONDITIONS.md](WARNING_REFERENCE_CONDITIONS.md).

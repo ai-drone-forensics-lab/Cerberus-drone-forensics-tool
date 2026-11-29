@@ -1,6 +1,6 @@
 # Common code-reference contract (#136)
 
-Loader `fimi.common.v6` emits the common keys consumed by engine PR #136:
+Loader `fimi.common.v7` emits the common keys consumed by engine PR #136:
 
 - `quality_json.<state column>.context.code_meaning`: codebook, scope, code,
   label, basis, optional enum/evidence.
@@ -32,7 +32,8 @@ Warning definitions need an explicit mapping, not a copy of their plugin status
 
 Other scopes/statuses do not emit common references. This is reference support,
 not confirmation that a warning was displayed, an action executed, or a physical
-cause independently observed. Manufacturer condition evaluation remains unperformed.
+cause independently observed. Same-record reference predicate assessment is supplementary evidence only;
+app display replay remains unperformed. See WARNING_REFERENCE_CONDITIONS.md.
 
 ## Preserving evidence and uncertainty
 
@@ -49,8 +50,8 @@ cause independently observed. Manufacturer condition evaluation remains unperfor
 
 ## Versioning and integration test
 
-v6 invalidates prior completion identities; normal processing replacement must
-create a new Common publication. v2/v3/v4/v5 completions are not adopted as v6.
+v7 invalidates prior completion identities; normal processing replacement must
+create a new Common publication. v2/v3/v4/v5/v6 completions are not adopted as v7.
 Do not directly load old and new publications side by side into active analysis.
 
 `test_fimi_common_reference_pipeline` parses six generated native BOX frames,
@@ -62,3 +63,5 @@ promotion, no actions, DB integrity/FK and duplicate-free repeat loading.
 This test requires #136 (Analysis schema4) and is explicitly skipped on the
 standalone #135 parent engine. It must pass in a local #135+#136 integration.
 The test is not a full113 raw pipeline rerun or a real-flight correctness proof.
+
+Limited same-record warning predicate assessment (not app display): [WARNING_REFERENCE_CONDITIONS.md](WARNING_REFERENCE_CONDITIONS.md).

@@ -53,7 +53,7 @@ See [the interpretation contract](ANALYSIS_CONTRACT.md) before interpreting requ
 
 ## BOX navigation and receipt-clock extent (#130)
 
-Common loader `fimi.common.v6` applies these source-specific projection rules;
+Common loader `fimi.common.v7` applies these source-specific projection rules;
 existing v1 Common publications must be reprocessed, not adopted as v2 results.
 Parsing, mapping v3 and normalization v13 artifacts remain sealed and readable.
 The loader recomputes file evidence from the mapped artifact and checks its hash
@@ -97,3 +97,5 @@ Reviewed Android/BOX mode, tracking, warning and height semantics are documented
 [ANDROID_BOX_SEMANTICS.md](ANDROID_BOX_SEMANTICS.md). Reference interpretations do not establish requests or physical events.
 
 Common-key delivery and retained audit context: [COMMON_REFERENCE_CONTRACT.md](COMMON_REFERENCE_CONTRACT.md).
+
+Limited same-record warning predicate assessment (not app display): [WARNING_REFERENCE_CONDITIONS.md](WARNING_REFERENCE_CONDITIONS.md).

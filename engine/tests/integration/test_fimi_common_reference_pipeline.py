@@ -31,6 +31,10 @@ class FimiCommonReferencePipelineTests(unittest.TestCase):
                 q=json.loads(db.execute('select quality_json from behavior where flight_mode is not null').fetchone()[0])
                 self.assertEqual(q['flight_mode']['context']['code_meaning']['basis'],'cross_source_supported')
                 self.assertNotIn('code_meaning',q['target_detection_state']['context'])
+                warning_q=json.loads(db.execute('select quality_json from behavior where warning_events_json is not null and warning_events_json != ? order by rowid limit 1',('[0,0,0,0]',)).fetchone()[0])
+                assessment=warning_q['warning_events_json']['context']['fimi_warning_condition_assessment']
+                self.assertEqual(assessment['definitions'][0]['status'],'matched_reference_predicates')
+                self.assertIn('not_interval_wide',assessment['limits'])
                 self.assertEqual(q['target_detection_state']['context']['fimi_tracking_assessment']['status'],'unconfirmed')
                 self.assertEqual(db.execute('pragma integrity_check').fetchone()[0],'ok');self.assertEqual(db.execute('pragma foreign_key_check').fetchall(),[])
             target=root/'analysis.sqlite3';summary=run_analysis(loaded.database,target)
