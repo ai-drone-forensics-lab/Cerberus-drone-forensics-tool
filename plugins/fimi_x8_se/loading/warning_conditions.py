@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+from plugins.fimi_x8_se.loading.common_contract import common_warning_conditions
+
 _VERSION = "fimi.warning.same-record-conditions.v1"
 _METADATA = {"GroupID", "OffsetBit", "Severity", "Text", "Speak", "Vibrate", "Label", "Inhibition"}
 
@@ -115,6 +117,9 @@ def assess_warning_conditions(row, results):
         ctx["fimi_warning_condition_assessment"] = assessment
         ctx["fimi_warning_interpretation"]["reference_predicate_evaluation"] = "same_record_partial"
         if "warning_bits" in ctx:
+            ctx["warning_bits"]["conditions"] = common_warning_conditions(
+                ctx["warning_bits"], assessment
+            )
             ctx["warning_bits"]["evidence"]["plugin_details"]["condition_assessment"] = deepcopy(
                 assessment
             )
