@@ -445,6 +445,130 @@ class PositionTest(EngineCase):
             ("source-axes", "vio", "axis_unknown", "run-aircraft.position.SOURCE_LOCAL"),
         ])
 
+    def test_a_frame_with_a_home_point_or_a_second_fix_keeps_its_navigation_fix(self):
+        # FIMI X8 SE: a BOX frame holds the navigation fix (state_sample) and, in rows of their own, the home point
+        # or a second fix of the control frame. Those two roles of a common meaning (spec 11.7) give no position;
+        # other roles are told apart by how many records hold them, not by name.
+        c = self.common
+        run = c.run("run-aircraft")
+        new = lambda name: c.record(run, name, "aircraft")  # noqa: E731
+        fix = lambda name, utc_s, lat, occurrence=0, **more: c.sample(  # noqa: E731
+            run, name, utc_s, occurrence, role="state_sample", lat=lat, lon=None if lat is None else 127.0, **more)
+        for n in range(4):
+            fix(new(f"f{n}"), 100.0 + n, 37.0 + n * 0.001, height=10.0 + n, height_ref="takeoff_relative")
+        c.sample(run, "f1", 101.0, 1, role="home_point", lat=36.9, lon=126.9)
+        c.sample(run, "f2", 102.0, 1, role="secondary_control_frame_position", lat=37.5, lon=127.5)
+        c.sample(run, "f3", 103.0, 1, role="home_point", lat=36.9, lon=126.9, height=0.0, height_ref="takeoff_relative")
+        c.sample(run, new("home"), 104.0, role="home_point", lat=36.9, lon=126.9)     # a home point alone
+        no_fix = new("no-fix")                              # the frame has a height but no fix: no fix of another role
+        fix(no_fix, 104.5, None, height=12.0, height_ref="takeoff_relative")
+        c.sample(run, no_fix, 104.5, 1, role="home_point", lat=36.9, lon=126.9)
+        time_only = new("time-only")                        # the frame holds a time only: no position at all
+        c.sample(run, time_only, 104.7, role="state_sample")
+        c.sample(run, time_only, 104.7, 1, role="home_point", lat=36.9, lon=126.9)
+        no_fix_2 = new("no-fix-2")                          # the same with a fix of another role of no common meaning
+        fix(no_fix_2, 104.8, None, height=13.0, height_ref="takeoff_relative")
+        c.sample(run, no_fix_2, 104.8, 1, role="Z", lat=36.8, lon=126.8)
+        time_only_2 = new("time-only-2")
+        c.sample(run, time_only_2, 104.9, role="state_sample")
+        c.sample(run, time_only_2, 104.9, 1, role="Z", lat=36.8, lon=126.8)
+        clash = new("clash")                                # two navigation fixes that differ
+        fix(clash, 105.0, 37.1)
+        fix(clash, 105.0, 37.2, 1)
+        tie = new("tie")                                    # two roles written in as many records: none is chosen
+        c.sample(run, tie, 106.0, 0, role="A", lat=37.3, lon=127.0)
+        c.sample(run, tie, 106.0, 1, role="B", lat=37.4, lon=127.0)
+        for n in range(2):
+            c.sample(run, new(f"v{n}"), 107.0 + n, role="vio", x=float(n), y=0.0)
+        local = new("local")                                # the role decides, not the kind of position
+        c.sample(run, local, 109.0, 0, role="vio", x=5.0, y=5.0)
+        c.sample(run, local, 109.0, 1, role="C", lat=37.6, lon=127.0)
+        for n in range(2):                                  # rows without a role count as a role of their own
+            c.sample(run, new(f"n{n}"), 110.0 + n, lat=38.0, lon=128.0)
+        plain = new("plain")
+        c.sample(run, plain, 112.0, 0, role="D", lat=38.5, lon=128.5)
+        c.sample(run, plain, 112.0, 1, lat=38.0, lon=128.0)
+
+        summary = self.analyse()
+
+        self.assertEqual(self.rows("SELECT source_record_id, pos_kind, lat, lon, x_m, alt_m, pos_status FROM norm_record "
+                                   "ORDER BY record_id"), [
+            ("f0", "gnss", 37.0, 127.0, None, 10.0, "valid"),
+            ("f1", "gnss", 37.001, 127.0, None, 11.0, "valid"),
+            ("f2", "gnss", 37.002, 127.0, None, 12.0, "valid"),
+            ("f3", "gnss", 37.003, 127.0, None, 13.0, "valid"),
+            ("home", None, None, None, None, None, None),
+            ("no-fix", None, None, None, None, 12.0, None),
+            ("time-only", None, None, None, None, None, None),
+            ("no-fix-2", None, None, None, None, 13.0, None),
+            ("time-only-2", None, None, None, None, None, None),
+            ("clash", None, None, None, None, None, None),
+            ("tie", None, None, None, None, None, None),
+            ("v0", "vio", None, None, 0.0, None, "valid"),
+            ("v1", "vio", None, None, 1.0, None, "valid"),
+            ("local", "vio", None, None, 5.0, None, "valid"),
+            ("n0", "gnss", 38.0, 128.0, None, None, "valid"),
+            ("n1", "gnss", 38.0, 128.0, None, None, "valid"),
+            ("plain", "gnss", 38.0, 128.0, None, None, "valid"),
+        ])
+        self.assertEqual(summary.position_ambiguous, 2)
+
+    def test_the_track_keeps_to_the_navigation_fixes_of_frames_with_a_home_point(self):
+        c = self.common
+        run = c.run("run-aircraft")
+        new = lambda name: c.record(run, name, "aircraft")  # noqa: E731
+        for n in range(6):                                  # f1 and f3 hold the home point too, f3 in its first row
+            first = 1 if n == 3 else 0
+            c.sample(run, new(f"f{n}"), 100.0 + n, first, role="state_sample", key="K", lat=37.0 + n * 0.0001,
+                     lon=127.0)
+            if n in (1, 3):
+                c.sample(run, f"f{n}", 100.0 + n, 1 - first, role="home_point", key="K", lat=36.0, lon=126.0)
+        c.sample(run, new("home"), 102.5, role="home_point", key="K", lat=36.0, lon=126.0)  # alone: no break
+        lost = new("lost")                                  # a frame with a time only: the line breaks there
+        c.sample(run, lost, 104.5, role="state_sample", key="K")
+        c.sample(run, lost, 104.5, 1, role="home_point", key="K", lat=36.0, lon=126.0)
+
+        self.analyse()
+
+        self.assertEqual(self.rows("SELECT source_record_id, segment_no, break_before FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY utc_s"), [
+            ("f0", 0, None), ("f1", 0, None), ("f2", 0, None), ("f3", 0, None), ("f4", 0, None),
+            ("f5", 1, "missing"),
+        ])
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
+        self.assertEqual((bounds["observation_role"], [round(lat, 6) for lat in bounds["lat"]], bounds["other_streams"]),
+                         ("state_sample", [37.0, 37.0005], []))      # the home point is no stream of the aircraft
+
+    def test_home_and_second_positions_are_not_the_position_of_the_aircraft(self):
+        # #65: the home point and the second fix give no position, however often they are written (spec 11.7)
+        c = self.common
+        run = c.run("run-aircraft")
+        new = lambda name, file_ref=FILE_1: c.record(run, name, "aircraft", file_ref=file_ref)  # noqa: E731
+        for n, role in enumerate(("home_point", "secondary_control_frame_position", "home_point")):
+            c.sample(run, new(f"aux{n}"), 100.0 + n, role=role, key="A", lat=36.0 + n * 0.001, lon=126.0)
+        for n in range(2):          # the navigation fix and the home point in two frames: as many records each
+            c.sample(run, new(f"pair{n}", FILE_2), 200.0 + n, role="state_sample", key="B", lat=37.0 + n * 0.001,
+                     lon=127.0)
+            c.sample(run, f"pair{n}", 200.0 + n, 1, role="home_point", key="B", lat=36.5, lon=126.5)
+        c.sample(run, new("mixed", FILE_3), 300.0, role="state_sample", lat=37.5, lon=127.5)
+        c.sample(run, "mixed", 300.0, 1, role="secondary_control_frame_position", lat=37.6, lon=127.6)
+        for n in range(3):          # the second fix alone, in more records than the navigation fix
+            c.sample(run, new(f"second{n}", FILE_3), 301.0 + n, role="secondary_control_frame_position", lat=37.6,
+                     lon=127.6)
+
+        summary = self.analyse()
+
+        rows = {r[0]: r[1:] for r in self.rows("SELECT source_record_id, pos_kind, lat, lon FROM norm_record")}
+        none = (None, None, None)
+        self.assertEqual({name: rows[name] for name in ("aux0", "aux1", "aux2", "second0", "second1", "second2")},
+                         dict.fromkeys(("aux0", "aux1", "aux2", "second0", "second1", "second2"), none))
+        self.assertEqual((rows["pair0"], rows["pair1"], rows["mixed"]),
+                         (("gnss", 37.0, 127.0), ("gnss", 37.001, 127.0), ("gnss", 37.5, 127.5)))
+        self.assertEqual(summary.position_ambiguous, 0)
+        self.assertEqual(self.rows("SELECT group_key, track_pos_kind FROM flight_session ORDER BY group_key"),
+                         [("A", None), ("B", "gnss")])                # a session of home and second fixes: no track
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE segment_no IS NOT NULL"), [(2,)])
+
     def test_a_common_db_of_schema_4_is_refused(self):
         old = CommonFixture(self.folder, schema_version=4)
         self.addCleanup(old.close)
