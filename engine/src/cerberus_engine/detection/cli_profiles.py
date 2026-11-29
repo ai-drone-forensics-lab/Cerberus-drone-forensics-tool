@@ -23,11 +23,13 @@ def add_profile_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def load_cli_profiles(args: argparse.Namespace) -> tuple[tuple[ParserProfile, ...], frozenset[ProfileVersion]]:
+def load_cli_profiles(
+    args: argparse.Namespace,
+) -> tuple[tuple[ParserProfile, ...] | None, frozenset[ProfileVersion]]:
     if not args.plugin and not args.plugin_dir:
         if args.available_profile:
             print("Load plugins with --plugin or --plugin-dir to make profiles available for detection.", file=sys.stderr)
-        return (), frozenset()
+        return None, frozenset()
 
     try:
         from cerberus_engine.parsing.errors import ParserError
@@ -46,9 +48,8 @@ def load_cli_profiles(args: argparse.Namespace) -> tuple[tuple[ParserProfile, ..
         available = available_profiles(registry)
         if args.available_profile:
             available = available.intersection(tuple(pair) for pair in args.available_profile)
-        profiles = tuple(profile for profile in parser_profiles(registry, available)
-                         if (profile.key, profile.version) in available)
+        profiles = parser_profiles(registry, available)
     except ParserError as error:
         raise ValueError(f"{error.diagnostic.code} {error}") from error
 
-    return profiles, frozenset((profile.key, profile.version) for profile in profiles)
+    return profiles, available

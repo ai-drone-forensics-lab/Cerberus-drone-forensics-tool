@@ -8,14 +8,8 @@ version = "0.1.0"
 description = "CERBERUS common parser runtime"
 requires-python = ">=3.14,<3.15"
 dependencies = [
-    "defusedxml",
-    "dfvfs==20260924",
-    "pyulog",
-    "PyYAML",
-    "msgpack",
-    "Pillow",
-    "filelock>=3,<4",
-    "tzdata>=2026.6",
+    "defusedxml", "dfvfs==20260924", "pyulog", "PyYAML", "msgpack", "Pillow",
+    "filelock>=3,<4", "tzdata>=2026.6", "cryptography>=46",
 ]
 
 [project.scripts]

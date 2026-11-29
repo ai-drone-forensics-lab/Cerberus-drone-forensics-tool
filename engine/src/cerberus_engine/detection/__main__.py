@@ -12,35 +12,32 @@ from filelock import Timeout
 
 from ..cases.session import CaseSession
 from ..evidence.errors import error_detail
-from .cli_profiles import add_profile_arguments, load_cli_profiles
-from .service import detect_artifacts
+from ..evidence.limits import ResourceLimitError
+from .integrity import detect_registered_files
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Detect artifacts in one registered evidence input and save the decisions.",
-        epilog="Use an open Python case session to prepare the saved READY targets.",
+        description="Check file structure for one registered evidence input.",
     )
     parser.add_argument("--case-dir", required=True, type=Path, help="Case storage folder")
     parser.add_argument("--input-source-id", required=True, type=UUID, help="Registered evidence input ID")
     parser.add_argument("--workspace-root", type=Path, help="Optional parent for temporary workspaces")
-    add_profile_arguments(parser)
     args = parser.parse_args()
 
     try:
-        profiles, available = load_cli_profiles(args)
         with CaseSession(args.case_dir, workspace_root=args.workspace_root) as case:
-            result = detect_artifacts(case, args.input_source_id, parser_profiles=profiles, available_profiles=available)
-    except (OSError, ValueError, sqlite3.Error, Timeout) as error:
+            result = detect_registered_files(case, args.input_source_id)
+    except (OSError, ValueError, sqlite3.Error, Timeout, ResourceLimitError) as error:
         print(json.dumps(error_detail(error, module=__name__)), file=sys.stderr)
         return 2
     except KeyboardInterrupt as error:
         print(json.dumps(error_detail(error, module=__name__)), file=sys.stderr)
         return 130
-    report = asdict(result)
-    report["available_profiles"] = [{"key": key, "version": version} for key, version in sorted(available)]
-    print(json.dumps(report, default=str, indent=2))
-    return 2 if result.status == "INCOMPLETE" else 0
+    print(json.dumps(asdict(result), default=str, indent=2))
+    if result.status == "INCOMPLETE":
+        return 2
+    return 1 if result.has_invalid_files else 0
 
 
 if __name__ == "__main__":

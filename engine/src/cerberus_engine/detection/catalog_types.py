@@ -8,7 +8,22 @@ from typing import TYPE_CHECKING, BinaryIO
 from .models import CompanionRule, DetectionContext, FormatProbe
 
 if TYPE_CHECKING:
+    from .format_rules import FormatRule
     from ..persistence.detection_store import DetectionInventory, InventoryFile
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogProfile:
+    """Bind a known parser profile to the enclosing artifact rule."""
+
+    key: str
+    version: str
+    format_version: str | None = None
+    aircraft_model: str | None = None
+    manufacturer: str | None = None
+    data_format: str | None = None
+    format_variant: str | None = None
+    companions: tuple[CompanionRule, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,3 +50,9 @@ class Artifact:
     extended_signature: bool = False
     version: str = "1"
     entry_check: Callable[["InventoryFile"], FormatProbe] | None = None
+    redetect_versions: tuple[str, ...] = ()
+    require_observed_model: bool = False
+    normalize_observed_model: Callable[[str], str] = str.casefold
+    readiness_check: Callable[[FormatProbe], tuple[str, str] | None] | None = None
+    integrity_formats: tuple["FormatRule", ...] = ()
+    profiles: tuple[CatalogProfile, ...] = ()

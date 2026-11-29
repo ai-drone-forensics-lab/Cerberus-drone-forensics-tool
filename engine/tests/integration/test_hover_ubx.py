@@ -234,5 +234,10 @@ class HoverUbxTests(unittest.TestCase):
         self.assertIsNotNone(values["sample_time_utc_s"])
 
 
+
+
+
+
+
 if __name__ == "__main__":
     unittest.main()
