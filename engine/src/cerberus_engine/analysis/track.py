@@ -36,9 +36,13 @@ applies the same formulas: in 2D, height / width = (latitude range / longitude r
 latitude is 1 / cos(theta) times as long as a degree of longitude; in 3D, the three axis lengths. This is a local
 spherical approximation; polar or long tracks need another projection.
 
-Heights. A 3D track uses heights of one reference only: the reference most of the track's heights have (by name
-when equal), written to bounds.height_ref. Heights of another or of an unknown reference are left out of alt_m
-and axis_m.alt. The rule and the numbers are the same for every aircraft.
+Heights. A 3D track uses heights of one origin only. The origin of a height is its reference (height_ref) and
+the COMMON value_basis it points to (the COMMON run and height basis id): two bases may share the reference
+relative and still start from different points, so their numbers are not one scale (issue #87). The origin most
+of the track's heights have (by name when equal) is used: its reference goes to bounds.height_ref and the basis to
+bounds.height_basis. Heights of another origin or of an unknown reference are left out of alt_m and axis_m.alt,
+and their number goes to bounds.heights_left_out; they stay in norm_record with their basis. No origin is moved
+onto another. The rule and the numbers are the same for every aircraft.
 
 The takeoff point is the track record nearest in time to the takeoff of the session, the first record in the
 air after one on the ground; the landing point is the one nearest to its landing, the first record on the ground
@@ -56,7 +60,7 @@ from .position import GNSS, VIO
 from .records import UTC, Rec, order_key
 from .sessions import Session
 
-RULE_VERSION = "0.8.0"
+RULE_VERSION = "0.9.0"
 MAX_GAP_S = 5.0
 TRANSITION_POINT_S = 1.0
 EARTH_RADIUS_M = 6_371_000.0
@@ -153,15 +157,23 @@ def _stretch_order(rec: Rec) -> tuple:
     return rec.rel_seg != 0, rec.file_ref if rec.rel_seg else "", rec.rel_seg
 
 
-def _heights(samples: list[Rec]) -> tuple[str | None, list[float]]:
-    """The height reference of a track and the heights of that reference."""
-    known = [(rec.position.height_ref, rec.position.alt_m) for rec in samples
-             if rec.position.alt_m is not None and rec.position.height_ref not in (None, UNKNOWN_HEIGHT)]
+def height_origin(rec: Rec) -> tuple[str | None, str | None, str | None]:
+    """The origin of a record's height: its reference, COMMON run and height basis id."""
+    return rec.position.height_ref, getattr(rec, "run_ref", None), rec.position.height_basis_ref
+
+
+def _heights(samples: list[Rec]) -> tuple[tuple | None, list[float], int]:
+    """The height origin of a track, the heights of that origin, and how many heights of other origins (or of an
+    unknown reference) are left out."""
+    with_height = [rec for rec in samples if rec.position.alt_m is not None]
+    known = [(height_origin(rec), rec.position.alt_m) for rec in with_height
+             if rec.position.height_ref not in (None, UNKNOWN_HEIGHT)]
     if not known:
-        return None, []
-    counts = Counter(ref for ref, _ in known)
-    ref = min(counts, key=lambda name: (-counts[name], name))
-    return ref, [alt for r, alt in known if r == ref]
+        return None, [], len(with_height)
+    counts = Counter(origin for origin, _ in known)
+    origin = min(counts, key=lambda key: (-counts[key], tuple(str(part) for part in key)))
+    heights = [alt for key, alt in known if key == origin]
+    return origin, heights, len(with_height) - len(heights)
 
 
 def build_track(session: Session) -> Track:
@@ -215,10 +227,13 @@ def build_track(session: Session) -> Track:
     lons = [rec.position.lon for rec in samples]
     mean_lat = sum(lats) / len(lats)
     track.lon_scale = math.cos(math.radians(mean_lat))
-    height_ref, heights = _heights(samples)
+    origin, heights, left_out = _heights(samples)
+    height_ref = None if origin is None else origin[0]
     alt = [min(heights), max(heights)] if heights else None
     track.bounds = {
         "lat": [min(lats), max(lats)], "lon": [min(lons), max(lons)], "alt_m": alt, "height_ref": height_ref,
+        "height_basis": None if origin is None else {"common_run_id": origin[1], "basis_id": origin[2]},
+        "heights_left_out": left_out,
         "mean_lat": mean_lat, "m_per_deg": M_PER_DEG,
         "axis_m": {"lon": (max(lons) - min(lons)) * M_PER_DEG * track.lon_scale,
                    "lat": (max(lats) - min(lats)) * M_PER_DEG,
