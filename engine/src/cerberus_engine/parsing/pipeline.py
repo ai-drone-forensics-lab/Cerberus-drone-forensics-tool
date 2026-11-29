@@ -1,5 +1,6 @@
 """Run detection and the common parser within the caller's open case session."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import inspect
 from pathlib import Path
@@ -70,7 +71,7 @@ def _selection_outcomes(case, detection, prepared, outcomes, database_for_input)
 def detect_and_parse_inputs(case, input_source_ids, registry, consume_record, *,
                             rules=None, parser_profiles=None, runner=None, cancel=None,
                             database_for_input=None, max_file_bytes=None):
-    """Forward the runtime's actual profiles and consume each prepared input."""
+    """Keep case ownership active through detection, preparation and parsing."""
     case.require_open()
     if not callable(consume_record) or inspect.iscoroutinefunction(consume_record):
         raise TypeError("A synchronous record consumer is required")
@@ -79,6 +80,19 @@ def detect_and_parse_inputs(case, input_source_ids, registry, consume_record, *,
     runner = runner or ParserRunner(registry, max_file_bytes=max_file_bytes)
     if runner.registry is not registry:
         raise ValueError("The runner must use the supplied plugin registry")
+    if cancel is not None and cancel.is_set():
+        return ()
+    context = (case.execution_context() if inspect.getattr_static(case, "execution_context", None) is not None
+               else nullcontext())
+    with context:
+        return _detect_and_parse_inputs(
+            case, input_source_ids, registry, consume_record, rules=rules, parser_profiles=parser_profiles,
+            runner=runner, cancel=cancel, database_for_input=database_for_input,
+        )
+
+
+def _detect_and_parse_inputs(case, input_source_ids, registry, consume_record, *,
+                             rules, parser_profiles, runner, cancel, database_for_input):
     try:
         from cerberus_engine.detection.service import detect_and_prepare_inputs
     except ModuleNotFoundError as error:

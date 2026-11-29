@@ -25,7 +25,8 @@ from .format_probe import SIGNATURE_READ_BYTES, detect_image
 from .image_source import capture_image_source, verify_image_source, verify_registered_image_source
 from .limits import ResourceLimitError, WorkspaceBudget
 from .preflight import EvidencePreflight, inspect_inputs
-from .registration import registered_file, source_identity
+from .registration import registered_file, registered_folder, source_identity
+from .folder_identity import check_cancel, snapshot_folder
 from .readers import (
     ZIP_PACKAGE_POLICY, EvidenceEntry, EvidenceReadError, RecoveryTar, StageSelection, _archive_candidate,
     _stat_signature, iter_entries,
@@ -73,6 +74,8 @@ class EvidenceOpenResult:
     entry_count: int
     issue_count: int
     inventory_manifest_hash: str | None
+    reused: bool = False
+    source_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -263,6 +266,8 @@ def _prepare_batch(
             input_format = _input_format(source, "file")
         else:
             input_format = _input_format(source, item.input_format)
+        if input_format == "fs":
+            source = local_path(source.resolve(), must_exist=True)
         metadata = _prepare_metadata(case, role, item, input_format, input_ids)
         if selected_platform is not None:
             metadata["user_selected_platform"] = selected_platform
@@ -300,10 +305,12 @@ def _original_file(case: CaseSession, plan: _InputPlan) -> tuple[UUID, UUID, str
     return original_id, file_id, item.external_processing or "externally_processed", basis
 
 
-def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBatchResult:
+def open_inputs(case: CaseSession, *, cancel=None, **inputs: EvidenceInput | None) -> EvidenceBatchResult:
     """Register aircraft, Android, iOS, and optional DJI FlightRecord inputs."""
+    check_cancel(cancel)
     plans, missing_inputs = _prepare_batch(case, **inputs)
     preflight = _preflight(case, plans)
+    check_cancel(cancel)
     if preflight.insufficient_space is True:
         raise ResourceLimitError(
             "INSUFFICIENT_SPACE",
@@ -311,10 +318,10 @@ def open_inputs(case: CaseSession, **inputs: EvidenceInput | None) -> EvidenceBa
             f"The workspace volume has {preflight.free_bytes} free bytes before the reserve.",
         )
     with case.execution_context():
-        return _register_inputs(case, plans, missing_inputs, preflight)
+        return _register_inputs(case, plans, missing_inputs, preflight, cancel)
 
 
-def _register_inputs(case, plans, missing_inputs, preflight):
+def _register_inputs(case, plans, missing_inputs, preflight, cancel=None):
     budget = WorkspaceBudget(case.workspace_path)
     space = {
         "free_bytes": preflight.free_bytes, "estimated_workspace_bytes": preflight.estimated_workspace_bytes,
@@ -327,6 +334,7 @@ def _register_inputs(case, plans, missing_inputs, preflight):
     source_preflights = {plan.role: source for plan, source in zip(plans, preflight.sources, strict=True)}
     pending = {plan.role: plan for plan in plans}
     while pending:
+        check_cancel(cancel)
         plan = next((item for item in pending.values() if item.item.original_input_role not in pending),
                     next(iter(pending.values())))
         pending.pop(plan.role)
@@ -335,18 +343,28 @@ def _register_inputs(case, plans, missing_inputs, preflight):
             plan = replace(plan, metadata={**plan.metadata,
                 "original_evidence_id": str(input_ids[plan.item.original_input_role])})
         original = _original_file(case, plan)
-        matched = registered_file(case, plan, INPUT_KINDS[plan.input_format], original)
+        folder = snapshot_folder(plan.source, cancel) if plan.input_format == "fs" else None
+        changed = False
+        if folder is not None:
+            input_id, changed = registered_folder(case, plan, folder)
+            matched = (input_id, folder) if input_id is not None else None
+        else:
+            matched = registered_file(case, plan, INPUT_KINDS[plan.input_format], original)
         if matched is not None:
             input_id, identity = matched
             restored = restore_input(case, input_id)
-            if source_identity(plan.source, plan.input_format) != identity:
+            if folder is not None:
+                _verify_folder_working_files(case, restored, cancel)
+                folder.verify(plan.source, cancel)
+            elif source_identity(plan.source, plan.input_format) != identity:
                 raise OSError("The original changed while restoring its registered input.")
+            check_cancel(cancel)
             record_input_reused(restored.database_path, case.case_id, input_id)
             input_ids[plan.role] = input_id
-            results[plan.role] = restored
+            results[plan.role] = replace(restored, reused=True)
             continue
         metadata = plan.metadata
-        verify_source = None
+        verify_source = partial(folder.verify, plan.source, cancel) if folder is not None else None
         if plan.input_format == "img":
             image_identity = capture_image_source(plan.source)
             metadata = {**metadata, "image_source_identity": image_identity, "retry_fat_by_path": True}
@@ -363,7 +381,7 @@ def _register_inputs(case, plans, missing_inputs, preflight):
             acquisition_source=plan.item.acquisition_source, acquired_at=plan.item.acquired_at,
             workspace=workspace, metadata=metadata, preflight={"source": source_detail, "workspace": space},
             original_file=original, verify_source=verify_source,
-            read_entries=lambda issue: iter_entries(
+            read_entries=lambda issue: _registration_entries(folder, cancel, iter_entries(
                 plan.source, workspace, plan.input_format, report_issue=issue, budget=budget,
                 preserve_unreadable_partitions=plan.metadata.get("preserve_unreadable_partitions") is True,
                 retry_fat_by_path=metadata.get("retry_fat_by_path") is True,
@@ -373,11 +391,56 @@ def _register_inputs(case, plans, missing_inputs, preflight):
                 zip_package_policy=metadata["zip_package_policy"],
                 prefer_archive_headers=metadata.get("prefer_archive_headers") is True,
                 expand_cpio=metadata.get("expand_cpio") is True,
-            ),
+            )),
         )
-        results[plan.role] = _result(plan.input_id, plan.role, plan.input_format, database, workspace, inventory)
+        results[plan.role] = replace(
+            _result(plan.input_id, plan.role, plan.input_format, database, workspace, inventory),
+            source_changed=changed,
+        )
 
     return EvidenceBatchResult(tuple(results[plan.role] for plan in plans), missing_inputs, preflight)
+
+
+def _registration_entries(folder, cancel, entries):
+    if folder is not None:
+        yield from folder.read_entries(entries, cancel)
+        return
+    with closing(entries):
+        for entry in entries:
+            check_cancel(cancel)
+            yield entry
+        check_cancel(cancel)
+
+
+def _verify_folder_working_files(case, restored, cancel):
+    from hashlib import sha256
+    from .readers import _open_local
+
+    records = registered_work_entries(restored.database_path, restored.input_source_id)
+    missing = []
+    for file_id, record in records.items():
+        check_cancel(cancel)
+        if record.has_registered_bytes:
+            path = workspace_member_path(restored.workspace_path, record.work_relative_path)
+            if not path.exists():
+                missing.append(file_id)
+    if missing:
+        recovery = recover_missing_working_files(case, restored.input_source_id, missing)
+        if recovery.errors:
+            raise OSError("Some registered folder working files could not be restored.")
+    for record in records.values():
+        check_cancel(cancel)
+        if not record.has_registered_bytes:
+            continue
+        path = workspace_member_path(restored.workspace_path, record.work_relative_path)
+        info = path.lstat()
+        digest = sha256()
+        with _open_local(path, info) as stream:
+            while chunk := stream.read(1024 * 1024):
+                check_cancel(cancel)
+                digest.update(chunk)
+        if info.st_size != record.size_bytes or digest.hexdigest() != record.sha256:
+            raise OSError("A registered folder working file differs from its Evidence hash.")
 
 
 def _registered_source(case: CaseSession, original_uri: str) -> Path:

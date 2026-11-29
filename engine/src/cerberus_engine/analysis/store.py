@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .actions import Action, as_row, dumps
 from .errors import AnalysisError
-from .events import Event
+from .events import Event, Overlap, WarningInterval
 from .identity import Identity
 from .links import Link
 from .position import Position
@@ -15,7 +15,7 @@ from .sessions import Session
 from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
@@ -174,9 +174,32 @@ def add_events_and_actions(db: sqlite3.Connection, events: list[Event], actions:
         )
     db.executemany(
         """INSERT INTO event (event_id, record_id, prev_record_id, action_id, step, step_no, matched_by, event_type,
-                              state_item, function_name, value, meaning)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                              state_item, function_name, value, meaning, reference)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         ((e.event_id, e.rec.record_id, None if e.prev is None else e.prev.record_id,
           None if e.action is None else e.action.action_id, e.step, e.step_no, e.matched_by, e.event_type,
-          e.state_item, e.function_name, e.value, e.meaning) for e in events),
+          e.state_item, e.function_name, e.value, e.meaning, None if e.reference is None else _json(e.reference))
+         for e in events),
+    )
+
+
+def add_warning_intervals(db: sqlite3.Connection, intervals: list[WarningInterval]) -> None:
+    """warning_interval rows; their ids are given here so that event_overlap can name them."""
+    next_id = db.execute("SELECT coalesce(max(interval_id), 0) + 1 FROM warning_interval").fetchone()[0]
+    for number, interval in enumerate(intervals):
+        interval.interval_id = next_id + number
+    db.executemany(
+        """INSERT INTO warning_interval (interval_id, record_id, until_record_id, code, records, ended_by, reference)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        ((i.interval_id, i.rec.record_id, i.until.record_id, i.code, i.records, i.ended_by, _json(i.reference))
+         for i in intervals),
+    )
+
+
+def add_overlaps(db: sqlite3.Connection, overlaps: list[Overlap]) -> None:
+    """event_overlap rows, once the events and the warning intervals have their ids."""
+    db.executemany(
+        "INSERT INTO event_overlap (event_id, other_kind, other_id, timeline, from_at, to_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ((o.event.event_id, o.kind, o.other.event_id if o.kind == "control_input" else o.other.interval_id,
+          o.timeline, o.from_at, o.to_at) for o in overlaps),
     )

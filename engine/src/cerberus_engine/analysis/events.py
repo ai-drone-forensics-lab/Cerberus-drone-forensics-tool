@@ -40,6 +40,33 @@ Control input. Records of one input stream (source, observation role and timelin
 one stretch; its first record is the event and value says how far the stretch goes (until_rel_s on a relative
 clock). The engine has no common neutral position or scale of the stick axes, so it reads no deflection from the
 values.
+
+Code meanings (issue #134, spec 9.6). A plugin may name the meaning of a reported code in a codebook, under the
+common key code_meaning of the column's quality_json context: codebook, scope, code, label and basis, with enum and
+evidence when it has them. The engine reads that key, and no key a plugin names for itself, the same way for every
+aircraft. It is taken as the event's reference when codebook, scope and label are text, basis is one of BASES and
+code is the value COMMON holds (as text: the code 11 for the value '11'); otherwise it is refused with a reason and
+the event has none. Two readings of one record and column with different entries give none either (conflict). A
+reference is the meaning of the code in that codebook: meaning keeps its reading (confirmed only where COMMON
+itself fixes it), and no request, execution, actor or event is made of a label. A candidate a plugin has not
+confirmed does not belong under code_meaning, and the engine reads nothing else.
+
+Warnings. A warning observation is one record that holds behavior.warning_events_json: an observation of the field,
+not an occurrence of a warning (all of a stream's records are observations, the zero ones too). When the column's
+quality_json context holds warning_bits (codebook, scope, basis, raw equal to the stored value, and active, one entry
+per active code with the codebook's definitions of it, possibly none or several), the observation keeps the active
+codes in its reference, and the records of one stream (source, observation role, timeline) give warning intervals:
+one code active in records less than STATE_GAP_S apart, no reset between them. An interval ends when the next record
+of the stream does not hold the code (cleared), comes more than STATE_GAP_S later (gap), lies across a reset (reset)
+or has no usable warning_bits (unread), or when the stream ends (stream_end). A record whose codes are all clear
+gives no interval. The definitions are kept as the codebook gives them: the engine evaluates no condition of a
+definition and says nothing of what an app showed.
+
+Overlaps. A state event holds its value from its record to the last record of the value (until). Its overlaps are
+the control input stretches and warning intervals of the same source on the same timeline (UTC, or one relative
+clock stretch) whose times meet it; event_overlap keeps the shared time. Stretches of two sources, two clocks or two
+stretches of a clock are never compared, and an overlap says that two things were recorded at one time, not that one
+caused the other.
 """
 
 import json
@@ -50,14 +77,18 @@ from dataclasses import dataclass
 from .common_db import EventRows
 from .records import UTC, Rec, order_key, reset_between
 
-RULE_VERSION = "0.4.0"
+RULE_VERSION = "0.5.0"
 NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 STATE_GAP_S = 5.0
 INPUT_GAP_S = 5.0
 CONFIRMED, UNKNOWN = "confirmed", "unknown"
+# how a codebook entry is supported (spec 9.6); none of them is an independently observed physical fact
+BASES = ("reference_sdk_verified", "reference_app_supported", "cross_source_supported")
+CLEARED, GAP, RESET, UNREAD, STREAM_END = "cleared", "gap", "reset", "unread", "stream_end"
 # kinds of event, by what the later steps do with them
 REQUEST, REPLY, STATE, EXECUTE, WARNING, CAPTURE, INPUT = (
     "request", "reply", "state", "execute", "warning", "capture", "input")
+INPUT_KIND, WARNING_KIND = "control_input", "warning"     # event_overlap.other_kind
 
 
 @dataclass(slots=True, eq=False)
@@ -87,11 +118,102 @@ class Event:
     matched_by: str | None = None
     accepted: bool | None = None            # a step found by time: whether it counts as the execution
     time_ground: dict | None = None         # a step found by time: same_clock, sole_request, other_session
+    reference: dict | None = None           # the codebook entry of the value (spec 9.6), or a warning's active codes
+    refused: str | None = None              # why a code_meaning or warning_bits entry was not taken
+    bits: dict | None = None                # warning: the checked warning_bits, with the definitions of each code
     event_id: int | None = None
 
     @property
     def utc_s(self) -> float | None:
         return self.rec.when
+
+
+@dataclass(slots=True, eq=False)
+class WarningInterval:
+    """One code active in consecutive warning records of one stream."""
+
+    rec: Rec                                # first record with the code active
+    until: Rec                              # last record with it active
+    code: str
+    records: int
+    reference: dict                         # codebook, scope, basis, definitions (and evidence when given)
+    stream: tuple
+    ended_by: str | None = None
+    interval_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Overlap:
+    event: Event                            # a state event
+    kind: str                               # control_input or warning
+    other: object                           # the control input Event or the WarningInterval
+    timeline: str
+    from_at: float
+    to_at: float
+
+
+def _code_text(code: object) -> str | None:
+    """A code as COMMON stores the value: the text of an integer, or the text itself."""
+    if isinstance(code, bool):
+        return None
+    if isinstance(code, int):
+        return str(code)
+    return code if isinstance(code, str) else None
+
+
+def _entry_head(entry: object) -> tuple[dict | None, str | None]:
+    """The codebook, scope and basis of a code_meaning or warning_bits entry, or why it is refused."""
+    if not isinstance(entry, dict):
+        return None, "not_an_object"
+    if not all(isinstance(entry.get(name), str) and entry[name] for name in ("codebook", "scope")):
+        return None, "missing_field"
+    if entry.get("basis") not in BASES:
+        return None, "basis_not_accepted"
+    head = {"codebook": entry["codebook"], "scope": entry["scope"], "basis": entry["basis"]}
+    if isinstance(entry.get("evidence"), dict):
+        head["evidence"] = entry["evidence"]
+    return head, None
+
+
+def code_reference(entry: object, value: str) -> tuple[dict | None, str | None]:
+    """The reference of a state value from its code_meaning entry (spec 9.6), or why there is none."""
+    head, refused = _entry_head(entry)
+    if head is None:
+        return None, refused
+    if not isinstance(entry.get("label"), str) or not entry["label"]:
+        return None, "missing_field"
+    if _code_text(entry.get("code")) != value:
+        return None, "code_differs"
+    reference = {**head, "code": entry["code"], "label": entry["label"]}
+    if isinstance(entry.get("enum"), str):
+        reference["enum"] = entry["enum"]
+    return reference, None
+
+
+def warning_bits(entry: object, stored: str) -> tuple[dict | None, str | None]:
+    """The checked warning_bits of a warning_events_json value: its head and each active code with its
+    definitions, or why the entry is refused."""
+    head, refused = _entry_head(entry)
+    if head is None:
+        return None, refused
+    try:
+        value = json.loads(stored)
+    except ValueError:
+        value = stored
+    if "raw" not in entry or entry["raw"] != value:
+        return None, "raw_differs"
+    active = entry.get("active")
+    if not isinstance(active, list):
+        return None, "active_invalid"
+    codes: dict[str, list] = {}
+    for item in active:
+        if not isinstance(item, dict) or not isinstance(item.get("code"), str) or not item["code"]:
+            return None, "active_invalid"
+        definitions = item.get("definitions", [])
+        if item["code"] in codes or not isinstance(definitions, list):
+            return None, "active_invalid"
+        codes[item["code"]] = definitions
+    return {**head, "active": codes}, None
 
 
 def _object(text: str | None) -> dict | None:
@@ -154,7 +276,7 @@ def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tupl
     """Events of one COMMON run that stand on one record, and the state and input readings that become events
     once every run is read (a stream may span runs of one source)."""
     events: list[Event] = []
-    states: list[tuple] = []       # (rec, column, role, value, defined, link_key, rule_id)
+    states: list[tuple] = []       # (rec, column, role, value, defined, link_key, rule_id, code_meaning entry)
     inputs: list[tuple] = []       # (rec, role, rule_id)
     for row in rows.control:
         rec = by_source[row.source_record_id]
@@ -176,9 +298,16 @@ def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tupl
                 inputs.append((rec, row.observation_role, rule_id))
     for row in rows.states:
         states.append((by_source[row.source_record_id], row.column, row.observation_role, row.value, row.defined,
-                       row.link_key, rule_id))
-    for record_id, role, warning in rows.warnings:
-        events.append(Event(by_source[record_id], WARNING, "warning", rule_id, value=warning))
+                       row.link_key, rule_id, row.meaning))
+    for record_id, role, warning, entry in rows.warnings:
+        rec = by_source[record_id]
+        event = Event(rec, WARNING, "warning", rule_id, value=warning, stream=_stream(rec, "warning", role))
+        if entry is not None:
+            event.bits, event.refused = warning_bits(entry, warning)
+        if event.bits is not None:
+            event.reference = {**{k: v for k, v in event.bits.items() if k != "active"},
+                               "active": list(event.bits["active"])}
+        events.append(event)
     for media in rows.media:
         rec = by_source[media.source_record_id]
         events.append(Event(rec, CAPTURE, "capture", rule_id, media.media_type, media.file_name or media.media_id,
@@ -215,8 +344,10 @@ def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Even
     events = []
     for stream, group in streams.items():
         values: dict[int, set[str]] = {}
+        entries: dict[int, list] = {}               # the code_meaning entries of a record's readings
         for reading in group:
             values.setdefault(id(reading[0]), set()).add(reading[3])
+            entries.setdefault(id(reading[0]), []).append(reading[7])
         # a record that gives one stream two values gives it none; repeats of one value count once
         seen: set[int] = set()
         group = [reading for reading in group if len(values[id(reading[0])]) == 1
@@ -224,7 +355,7 @@ def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Even
         group.sort(key=lambda reading: _time_order(reading[0]))
         current: Event | None = None
         last: Rec | None = None
-        for rec, column, _, value, defined, link_key, rule_id in group:
+        for rec, column, _, value, defined, link_key, rule_id, _ in group:
             # a confirmed reset between the two records: the source restarted, as after a gap (issue #101)
             reset = last is not None and reset_between(last, rec)
             if (current is not None and value == current.value and rec.at - last.at <= STATE_GAP_S
@@ -238,9 +369,90 @@ def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Even
             current = Event(rec, STATE, "state_change", rule_id, value=value,
                             meaning=CONFIRMED if defined else UNKNOWN, state_item=column, prev=prev, stream=stream,
                             until=rec, link_key=link_key, params=_object(value))
+            found = [entry for entry in entries[id(rec)] if entry is not None]
+            if found and any(entry != found[0] for entry in found):
+                current.refused = "conflict"
+            elif found:
+                current.reference, current.refused = code_reference(found[0], value)
             events.append(current)
             last = rec
     return events
+
+
+def warning_intervals(events: list[Event]) -> list[WarningInterval]:
+    """The intervals of each active warning code, stream by stream (see Warnings above). A code is named by its
+    codebook and scope too: the same code of two codebooks is two codes."""
+    streams: dict[tuple, list[Event]] = {}
+    for event in events:
+        if event.kind == WARNING and event.rec.line is not None:
+            streams.setdefault(event.stream, []).append(event)
+    intervals: list[WarningInterval] = []
+    for stream, group in streams.items():
+        group.sort(key=lambda e: _time_order(e.rec))
+        open_: dict[tuple, WarningInterval] = {}
+        last: Rec | None = None
+
+        def close(keys, how: str) -> None:
+            for key in list(keys):
+                open_.pop(key).ended_by = how
+
+        for event in group:
+            rec = event.rec
+            if last is not None and open_:
+                if reset_between(last, rec):
+                    close(open_, RESET)
+                elif rec.at - last.at > STATE_GAP_S:
+                    close(open_, GAP)
+            if event.bits is None:
+                close(open_, UNREAD)
+                last = rec
+                continue
+            head = (event.bits["codebook"], event.bits["scope"])
+            active = {(*head, code): definitions for code, definitions in event.bits["active"].items()}
+            close([key for key in open_ if key not in active], CLEARED)
+            for key, definitions in active.items():
+                if key in open_:
+                    open_[key].until = rec
+                    open_[key].records += 1
+                    continue
+                reference = {k: v for k, v in event.bits.items() if k != "active"}
+                reference["definitions"] = definitions
+                open_[key] = WarningInterval(rec, rec, key[2], 1, reference, stream)
+                intervals.append(open_[key])
+            last = rec
+        close(open_, STREAM_END)
+    return intervals
+
+
+def overlaps(events: list[Event], intervals: list[WarningInterval]) -> list[Overlap]:
+    """The control input stretches and warning intervals each state event shares time with (see Overlaps above)."""
+    others: dict[tuple, list[tuple[float, float, str, object]]] = {}
+
+    def side(rec: Rec) -> tuple:
+        return rec.input_ref, rec.platform, rec.line
+
+    for event in events:
+        if event.kind == INPUT and event.rec.line is not None and event.until.line == event.rec.line:
+            others.setdefault(side(event.rec), []).append((event.rec.at, event.until.at, INPUT_KIND, event))
+    for interval in intervals:
+        if interval.until.line == interval.rec.line:
+            others.setdefault(side(interval.rec), []).append((interval.rec.at, interval.until.at, WARNING_KIND,
+                                                              interval))
+    for group in others.values():
+        group.sort(key=lambda item: item[0])
+    starts = {key: [item[0] for item in group] for key, group in others.items()}
+    found = []
+    for event in events:
+        if event.kind != STATE or event.rec.line is None or event.until.line != event.rec.line:
+            continue
+        key = side(event.rec)
+        if key not in others:
+            continue
+        low, high = event.rec.at, event.until.at
+        for start, end, kind, other in others[key][:bisect_right(starts[key], high)]:
+            if end >= low:
+                found.append(Overlap(event, kind, other, event.rec.line, max(start, low), min(end, high)))
+    return found
 
 
 def input_events(readings: list[tuple]) -> list[Event]:

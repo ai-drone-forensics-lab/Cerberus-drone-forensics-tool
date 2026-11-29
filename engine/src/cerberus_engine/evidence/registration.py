@@ -1,10 +1,11 @@
-"""Match repeated file intake to its registered acquisition."""
+"""Match repeated intake to its registered acquisition."""
 
 from contextlib import closing
 from hashlib import file_digest
 import json
 import sqlite3
 from uuid import UUID
+from pathlib import Path
 
 from ..persistence.evidence_store import recorded_inventory
 from ..workspaces.workspace import local_path
@@ -71,3 +72,46 @@ def registered_file(case, plan, source_kind, original_file=None):
     if len(matches) > 1:
         raise ValueError("Several registered inputs match this original; select an input ID explicitly.")
     return (matches[0], identity) if matches else None
+
+
+def registered_folder(case, plan, snapshot):
+    from .folder_identity import recorded_folder
+
+    matches = []
+    changed = False
+    for path in sorted(case.evidence_dir.glob("*.sqlite3")):
+        try:
+            input_id = UUID(path.stem)
+        except ValueError:
+            continue
+        path = local_path(path, must_exist=True)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"input_source", "investigation_case", "audit_event", "file_entry"} <= tables:
+                continue
+            rows = db.execute("""SELECT original_uri, source_metadata, acquisition_source, acquired_at
+                FROM input_source WHERE case_id=? AND input_source_id=? AND source_kind='FS_FOLDER'""",
+                (case.case_id.bytes, input_id.bytes)).fetchall()
+            if not rows:
+                continue
+            if len(rows) != 1 or db.execute("SELECT count(*) FROM input_source").fetchone()[0] != 1:
+                raise ValueError("The registered Evidence database has conflicting input identities.")
+            uri, raw_metadata, acquisition_source, acquired_at = rows[0]
+            if Path.from_uri(uri) != plan.source:
+                continue
+            metadata = json.loads(raw_metadata)
+            expected = plan.metadata.copy()
+            metadata.pop("display_name", None)
+            expected.pop("display_name", None)
+            same_acquisition = (metadata == expected and acquisition_source == plan.item.acquisition_source
+                                and acquired_at == plan.item.acquired_at)
+        entries = recorded_folder(path, case.case_id, input_id)
+        if entries is None:
+            continue
+        if entries != snapshot.entries:
+            changed = True
+        elif same_acquisition:
+            matches.append(input_id)
+    if len(matches) > 1:
+        raise ValueError("Several registered folders match this original; select an input ID explicitly.")
+    return (matches[0] if matches else None), changed
