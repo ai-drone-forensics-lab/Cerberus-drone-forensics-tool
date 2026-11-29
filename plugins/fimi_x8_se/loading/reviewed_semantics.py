@@ -5,9 +5,10 @@ from functools import lru_cache
 import json
 from pathlib import Path
 
-VERSION = "fimi.semantic.android-box.v2"
+VERSION = "fimi.semantic.android-box.v3"
 APK_SHA256 = "3e8e8af37ca8934a20fa697e58c28eecb3ad226ef45282570eeeca8dd1d36093"
 _MODES = {1: "NORMAL", 2: "AUTO_TAKE_OFF", 3: "AUTO_LANDING", 7: "AUTO_RETURN", 11: "FOLLOW"}
+_BOX_MODES = {**_MODES, 9: "EMERGENCY_LANDING"}
 _ANDROID_EMERGENCY = {
     8: ("EMERGENCY_RETURN", "VCM_EMERGENCY_RTH", "DISCONNECT_RETURN_HOME"),
     9: ("EMERGENCY_LANDING", "VCM_EMERGENCY_LANDING", "LOW_POWER_RETURN_HOME"),
@@ -54,7 +55,7 @@ def source_interpretation(row, observation):
         return None
     common = observation["common_field"]
     modes = (
-        _MODES if scope == "box" else {**_MODES, **{k: v[0] for k, v in _ANDROID_EMERGENCY.items()}}
+        _BOX_MODES if scope == "box" else {**_MODES, **{k: v[0] for k, v in _ANDROID_EMERGENCY.items()}}
     )
     field, values = {
         "flight_mode": ("ctrlModel" if scope == "android" else "task_mode", modes),
@@ -77,6 +78,20 @@ def source_interpretation(row, observation):
         if emergency
         else {}
     )
+    paired_reference = {}
+    if scope == "box" and common == "flight_mode" and observation["raw_value"] == 9:
+        paired_reference = {
+            "paired_observation": {
+                "box_sha256": "6eca4e2c7f0567297afa4d8e2dd93d162b545357bbc1d4adf3416952e5834ae0",
+                "playback_sha256": "58ede720b1f0e2e91e5ece8ec834419f5fefe525585fde0add2b54ea8779f256",
+                "method": "same FC boot counter; mode 9 agrees within 250 ms",
+                "matched_phone_samples": 76,
+                "matched_box_records": 66,
+                "transition_mismatches": 1,
+                "android_definition": "z5/m.VCM_EMERGENCY_LANDING ordinal 9",
+                "limits": "reviewed revision-1 layout; cause, actor and other firmware unconfirmed",
+            }
+        }
     return {
         "version": VERSION,
         "code": observation["raw_value"],
@@ -88,6 +103,7 @@ def source_interpretation(row, observation):
         "assertion": "reported_state_code_meaning",
         "evidence": {
             "apk_sha256": APK_SHA256,
+            **paired_reference,
             "methods": [
                 "h6/u2.t,toString",
                 "d6/b",
@@ -205,6 +221,40 @@ def tracking_assessment(row, observation):
             "source_field": field,
         },
     }
+
+
+def assess_tracking_context(row, results):
+    """Attach the enable code from the same validated BOX record."""
+    if _scope(row) != "box" or row["record_ref"]["structure"].get("record_structure") != _BOX_NAV:
+        return
+    for result in results:
+        if result["table"] != "behavior":
+            continue
+        quality = result["quality"]
+        enable = quality.get("tracking_state", {})
+        target = quality.get("target_detection_state", {})
+        enable_assessment = enable.get("context", {}).get("fimi_tracking_assessment")
+        target_assessment = target.get("context", {}).get("fimi_tracking_assessment")
+        code = result["values"].get("tracking_state")
+        if (
+            type(code) is not int
+            or code not in (0, 1)
+            or not enable_assessment
+            or enable_assessment.get("code") != code
+            or not target_assessment
+        ):
+            continue
+        updated = deepcopy(target)
+        assessment = updated["context"]["fimi_tracking_assessment"]
+        assessment["same_record_context"] = {
+            "ai_vision_on": code,
+            "source_refs": deepcopy(enable["source_refs"]),
+        }
+        if code == 0:
+            assessment.setdefault("scenario_candidate_label", assessment["candidate_label"])
+            assessment["candidate_label"] = None
+            assessment["reason"] = "target hypothesis withheld: same-record ai_vision_on is zero; internal enum unconfirmed"
+        quality["target_detection_state"] = updated
 
 
 def assess_height(row, result):
