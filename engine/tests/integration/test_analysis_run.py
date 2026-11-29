@@ -227,6 +227,15 @@ class EngineCase(unittest.TestCase):
             self.state(run, name, platform, utc_s, in_air, input_ref=input_ref, file_ref=file_ref, key=key)
 
 
+def grounds(text):
+    """A link's matched or mismatched grounds without the record lists kept for the trace (issue #109)."""
+    value = json.loads(text)
+    value.pop("aircraft_serial_records", None)
+    if isinstance(value.get("position"), dict):
+        value["position"] = {k: v for k, v in value["position"].items() if k != "records"}
+    return value
+
+
 def wal_mode(common):
     """Put the fixture's COMMON DB in WAL mode with every later commit kept in its -wal."""
     assert common.db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
@@ -993,7 +1002,7 @@ class LinkTest(EngineCase):
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0][:5], (sessions["aircraft"], sessions["android"], "linked", 1, 1.75))
         self.assertEqual(json.loads(links[0][5]), [[ids["a1"], ids["p1"]], [ids["a3"], ids["p3"]]])
-        self.assertEqual(json.loads(links[0][6]), {
+        self.assertEqual(grounds(links[0][6]), {
             "aircraft_serial": [mask("aircraft", "SN-0001-ABCD")], "group_key": "K1",
             "time_range": {"overlap_s": 108.5},
             "boundary_order": {"diff_s": {"takeoff": 2.0, "landing": 1.5}, "spread_s": 0.5},
@@ -1025,7 +1034,7 @@ class LinkTest(EngineCase):
             "SELECT session_id, source_type, start_utc_s FROM flight_session")}
         video_session, other_session = sessions[("aircraft", 2000.0)], sessions[("aircraft", 2001.0)]
         android, ios = sessions[("android", 2008.0)], sessions[("ios", 2010.0)]
-        links = {(a, d): (state_, count, offset, json.loads(matched), json.loads(mismatched))
+        links = {(a, d): (state_, count, offset, grounds(matched), grounds(mismatched))
                  for a, d, state_, count, offset, matched, mismatched in self.rows(
                      "SELECT aircraft_session_id, device_session_id, state, candidate_count, offset_s, matched, mismatched "
                      "FROM session_link")}
@@ -1093,7 +1102,7 @@ class LinkTest(EngineCase):
         links = self.rows("SELECT state, candidate_count, offset_s, offset_records, matched, mismatched FROM session_link")
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0][:4], ("linked", 1, None, None))               # no boundary on both sides: no offset
-        self.assertEqual(json.loads(links[0][4]), {"aircraft_serial": [mask("aircraft", "SN-0001-ABCD")],
+        self.assertEqual(grounds(links[0][4]), {"aircraft_serial": [mask("aircraft", "SN-0001-ABCD")],
                                                    "group_key": "K1", "time_range": {"overlap_s": 90.0}})
         self.assertEqual(json.loads(links[0][5]), {})
         self.assertEqual(summary.links, {"linked": 1})
@@ -1144,13 +1153,58 @@ class LinkTest(EngineCase):
         links = self.rows("SELECT state, candidate_count, offset_s, matched, mismatched FROM session_link")
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0][:3], ("linked", 1, -0.4))     # the device fixes lie 0.4 s after the aircraft ones
-        matched = json.loads(links[0][3])
+        matched = grounds(links[0][3])
         self.assertEqual((matched["time_range"], matched["position"]),
                          ({"overlap_s": 10.6}, {"pairs": 12, "median_m": 0.0}))
         self.assertEqual((matched["track_shift"]["shift_s"], matched["track_shift"]["median_m"]), (-0.4, 0.0))
         self.assertEqual(json.loads(links[0][4]), {})
         self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session"), [("both",)])
         self.assertEqual((summary.links, summary.offsets), ({"linked": 1}, 1))
+
+    def test_the_trace_of_a_link_reaches_its_position_pairs_and_serial_records(self):
+        # issue #109: a link on serial numbers and positions kept no record of either, and its trace was empty
+        from cerberus_engine.analysis.trace import Tracer
+        c = self.common
+        video = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.track(video, "aircraft", "v", [1000.0 + n for n in range(12)], input_ref=INPUT_A, key="PTSC_0001.SRT")
+        self.track(phone, "android", "p", [1000.4 + n for n in range(12)], input_ref=INPUT_B, key="flight-17.txt")
+        c.aircraft(video, c.record(video, "cfg", "aircraft", file_ref=FILE_2), serial="SN-0001-ABCD")   # outside the session
+        c.aircraft(phone, "p3", serial="SN-0001-ABCD")
+        computed = []
+        original = links._position
+
+        def capture(*args):
+            result = original(*args)
+            if result is not None:
+                computed.extend(result["records"])
+            return result
+
+        with mock.patch.object(links, "_position", capture):
+            self.analyse()
+        ids = self.record_ids()
+        link_id, state = self.rows("SELECT link_id, state FROM session_link")[0]
+        self.assertEqual((state, len(computed)), ("linked", 12))
+        with Tracer(self.analysis, c.path, []) as tracer:
+            traced = tracer.trace_row("session_link", link_id)
+        roles = [(r["role"], r["analysis"]["record_id"]) for r in traced["records"]]
+        self.assertEqual([r for r in roles if r[0].startswith("position_")],
+                         [(role, record_id) for pair in computed
+                          for role, record_id in zip(("position_aircraft", "position_device"), pair)])
+        self.assertEqual([r for r in roles if r[0].endswith("_serial")],
+                         [("aircraft_serial", ids["cfg"]), ("device_serial", ids["p3"])])
+        self.assertTrue(all(r["common"] is not None for r in traced["records"]) and "missing" not in traced)
+
+        db = sqlite3.connect(self.analysis)         # a link written before #109: nothing is made up
+        with db:
+            db.execute("""UPDATE session_link SET matched = json_remove(matched, '$.position.records',
+                                                                          '$.aircraft_serial_records')""")
+        db.close()
+        with Tracer(self.analysis, c.path, []) as tracer:
+            traced = tracer.trace_row("session_link", link_id)
+        self.assertFalse([r for r in traced["records"] if r["role"].startswith("position_") or r["role"].endswith("_serial")])
+        self.assertEqual(traced["missing"], [{"ground": "position", "reason": "records_not_stored"},
+                                             {"ground": "aircraft_serial", "reason": "records_not_stored"}])
 
     def test_too_few_position_pairs_leave_differing_keys_pending_and_one_video_links_both_flights(self):
         c = self.common
@@ -1754,7 +1808,7 @@ class RelativeClockTest(EngineCase):
                                    "ORDER BY source_type"), [("aircraft", "both", None, 1.0), ("android", "both", 1001.0, None)])
         from cerberus_engine.analysis.trace import Tracer
         with Tracer(self.analysis, self.common.path, []) as tracer:     # the samples the relation rests on (#94)
-            self.assertEqual(tracer.records_of("session_link", 1),
+            self.assertEqual([r for r in tracer.records_of("session_link", 1) if r[0].endswith("_clock_sample")],
                              [("aircraft_clock_sample", ids["c0"]), ("aircraft_clock_sample", ids["c1"])])
 
     def test_the_trace_of_a_track_relation_reaches_the_records_it_rests_on(self):
@@ -1777,7 +1831,7 @@ class RelativeClockTest(EngineCase):
         with Tracer(self.analysis, self.common.path, []) as tracer:
             traced = tracer.trace_row("session_link", link_id)["records"]
         expected = [(role, record_id) for pair in computed for role, record_id in zip(("track_aircraft", "track_device"), pair)]
-        self.assertEqual([(r["role"], r["analysis"]["record_id"]) for r in traced], expected)
+        self.assertEqual([(r["role"], r["analysis"]["record_id"]) for r in traced if r["role"].startswith("track_")], expected)
         self.assertEqual(len(computed), 13)
         self.assertTrue(all(ids[a].startswith("g") and ids[d].startswith("p") for a, d in computed))
         self.assertTrue(all(r["common"] is not None for r in traced))
@@ -2012,7 +2066,7 @@ class MissingValueTest(EngineCase):
             c.sample(phone, c.record(phone, f"q{n}", "android", input_ref=INPUT_B), 1020.2 + n, key="P",
                      lat=38.0, lon=127.0, role="Gps")
         self.analyse()
-        position = json.loads(self.rows("SELECT matched FROM session_link")[0][0])["position"]
+        position = grounds(self.rows("SELECT matched FROM session_link")[0][0])["position"]
         self.assertEqual(position, {"pairs": 12, "median_m": 0.0})                # the Extra fixes are not compared
 
     def test_a_session_with_two_position_streams_draws_its_track_from_one(self):
