@@ -29,8 +29,10 @@ Nothing is joined because of a shared file or serial number, and the sessions of
 here; pairing an aircraft session with a device session is the job of links.py. The acquisition of a session is
 aircraft_only or device_only by its source here, and links.py makes it both for a linked pair.
 
-Records are put in a session by their key when the key group is part of it, by their time when it falls inside
-the session, and, without a time, by their place between the first and last record of a flight in the same file.
+Records are put in a session by their key when the key group is part of it, by their UTC time when it falls inside
+the span of exactly one session of their source, and, without a time, by their place between the first and last
+record of a flight in the same file. A UTC time inside the spans of several sessions (one session's span can hold
+a shorter one) gives no session: the record is put in none and counted (issue #97).
 
 Times. A run or a key group has a span on one timeline: UTC when its records have UTC times, else one relative clock
 stretch (step 1) when they all lie on it. Two of them overlap when their spans on the same timeline overlap; when
@@ -46,7 +48,7 @@ from dataclasses import dataclass, field
 
 from .records import UTC, Rec, order_key, time_key
 
-RULE_VERSION = "0.6.0"
+RULE_VERSION = "0.7.0"
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 ON_GROUND, MOTOR_STATE = "on_ground", "motor_state"
 TRANSITIONS = {ON_GROUND: ("takeoff", "landing"), MOTOR_STATE: ("motor_start", "motor_stop")}
@@ -327,8 +329,9 @@ def _finish(session: Session) -> None:
     session.end = max(session.boundaries, key=placed)
 
 
-def build_sessions(recs: list[Rec], readings: list[Reading]) -> list[Session]:
-    """Sessions of every source, each with its member records."""
+def build_sessions(recs: list[Rec], readings: list[Reading]) -> tuple[list[Session], int]:
+    """Sessions of every source, each with its member records, and the number of records left out because their
+    UTC time lies in several sessions of their source."""
     sources: dict[tuple[str, str | None], list[Rec]] = {}
     for rec in recs:
         sources.setdefault((rec.input_ref, rec.platform), []).append(rec)
@@ -337,6 +340,7 @@ def build_sessions(recs: list[Rec], readings: list[Reading]) -> list[Session]:
         source_readings.setdefault((reading.rec.input_ref, reading.rec.platform), []).append(reading)
 
     sessions: list[Session] = []
+    several = 0
     for source, source_recs in sources.items():
         input_ref, platform = source
         plugin_id = source_recs[0].plugin_id
@@ -357,7 +361,7 @@ def build_sessions(recs: list[Rec], readings: list[Reading]) -> list[Session]:
         for session in source_sessions:
             _finish(session)
             session.acquisition = ACQUISITION.get(platform)
-        _place(source_recs, source_sessions)
+        several += _place(source_recs, source_sessions)
         for session in source_sessions:
             keys = {rec.session_key for rec in session.members if rec.session_key is not None}
             models = {rec.model for rec in session.members if rec.model is not None}
@@ -369,20 +373,37 @@ def build_sessions(recs: list[Rec], readings: list[Reading]) -> list[Session]:
                 session.model = session.model or next(iter(source_models))
         sessions.extend(source_sessions)
     sessions.sort(key=lambda s: (s.input_ref, s.lo is None, s.lo or 0.0, order_key(s.start.rec)))
-    return sessions
+    return sessions, several
 
 
-def _place(recs: list[Rec], sessions: list[Session]) -> None:
-    """Put each record of a source in the session it belongs to, or in none."""
+def _holders(sessions: list[Session]) -> tuple[list[float], list[list[Session]], list[list[Session]]]:
+    """The sessions whose UTC span holds a time: the ends of the spans in order, the sessions holding each end,
+    and the sessions holding the whole stretch between two neighbouring ends."""
+    spans = [s for s in sessions if s.lo is not None]
+    points = sorted({x for s in spans for x in (s.lo, s.hi)})
+    at = [[s for s in spans if s.lo <= p <= s.hi] for p in points]
+    between = [[s for s in spans if s.lo <= a and b <= s.hi] for a, b in zip(points, points[1:])]
+    return points, at, between
+
+
+def _place(recs: list[Rec], sessions: list[Session]) -> int:
+    """Put each record of a source in the session it belongs to, or in none. Gives the number of records whose UTC
+    time lies in the span of several sessions and that nothing else places (issue #97): they are put in none."""
     by_key = {group.key: session for session in sessions for group in session.groups}
-    spans = sorted((s for s in sessions if s.lo is not None), key=lambda s: s.lo)
-    starts = [s.lo for s in spans]
+    points, at, between = _holders(sessions)
+    several = 0
     for rec in recs:
         session = by_key.get(rec.session_key) if rec.session_key is not None else None
         if session is None and rec.when is not None:
-            index = bisect.bisect_right(starts, rec.when) - 1
-            if index >= 0 and rec.when <= spans[index].hi:
-                session = spans[index]
+            # every session whose span holds the time, not only the one that started last (issue #97)
+            index = bisect.bisect_left(points, rec.when)
+            if index < len(points) and points[index] == rec.when:
+                holding = at[index]
+            else:
+                holding = between[index - 1] if 0 < index < len(points) else []
+            if len(holding) == 1:
+                session = holding[0]
+            several += len(holding) > 1
         if session is None and rec.when is None and rec.rel_clock is not None:
             session = next((s for s in sessions if s.rel_clock == rec.rel_clock
                             and s.rel_lo <= rec.rel_s <= s.rel_hi), None)
@@ -395,3 +416,4 @@ def _place(recs: list[Rec], sessions: list[Session]) -> None:
                     break
         if session is not None:
             session.members.append(rec)
+    return several

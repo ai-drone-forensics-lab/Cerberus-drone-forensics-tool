@@ -745,6 +745,24 @@ class SessionTest(EngineCase):
         with Tracer(self.analysis, c.path, []) as tracer:
             self.assertIn(("last_observed_reset", ids["a3"]), tracer.records_of("flight_session", 1))
 
+    def test_a_time_is_placed_in_the_one_session_that_holds_it_and_in_none_when_several_do(self):
+        # issue #97: a later, shorter session that had ended hid the longer session around it
+        c = self.common
+        run = c.run("run-android")
+        self.flight(run, "android", ("s0", "s1", "s2", "s3"), (0.0, 0.5, 0.7, 1.0), input_ref=INPUT_A)
+        for name, utc_s, key, file_ref in (("k1", 0.8, "G1", FILE_2), ("k2", 10.0, "G1", FILE_2),     # joins the flight
+                                           ("m1", 5.0, "G2", FILE_3), ("m2", 6.0, "G2", FILE_3)):     # a session inside it
+            c.sample(run, c.record(run, name, "android", file_ref=file_ref), utc_s, key=key)
+        for name, utc_s in (("x55", 5.5), ("x6", 6.0), ("x7", 7.0), ("x10", 10.0), ("x11", 11.0)):
+            c.sample(run, c.record(run, name, "android", file_ref=FILE_4), utc_s)
+
+        summary = self.analyse()
+
+        sessions = dict(self.rows("SELECT session_id, start_utc_s FROM flight_session"))
+        members = {name: sessions.get(session) for name, session in self.members().items() if name[0] == "x"}
+        self.assertEqual(members, {"x55": None, "x6": None, "x7": 0.5, "x10": 0.5, "x11": None})   # 0.5: the flight
+        self.assertEqual(summary.session_ambiguous, 2)                  # 5.5 and 6.0 lie in both sessions
+
     def test_flights_from_on_ground_records_and_a_session_key(self):
         c = self.common
         run = c.run("run-android")
