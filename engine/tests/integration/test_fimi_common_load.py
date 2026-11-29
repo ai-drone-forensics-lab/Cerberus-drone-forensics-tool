@@ -9,11 +9,10 @@ from types import SimpleNamespace
 import unittest
 from uuid import uuid4
 
-from cerberus_engine.persistence.fimi_common_ingestion import (
-    CommonIngestionCancelled, _apply_session_link, ingest_fimi_results,
-)
-from plugins.fimi_x8_se.mapping_handoff import map_prepared_inputs
-from plugins.fimi_x8_se.normalization_handoff import normalize_mapped_handoff
+from plugins.fimi_x8_se.loading import CommonIngestionCancelled, ingest_fimi_results
+from plugins.fimi_x8_se.loading.evidence import _apply_session_link
+from plugins.fimi_x8_se.mapping.jsonl import map_prepared_inputs
+from plugins.fimi_x8_se.normalization.runner import normalize_mapped_handoff
 import test_fimi_source_parsing as source_fixtures
 
 

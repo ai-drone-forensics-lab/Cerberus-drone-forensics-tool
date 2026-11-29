@@ -6,12 +6,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from plugins.fimi_x8_se.normalization import (
+from plugins.fimi_x8_se.normalization.normalizer import (
     BOX_ATTITUDE, BOX_POSITION, FC_HEART, FC_POSITION, MEDIA, PLAYBACK_RELAY, RELAY,
     SCHEMA, SETTING, normalize_jsonl, normalize_records,
 )
-from plugins.fimi_x8_se.mapping_rules import RECORD_KINDS, RULES
-from plugins.fimi_x8_se.physical_evidence import PhysicalEvidence
+from plugins.fimi_x8_se.mapping.rules import RECORD_KINDS, RULES
+from plugins.fimi_x8_se.normalization.physical_evidence import PhysicalEvidence
 
 
 def parsed(name, value, *, encoding="native", offset=8, length=4, semantics=None):
@@ -764,7 +764,7 @@ class FimiNormalizationTest(unittest.TestCase):
             source.write_text("initial input\n", encoding="utf-8")
             output = Path(directory) / "normalized.jsonl"
             output.write_text("published\n", encoding="utf-8")
-            with patch("plugins.fimi_x8_se.normalization._normalize_records", side_effect=mutate_output):
+            with patch("plugins.fimi_x8_se.normalization.normalizer._normalize_records", side_effect=mutate_output):
                 with self.assertRaisesRegex(ValueError, "Mapped source changed before normalization completed"):
                     normalize_jsonl(source, output)
             self.assertEqual(output.read_text(encoding="utf-8"), "published\n")

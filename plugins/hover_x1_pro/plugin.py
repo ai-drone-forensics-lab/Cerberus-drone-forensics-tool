@@ -37,3 +37,8 @@ def get_plugins():
     from .parsing.media import get_profiles as media_profiles
     from .parsing.ubx import get_profiles as ubx_profiles
     return (get_plugin(), *aircraft_profiles(), *android_profiles(), *ios_profiles(), *media_profiles(), *ubx_profiles())
+
+
+def get_mapper():
+    from .mapping import map_record
+    return map_record

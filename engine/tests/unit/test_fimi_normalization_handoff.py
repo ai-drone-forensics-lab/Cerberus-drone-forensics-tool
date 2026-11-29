@@ -6,9 +6,9 @@ from threading import Event
 import unittest
 from uuid import uuid4
 
-from plugins.fimi_x8_se.mapping_rules import MAPPING_VERSION
-from plugins.fimi_x8_se.normalization import BOX_POSITION, SETTING, FimiNormalizationCancelled
-from plugins.fimi_x8_se.normalization_handoff import normalize_mapped_handoff
+from plugins.fimi_x8_se.mapping.rules import MAPPING_VERSION
+from plugins.fimi_x8_se.normalization.normalizer import BOX_POSITION, SETTING, FimiNormalizationCancelled
+from plugins.fimi_x8_se.normalization.runner import normalize_mapped_handoff
 from test_fimi_normalization import mapped, parsed, playback, relay
 
 

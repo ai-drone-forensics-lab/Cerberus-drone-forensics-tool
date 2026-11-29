@@ -2,11 +2,11 @@ from copy import deepcopy
 from dataclasses import replace
 import unittest
 
-from plugins.fimi_x8_se.common_projection import LEGACY_NORMALIZATION_VERSION, project_results
-from plugins.fimi_x8_se.normalization import (
+from plugins.fimi_x8_se.loading.projection import LEGACY_NORMALIZATION_VERSION, project_results
+from plugins.fimi_x8_se.normalization.normalizer import (
     BOX_ATTITUDE, BOX_POSITION, FC_HOME, FC_POSITION, PREVIOUS_VERSIONS, normalize_records,
 )
-from plugins.fimi_x8_se.physical_evidence import PhysicalEvidence
+from plugins.fimi_x8_se.normalization.physical_evidence import PhysicalEvidence
 from test_fimi_mapping import field, map_test, parsed
 
 
@@ -47,8 +47,8 @@ class FimiCommonProjectionTests(unittest.TestCase):
         self.assertEqual(behavior["values"], {"flight_state": 0, "target_bbox_json": [-2.5, 3.0],
                                              "motor_rpm_json": [1, 2, 3, 4],
                                              "warning_events_json": [0, 1, 2, 3]})
-        self.assertEqual(rows["control"]["values"], {"command_state": 7, "flight_action": 0,
-                                                    "event_role": "command_state"})
+        self.assertEqual(rows["control"]["values"], {"command_state": 7, "event_role": "command_state"})
+        self.assertNotIn("flight_action", rows["control"]["values"])
 
     def test_box_height_and_attitude_only_use_confirmed_native_units_and_basis(self):
         rows = {item["table"]: item for item in project_results(finalized(parsed(

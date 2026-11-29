@@ -19,8 +19,8 @@ from cerberus_engine.detection.models import ParsingTarget, PreparedParsingInput
 from cerberus_engine.evidence.intake import EvidenceInput, open_inputs
 from cerberus_engine.parsing.handoff import run_prepared_input
 from cerberus_engine.plugin_runtime import PluginRegistry
-from plugins.fimi_x8_se.ios_crypto import format_key
-from plugins.fimi_x8_se.mapping_handoff import map_prepared_inputs
+from plugins.fimi_x8_se.parsing.ios_crypto import format_key
+from plugins.fimi_x8_se.mapping.jsonl import map_prepared_inputs
 
 
 ROOT = Path(__file__).resolve().parents[3]
