@@ -18,10 +18,12 @@
 #   - A symbolic link. It has no content; the engine hands its target over as provenance.link_target, and the
 #     record and its field are located as metadata of the entry (kind metadata, key link_target).
 from collections import Counter
+from contextlib import nullcontext
 
 from cerberus_engine.parsing.errors import Diagnostic, ParserError
 from cerberus_engine.parsing.models import MISSING, ParsedField, ReadRecord
 from cerberus_engine.plugin_runtime.contracts import DetectionBinding, ExtractionDefinition, PluginSpec
+from cerberus_engine.workspaces.parse_owner import SESSION as OPEN_CASE
 
 from . import profile_ids
 from .parsing.common import FileRejected
@@ -124,6 +126,18 @@ class _DecoderSource:
 
     def member_data(self, role):
         return _KEPT.get((self._target, role.lower()))
+
+    def snapshot_space(self):
+        """Folder for a copy of an app database (parsing.common.sqlite_snapshot), entered while the copy is open.
+        When the case of the target is the case open in this context, the engine's or process_input's, it is a
+        folder of that case's workspace recovery: a copy a killed process leaves there is removed when the case is
+        opened again (issues #122, #127). The engine puts its verified snapshots of the input files in the same
+        kind of folder (workspaces.parse_owner.snapshot_directory). Otherwise, as for a decoder called outside a
+        case, the copy goes to the system's temporary folder."""
+        case = OPEN_CASE.get()
+        if case is None or case.case_id != self._input.context.case_id:
+            return nullcontext()
+        return case.temporary_directory(case.workspace_root)
 
     def _handed_entry(self):
         provenance = self._input.context.provenance
