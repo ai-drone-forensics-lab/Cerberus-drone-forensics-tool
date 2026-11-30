@@ -143,6 +143,23 @@ class AutomaticScopeTests(unittest.TestCase):
                 self.assertFalse(context['fimi_reported_home_distance']['computed_from_coordinates'])
                 self.assertEqual(context['fimi_height_assessment']['reported_value']['value_m'], 2.5)
                 self.assertEqual(context['fimi_height_assessment']['origin_status'], 'unconfirmed')
+                observations = json.loads(quality)['common_observations']
+                measurements = {m['quantity']: m for m in observations['measurements']}
+                self.assertAlmostEqual(measurements['distance_from_home']['value'], 20.51, places=4)
+                self.assertEqual(measurements['height']['reference']['status'], 'unconfirmed')
+                self.assertEqual(measurements['height']['time_ref']['status'], 'available')
+                self.assertTrue(measurements['height']['source_refs'][0]['field_locator'])
+                control_quality, = db.execute("SELECT quality_json FROM control WHERE event_role='control_input'").fetchone()
+                axes = json.loads(control_quality)['common_observations']['control_axes']
+                self.assertEqual(len(axes['required_axes']), 4)
+                self.assertEqual(len(axes['definitions']), 4)
+                for definition in axes['definitions'].values():
+                    self.assertEqual(definition['unit'], 'raw')
+                    self.assertIsNone(definition['neutral_band'])
+                    self.assertIsNone(definition['direction'])
+                mode_quality, = db.execute('SELECT quality_json FROM behavior WHERE flight_mode IS NOT NULL').fetchone()
+                meaning = json.loads(mode_quality)['flight_mode']['context']['code_meaning']
+                self.assertEqual(meaning['semantic_key'], 'flight.mode.follow')
                 for table, predicate, expected in (('behavior', 'flight_mode IS NOT NULL', 600),
                                                     ('control', "event_role='control_input'", 700)):
                     utc, clock_id = db.execute(f"""SELECT t.sample_time_utc_s,

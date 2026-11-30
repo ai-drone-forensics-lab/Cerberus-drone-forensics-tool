@@ -1,0 +1,480 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Common observations v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "common.observations.v1"
+    },
+    "measurements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/measurement"
+      },
+      "minItems": 0
+    },
+    "control_axes": {
+      "$ref": "#/$defs/controls"
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/diagnostic"
+      },
+      "minItems": 0
+    }
+  },
+  "required": [
+    "schema_version",
+    "measurements",
+    "control_axes",
+    "diagnostics"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "basis": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "source_layout_verified",
+            "reference_sdk_verified",
+            "reference_app_supported",
+            "cross_source_supported",
+            "unconfirmed"
+          ]
+        },
+        "evidence": {
+          "type": "object",
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "kind",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "common_run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_record_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_file_ref": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "field_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locator_space": {
+          "type": "string",
+          "minLength": 1
+        },
+        "field_locator": {
+          "type": "object",
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "common_run_id",
+        "source_record_id",
+        "source_file_ref",
+        "field_path",
+        "locator_space",
+        "field_locator"
+      ],
+      "additionalProperties": false
+    },
+    "time": {
+      "type": "object",
+      "properties": {
+        "common_run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_record_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "time_basis_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "kind": {
+          "enum": [
+            "sensor_sample",
+            "app_record",
+            "app_receipt_alignment",
+            "unknown"
+          ]
+        },
+        "status": {
+          "enum": [
+            "available",
+            "unavailable",
+            "ambiguous"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "required": [
+        "common_run_id",
+        "source_record_id",
+        "time_basis_id",
+        "kind",
+        "status",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "source_input_ref": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_file_ref": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "profile_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profile_revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "configuration_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "until_sequence": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "source_input_ref",
+        "source_file_ref",
+        "profile_id",
+        "profile_revision",
+        "configuration_key",
+        "from_sequence",
+        "until_sequence"
+      ],
+      "additionalProperties": false
+    },
+    "reference": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "home",
+            "takeoff",
+            "msl",
+            "local",
+            "sensor",
+            "unknown"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "unconfirmed"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "key",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "measurement": {
+      "type": "object",
+      "properties": {
+        "measurement_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quantity": {
+          "enum": [
+            "distance_from_home",
+            "travelled_distance",
+            "height",
+            "acceleration_norm"
+          ]
+        },
+        "value": {
+          "type": "number"
+        },
+        "unit": {
+          "enum": [
+            "m",
+            "g",
+            "m/s2"
+          ]
+        },
+        "value_kind": {
+          "enum": [
+            "reported",
+            "derived"
+          ]
+        },
+        "reference": {
+          "$ref": "#/$defs/reference"
+        },
+        "basis": {
+          "$ref": "#/$defs/basis"
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          },
+          "minItems": 1
+        },
+        "time_ref": {
+          "$ref": "#/$defs/time"
+        },
+        "derivation": {
+          "type": "object",
+          "properties": {
+            "algorithm": {
+              "const": "euclidean_norm.v1"
+            },
+            "parameters": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "algorithm",
+            "parameters"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "measurement_id",
+        "quantity",
+        "value",
+        "unit",
+        "value_kind",
+        "reference",
+        "basis",
+        "source_refs",
+        "time_ref"
+      ],
+      "additionalProperties": false
+    },
+    "axis": {
+      "type": "object",
+      "properties": {
+        "definition_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "minimum": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maximum": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "neutral_band": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "direction": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "$ref": "#/$defs/basis"
+            },
+            "range": {
+              "$ref": "#/$defs/basis"
+            },
+            "neutral_band": {
+              "$ref": "#/$defs/basis"
+            },
+            "direction": {
+              "$ref": "#/$defs/basis"
+            }
+          },
+          "required": [
+            "unit",
+            "range",
+            "neutral_band",
+            "direction"
+          ],
+          "additionalProperties": false
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "definition_id",
+        "unit",
+        "minimum",
+        "maximum",
+        "neutral_band",
+        "direction",
+        "basis",
+        "scope",
+        "source_refs"
+      ],
+      "additionalProperties": false
+    },
+    "controls": {
+      "type": "object",
+      "properties": {
+        "required_axes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "control_aileron",
+              "control_elevator",
+              "control_throttle",
+              "control_rudder"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "definitions": {
+          "type": "object",
+          "properties": {
+            "control_aileron": {
+              "$ref": "#/$defs/axis"
+            },
+            "control_elevator": {
+              "$ref": "#/$defs/axis"
+            },
+            "control_throttle": {
+              "$ref": "#/$defs/axis"
+            },
+            "control_rudder": {
+              "$ref": "#/$defs/axis"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "required_axes",
+        "definitions"
+      ],
+      "additionalProperties": false
+    },
+    "diagnostic": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          },
+          "minItems": 0
+        },
+        "quantity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "axis": {
+          "enum": [
+            "control_aileron",
+            "control_elevator",
+            "control_throttle",
+            "control_rudder"
+          ]
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "source_refs"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
