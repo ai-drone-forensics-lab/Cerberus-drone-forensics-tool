@@ -1,0 +1,266 @@
+(() => {
+  'use strict';
+
+  // The map and elevated path share MapLibre's Mercator camera matrix.
+  function create(host, {segments, coordinate, clock, onSelect, evidence=false, theme='light'}) {
+    const dark=theme==='dark', whiteGlass=theme==='white-glass';
+    const palette=whiteGlass?{
+      route:'#354f70',title:'#323d49',detail:'#86919c',leader:'#7c8fa04d',
+      ground:'#7c8fa02b',height:'#7c8fa04d',cursor:'#354f70',cursorFill:'#354f7008',cursorRing:'#354f7022'
+    }:dark?{
+      route:'#7594ca',title:'#edf1f3',detail:'#bec8ce',leader:'#bdc9d16e',
+      ground:'#a6b8c243',height:'#91a7ba50',cursor:'#b6cff5',cursorFill:'#81a8e60a',cursorRing:'#93b4e637'
+    }:{
+      route:'#252525',title:'#222222',detail:'#5d5d5d',leader:'#77777780',
+      ground:'#77777738',height:'#77777750',cursor:'#202020',cursorFill:'#3333330b',cursorRing:'#33333335'
+    };
+    host.innerHTML = `<div class="fm-stage fm-full fm-navigation">
+      <div class="fm-base-map" aria-label="실제 지도 위의 3D 비행 궤적"></div>
+      <canvas class="fm-nav-overlay" aria-hidden="true"></canvas>
+      <div class="fm-map-callouts" aria-hidden="true" ${dark||whiteGlass?'':'hidden'}>
+        <span class="fm-endpoint-label" data-route-start hidden>이륙</span>
+        <span class="fm-endpoint-label" data-route-end hidden>착륙</span>
+        <span class="fm-endpoint-label" data-route-peak hidden>최고점</span>
+        <span class="fm-endpoint-label" data-route-resume hidden>기록 재개</span>
+        <span class="fm-current-label" hidden><time></time><span></span></span>
+      </div>
+      <div class="fm-map-status" role="status">지도를 불러오는 중입니다.</div>
+      <button class="fm-compass" type="button" aria-label="북쪽으로 정렬"><span>N</span><i></i></button>
+    </div>`;
+    const stage = host.firstElementChild;
+    const overlay = stage.querySelector('.fm-nav-overlay'), ctx = overlay.getContext('2d');
+    const status = stage.querySelector('.fm-map-status');
+    const compass = stage.querySelector('.fm-compass');
+    const startLabel=stage.querySelector('[data-route-start]'),endLabel=stage.querySelector('[data-route-end]'),currentLabel=stage.querySelector('.fm-current-label');
+    const peakLabel=stage.querySelector('[data-route-peak]'),resumeLabel=stage.querySelector('[data-route-resume]');
+    const font = getComputedStyle(stage).fontFamily;
+    let map, matrix, offline=false, loadingTimeout, disposed = false, current = null, mode = '3d', drag = null, hits = [];
+    let width = 1, height = 1, loaded = false, labelsEnabled = true, groundEnabled = true;
+    const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+    const fail = () => {if(map&&!loaded&&!offline){offline=true;map.setStyle({version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#f1f3f4'}}]});}status.hidden=false;status.textContent=map?'배경 지도 연결 없음 · 관측 좌표 표시':'지도 렌더러를 불러오지 못했습니다.';status.style.cssText='top:auto;bottom:80px;font-size:10px';};
+    if (!window.maplibregl) { fail(); return {cursor(){},view(){},adjust(){},labels(){},ground(){},remove(){}}; }
+    const points = segments.map(segment => segment.map(sample => {
+      const [lng, lat] = coordinate(sample);
+      return {sample, lng, lat, alt:sample.alt??0,
+        world:sample.alt==null?null:maplibregl.MercatorCoordinate.fromLngLat([lng, lat],sample.alt),
+        ground:maplibregl.MercatorCoordinate.fromLngLat([lng, lat],0)};
+    }));
+    const all = points.flat(), first = all[0], last = all.at(-1);
+    overlay.dataset.pointCount=all.length;overlay.dataset.segmentCount=segments.length;overlay.dataset.heightCount=all.filter(p=>p.sample.alt!=null).length;
+    if(evidence){const gaps=all.filter(p=>p.sample.breakBefore==='gap').length;overlay.dataset.gapCount=gaps;const note=document.createElement('span');note.style.cssText='position:absolute;left:18px;bottom:80px;font-size:10px;color:#667b8c;pointer-events:none';note.textContent=`관측 ${all.length}점 · ${segments.length}구간 · 공백 ${gaps}곳`;note.title='구간 사이 미관측 경로는 연결하지 않습니다. 고도 미상 점은 2D 위치만 표시합니다.';stage.append(note);}
+    const knownHeights=all.filter(p=>p.sample.alt!=null);
+    const peak = knownHeights.length?knownHeights.reduce((a,b) => a.alt >= b.alt ? a : b):all[0];
+    const resume=points[1]?.[0],milestones=[first,last,peak,resume].filter(Boolean),heightPoints=[peak,resume].filter(point=>point&&point.sample.alt!=null);
+    if(whiteGlass){
+      [[startLabel,first,evidence?'첫 관측':'이륙'],[endLabel,last,evidence?'마지막 관측':'착륙'],[peakLabel,peak.sample.alt==null?null:peak,'최고점'],[resumeLabel,resume,'기록 재개']].filter(([,point])=>point).forEach(([element,point,title])=>{
+        element.innerHTML=`<b>${title}</b><small>${clock(point.sample.sec)} · ${point.sample.alt==null?'고도 미상':Number(point.alt.toFixed(2))+' m'}</small>`;
+      });
+    }
+    const bounds = all.reduce((b,p) => b.extend([p.lng,p.lat]), new maplibregl.LngLatBounds());
+    function fit(animate = true) {
+      const vertical = Math.min(95, stage.clientHeight * .2);
+      const inspector=host.closest('.flight-workbench')?.querySelector('.flight-inspector');
+      const right=inspector?inspector.offsetWidth+75:85;
+      map.fitBounds(bounds, {padding:{left:85,right,top:whiteGlass&&mode==='3d'?140:vertical,bottom:whiteGlass?110:vertical},
+        pitch:mode==='3d'?(whiteGlass?46:55):0,bearing:mode==='3d'?(whiteGlass?-17:-28):0,maxZoom:evidence?21:whiteGlass?17.9:18.4,duration:animate?450:0});
+    }
+    function project(world) {
+      if (!matrix || !world) return null;
+      const {x,y,z} = world, m = matrix;
+      const w = m[3]*x + m[7]*y + m[11]*z + m[15];
+      if (w <= 0) return null;
+      return [(m[0]*x+m[4]*y+m[8]*z+m[12])/w*width/2+width/2,
+        height/2-(m[1]*x+m[5]*y+m[9]*z+m[13])/w*height/2];
+    }
+    function path(list, ground, color, thickness, dash = []) {
+      ctx.beginPath(); let started = false;
+      list.forEach(point => {const p=project(ground?point.ground:point.world); if(!p){started=false;return;} if(started)ctx.lineTo(...p);else ctx.moveTo(...p);started=true;});
+      ctx.strokeStyle=color;ctx.lineWidth=thickness;ctx.setLineDash(dash);ctx.stroke();ctx.setLineDash([]);
+    }
+    function dot(p, radius = 3, highlight = false) {
+      ctx.save();
+      if((dark||whiteGlass)&&highlight){ctx.shadowColor=whiteGlass?'#83a5d150':'#81aaff66';ctx.shadowBlur=whiteGlass?4:7;}
+      ctx.beginPath();ctx.arc(p[0],p[1],radius,0,Math.PI*2);ctx.fillStyle=dark&&highlight?'#a8c4ee':palette.route;ctx.fill();
+      ctx.restore();
+    }
+    function label(point, title, dx, dy) {
+      const p=project(mode==='top'?point.ground:point.world);if(!p)return;
+      const detailText=`${clock(point.sample.sec)} · ${point.sample.alt==null?'고도 미상':Number(point.alt.toFixed(2))+' m'}`,align=dx<0?'right':'left';
+      ctx.font=`600 12px ${font}`;const titleWidth=ctx.measureText(title).width;
+      ctx.font=`400 11px ${font}`;const textWidth=Math.max(titleWidth,ctx.measureText(detailText).width);
+      const x=clamp(p[0]+dx,align==='right'?textWidth+12:12,align==='right'?width-12:width-textWidth-12),y=clamp(p[1]+dy,60,height-65);
+      ctx.beginPath();ctx.moveTo(...p);ctx.lineTo(x+(dx<0?6:-6),y+8);ctx.strokeStyle=palette.leader;ctx.lineWidth=.55;ctx.stroke();
+      ctx.textAlign=align;ctx.textBaseline='bottom';ctx.fillStyle=palette.title;ctx.font=`600 12px ${font}`;ctx.fillText(title,x,y);
+      ctx.font=`400 11px ${font}`;ctx.fillStyle=palette.detail;ctx.textBaseline='top';ctx.fillText(detailText,x,y+5);
+    }
+    function updateCallouts(){
+      const inspector=host.closest('.flight-workbench')?.querySelector('.flight-inspector');
+      const right=width-(inspector?inspector.offsetWidth+42:12);
+      const position=(element,point,dx,dy,boxWidth,boxHeight)=>{
+        const p=point&&project(mode==='top'||point.sample.alt==null?point.ground:point.world);
+        element.hidden=!p||p[0]<0||p[0]>right||p[1]<0||p[1]>height;
+        if(element.hidden)return;
+        element.style.transform=`translate(${clamp(p[0]+dx,12,right-boxWidth)}px,${clamp(p[1]+dy,58,height-boxHeight-68)}px)`;
+      };
+      position(startLabel,first,whiteGlass?-106:-50,whiteGlass?-48:-29,whiteGlass?95:40,whiteGlass?43:25);
+      position(endLabel,last,14,13,whiteGlass?95:40,whiteGlass?43:25);
+      position(peakLabel,peak,14,whiteGlass?-52:-32,whiteGlass?100:56,whiteGlass?43:25);
+      position(resumeLabel,resume,14,14,whiteGlass?100:70,whiteGlass?43:25);
+      const selected=all.find(point=>point.sample===current);
+      if(!selected||milestones.includes(selected)){currentLabel.hidden=true;return;}
+      currentLabel.querySelector('time').textContent=clock(selected.sample.sec);
+      currentLabel.querySelector('span').textContent=`${selected.sample.alt==null?'고도 미상':Number(selected.alt.toFixed(2))+' m'}`;
+      position(currentLabel,selected,15,-41,133,30);
+    }
+    const eligibleMapLabel=layer=>!(/poi|housenumber|shield/.test(layer.id))&&(whiteGlass?/highway-name-major|label_(town|city)|water_name/.test(layer.id):!dark||/^label_(city|town|village)(_|$)/.test(layer.id));
+    function paint() {
+      if (disposed || !matrix || !ctx) return;
+      width=stage.clientWidth;height=stage.clientHeight;
+      const dpr=Math.min(devicePixelRatio||1,2);
+      if(overlay.width!==Math.round(width*dpr)||overlay.height!==Math.round(height*dpr)){
+        overlay.width=Math.round(width*dpr);overlay.height=Math.round(height*dpr);
+      }
+      ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
+      ctx.lineCap='round';ctx.lineJoin='round';
+      if(mode==='3d'&&groundEnabled){
+        if(!dark&&!whiteGlass)points.forEach(segment=>path(segment,true,palette.ground,.6,[2,5]));
+        heightPoints.forEach(p=>{const a=project(p.ground),b=project(p.world);if(!a||!b)return;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.strokeStyle=palette.height;ctx.lineWidth=.55;ctx.stroke();});
+      }
+      // A missing interval has no inferred connecting line.
+      points.forEach(segment=>path(segment,mode==='top',palette.route,whiteGlass?1.9:dark?1.75:1.35,evidence?[]:whiteGlass?[.1,4.4]:[]));
+      hits=all.map(point=>({point,p:project(mode==='top'||point.sample.alt==null?point.ground:point.world)})).filter(hit=>hit.p);
+      if(evidence)hits.forEach(hit=>dot(hit.p,1,false));
+      milestones.forEach(point=>{const p=project(mode==='top'?point.ground:point.world);if(p)dot(p,2.6,point===first);});
+      if(dark||whiteGlass)updateCallouts();
+      else {label(first,'이륙',-20,-35);label(last,'착륙',18,36);label(peak,'최고점',20,-36);if(resume)label(resume,'기록 재개',20,27);}
+      if(current){
+        const point=all.find(p=>p.sample===current),p=point&&project(mode==='top'||point.sample.alt==null?point.ground:point.world);
+        if(p){
+          const ground=project(point.ground);
+          if(mode==='3d'&&groundEnabled&&point.alt>0&&ground&&!heightPoints.includes(point)){ctx.beginPath();ctx.moveTo(...ground);ctx.lineTo(...p);ctx.strokeStyle=palette.height;ctx.lineWidth=.55;ctx.setLineDash(dark||whiteGlass?[]:[2,4]);ctx.stroke();ctx.setLineDash([]);}
+          ctx.beginPath();ctx.arc(...p,8,0,Math.PI*2);ctx.fillStyle=palette.cursorFill;ctx.fill();
+          ctx.beginPath();ctx.arc(...p,8,0,Math.PI*2);ctx.strokeStyle=palette.cursorRing;ctx.lineWidth=.5;ctx.stroke();
+          const segment=points.find(segment=>segment.includes(point)),index=segment.indexOf(point);
+          const adjacent=segment[index+1]||segment[index-1],q=adjacent?project(mode==='top'?adjacent.ground:adjacent.world):null;
+          const direction=q?Math.atan2((q[1]-p[1])*(index===segment.length-1?-1:1),(q[0]-p[0])*(index===segment.length-1?-1:1))+Math.PI/2:0;
+          ctx.save();ctx.translate(...p);ctx.rotate(direction);ctx.beginPath();ctx.moveTo(0,-5.5);ctx.lineTo(3.5,4);ctx.lineTo(0,2);ctx.lineTo(-3.5,4);ctx.closePath();ctx.fillStyle=palette.cursor;if(dark||whiteGlass){ctx.shadowColor=whiteGlass?'#83a5d150':'#81aaff66';ctx.shadowBlur=whiteGlass?4:7;}ctx.fill();ctx.restore();
+          if(!dark&&!whiteGlass&&!milestones.includes(point))label(point,'선택 시점',18,-35);
+        }
+      }
+      compass.querySelector('i').style.transform=`rotate(${-map.getBearing()}deg)`;
+    }
+    try {
+      map = new maplibregl.Map({container:stage.querySelector('.fm-base-map'),
+        style:'neutral-map-style.json',center:bounds.getCenter(),
+        zoom:17.1,pitch:55,bearing:-28,maxPitch:75,attributionControl:false,renderWorldCopies:false});
+    } catch { fail(); return {cursor(){},view(){},adjust(){},labels(){},ground(){},remove(){}}; }
+    map.addControl(new maplibregl.AttributionControl({compact:true}),whiteGlass?'bottom-right':'top-left');
+    map.dragPan.disable();map.dragRotate.disable();map.doubleClickZoom.disable();
+    const canvas=map.getCanvas();canvas.setAttribute('aria-label','비행 지도. 왼쪽 드래그로 회전, 휠 버튼 드래그로 이동, 휠 스크롤로 확대·축소, 궤적 점을 누르면 기록을 표시합니다.');
+    loadingTimeout=setTimeout(()=>{if(!loaded&&!disposed)fail();},6000);
+    map.on('load',()=>{
+      if(disposed)return;
+      loaded=true;clearTimeout(loadingTimeout);status.hidden=!offline;
+      if(whiteGlass){
+        map.getStyle().layers.forEach(layer=>{
+          const id=layer.id;
+          if(layer.type==='background')map.setPaintProperty(id,'background-color','#f1f3f4');
+          if(layer.type==='fill'){
+            const color=/water/.test(id)?'#dce5ed':/park|wood/.test(id)?'#e8ece9':/building/.test(id)?'#e2e6e8':'#f1f3f4';
+            map.setPaintProperty(id,'fill-color',color);
+            map.setPaintProperty(id,'fill-opacity',/building/.test(id)?.55:1);
+            if(layer.paint?.['fill-outline-color'])map.setPaintProperty(id,'fill-outline-color',color);
+          }
+          if(layer.type==='line'){
+            if(/casing|railway|boundary|aeroway/.test(id)){map.setLayoutProperty(id,'visibility','none');return;}
+            const major=/major|motorway/.test(id);
+            map.setPaintProperty(id,'line-color',/water/.test(id)?'#dce5ed':major?'#ffffff':'#fafbfc');
+            map.setPaintProperty(id,'line-opacity',major?.85:.6);
+          }
+        });
+      }
+      if(dark){
+        map.getStyle().layers.forEach(layer=>{
+          const id=layer.id;
+          if(layer.type==='background')map.setPaintProperty(id,'background-color','#30373b');
+          if(layer.type==='fill'){
+            const color=/water/.test(id)?'#293337':/park|wood/.test(id)?'#2e3636':/building/.test(id)?'#353d41':'#30373b';
+            map.setPaintProperty(id,'fill-color',color);
+            if(/building/.test(id))map.setPaintProperty(id,'fill-opacity',.4);
+            if(layer.paint?.['fill-outline-color'])map.setPaintProperty(id,'fill-outline-color',color);
+          }
+          if(layer.type==='line'){
+            if(/casing|railway|boundary|aeroway/.test(id)){map.setLayoutProperty(id,'visibility','none');return;}
+            const major=/major|motorway/.test(id);
+            map.setPaintProperty(id,'line-color',major?'#59656e':'#47545c');
+            map.setPaintProperty(id,'line-opacity',major?.4:.24);
+            map.setPaintProperty(id,'line-width',major?1.2:.65);
+          }
+        });
+      }
+      // Keep map labels subordinate to the flight path.
+      map.getStyle().layers.filter(layer=>layer.type==='symbol').forEach(layer=>{
+        if(!eligibleMapLabel(layer))map.setLayoutProperty(layer.id,'visibility','none');
+        else {map.setLayoutProperty(layer.id,'visibility',labelsEnabled?'visible':'none');map.setPaintProperty(layer.id,'text-opacity',whiteGlass?.66:dark?.4:.7);map.setPaintProperty(layer.id,'text-color',whiteGlass?'#a0a9b1':dark?'#86939c':'#888888');if(dark||whiteGlass)map.setPaintProperty(layer.id,'text-halo-width',0);}
+      });
+      map.addLayer({id:'cerberus-elevated-route',type:'custom',renderingMode:'3d',render(gl,args){matrix=args.defaultProjectionData.mainMatrix;paint();}});
+      fit(false);
+      const attribution=stage.querySelector('details.maplibregl-ctrl-attrib');
+      if(attribution){
+        attribution.open=false;
+        attribution.classList.remove('maplibregl-compact-show');
+        const toggle=attribution.querySelector('summary');
+        toggle.setAttribute('aria-label','지도 저작권 정보');
+        toggle.title='지도 저작권 정보';
+      }
+    });
+    map.on('error',()=>{if(!loaded)fail();});
+    map.on('move',paint);
+    compass.onclick=()=>map.easeTo({bearing:0,duration:350});
+    // Suppress browser autoscroll while the wheel button pans the map.
+    canvas.addEventListener('mousedown',event=>{if(event.button===1)event.preventDefault();});
+    const finishDrag=event=>{
+      drag=null;canvas.style.cursor='';
+      if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
+    };
+    canvas.addEventListener('pointerdown',event=>{
+      if(event.button!==0&&event.button!==1)return;
+      drag={button:event.button,x:event.clientX,y:event.clientY,lastX:event.clientX,lastY:event.clientY,bearing:map.getBearing(),pitch:map.getPitch(),moved:false};
+      if(event.button===1){event.preventDefault();canvas.style.cursor='grabbing';}
+      if(mode==='3d'||event.button===1)canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener('pointermove',event=>{
+      if(!drag)return;const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
+      if(Math.hypot(dx,dy)>4)drag.moved=true;
+      if(drag.button===1){
+        event.preventDefault();
+        map.panBy([drag.lastX-event.clientX,drag.lastY-event.clientY],{duration:0});
+        drag.lastX=event.clientX;drag.lastY=event.clientY;
+      }else if(mode==='3d'&&drag.moved)map.jumpTo({bearing:drag.bearing+dx*.3,pitch:clamp(drag.pitch-dy*.22,12,75)});
+    });
+    canvas.addEventListener('pointerup',event=>{
+      if(drag?.button===0&&!drag.moved){const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
+        const nearest=hits.map(hit=>({...hit,distance:Math.hypot(hit.p[0]-x,hit.p[1]-y)})).sort((a,b)=>a.distance-b.distance)[0];
+        if(nearest?.distance<17)onSelect(nearest.point.sample.sec);
+      }finishDrag(event);
+    });
+    canvas.addEventListener('pointercancel',finishDrag);
+    canvas.addEventListener('lostpointercapture',()=>{drag=null;canvas.style.cursor='';});
+    canvas.addEventListener('keydown',event=>{
+      if(mode!=='3d'||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key))return;
+      event.preventDefault();event.stopImmediatePropagation();
+      if(event.key==='Home')fit();else map.jumpTo({bearing:map.getBearing()+(event.key==='ArrowRight'?8:event.key==='ArrowLeft'?-8:0),pitch:clamp(map.getPitch()+(event.key==='ArrowUp'?5:event.key==='ArrowDown'?-5:0),12,75)});
+    },true);
+    const observer=new ResizeObserver(()=>{if(!disposed){map.resize();paint();}});observer.observe(stage);
+    const fontReady=()=>{if(!disposed)paint();};document.fonts?.ready.then(fontReady);
+    return {
+      cursor(sample){current=sample;paint();},
+      view(next){mode=next==='top'?'top':'3d';if(mode==='top')map.dragPan.enable();else map.dragPan.disable();fit();},
+      adjust(action){if(action==='fit')fit();else map.zoomTo(map.getZoom()+(action==='in'?.5:-.5),{duration:250});},
+      labels(enabled){labelsEnabled=enabled;if(loaded)map.getStyle().layers.filter(layer=>layer.type==='symbol'&&eligibleMapLabel(layer)).forEach(layer=>map.setLayoutProperty(layer.id,'visibility',enabled?'visible':'none'));},
+      ground(enabled){groundEnabled=enabled;paint();},
+      remove(){disposed=true;clearTimeout(loadingTimeout);observer.disconnect();map.remove();}
+    };
+  }
+  window.NavigationMap = {create};
+})();

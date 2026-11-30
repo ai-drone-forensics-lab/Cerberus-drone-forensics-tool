@@ -1,0 +1,142 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using Cerberus.Desktop.Infrastructure;
+using Cerberus.Desktop.Services;
+
+namespace Cerberus.Desktop.ViewModels;
+
+public sealed class ManufacturerOption(string name, params string[] models) : ObservableObject
+{
+    public string Name { get; } = name;
+    public string[] Models { get; } = models;
+    public string Caption => string.Join(" · ", Models);
+    private bool selected;
+    public bool IsSelected { get => selected; set => Set(ref selected, value); }
+}
+
+public sealed class EvidenceSource(string key, string label) : ObservableObject
+{
+    public string Key { get; } = key;
+    public string Label { get; } = label;
+    private string? path;
+    public string? Path
+    {
+        get => path;
+        set { if (Set(ref path, value)) { Changed(nameof(DisplayName)); Changed(nameof(HasPath)); } }
+    }
+    public string DisplayName => Path is null ? "폴더 선택" : new DirectoryInfo(Path).Name;
+    public bool HasPath => Path is not null;
+}
+
+// A desktop-only selection snapshot; this is not an engine API contract.
+public sealed record EvidenceIntakeSelection(string Manufacturer, string Model,
+    IReadOnlyDictionary<string, string> SourceFolders, IReadOnlyList<string> FlightRecords, string WorkspaceParent);
+
+public sealed class EvidenceIntakeViewModel : ObservableObject
+{
+    private readonly IIntakeDialogs dialogs;
+    public EvidenceIntakeViewModel(IIntakeDialogs dialogs)
+    {
+        this.dialogs = dialogs;
+        foreach (var source in Sources)
+            source.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EvidenceSource.Path)) UpdateSummary(); };
+        SelectManufacturer = new(p => ChooseManufacturer((ManufacturerOption)p!));
+        SelectStep = new(p => { Step = Convert.ToInt32(p); Notice = ""; });
+        Next = new(_ => Advance());
+        Previous = new(_ => { Step = Math.Max(0, Step - 1); Notice = ""; });
+        PickSource = new(p => ChooseFolder((EvidenceSource)p!));
+        RemoveSource = new(p => { ((EvidenceSource)p!).Path = null; UpdateSummary(); });
+        PickWorkspace = new(_ => { var path = dialogs.PickFolder("작업 사본을 저장할 폴더 선택"); if (path is not null) WorkspacePath = path; });
+        PickFlightRecords = new(_ =>
+        {
+            var paths = dialogs.PickFlightRecords();
+            if (paths.Length == 0) return;
+            flightRecords = paths;
+            Changed(nameof(FlightRecordCaption)); UpdateSummary();
+        });
+        Demo = new(_ => DemoRequested?.Invoke());
+    }
+
+    public ObservableCollection<ManufacturerOption> Manufacturers { get; } =
+    [new("HOVERAir", "X1 Pro"), new("DJI", "Neo", "Neo 2", "Mavic Air 2"), new("Potensic", "ATOM 2"), new("FIMI", "X8 SE")];
+    public ObservableCollection<string> Models { get; } = ["기종 선택"];
+    public ObservableCollection<EvidenceSource> Sources { get; } =
+    [new("aircraft", "기체"), new("android", "Android"), new("ios", "iOS")];
+    private ManufacturerOption? manufacturer;
+    private string selectedModel = "기종 선택", notice = "", workspacePath = "";
+    private string[] flightRecords = [];
+    private int step;
+    public int Step { get => step; set { if (Set(ref step, value)) { Changed(nameof(IsPluginStep)); Changed(nameof(IsSourceStep)); Changed(nameof(IsWorkspaceStep)); Changed(nameof(NextLabel)); } } }
+    public bool IsPluginStep => Step == 0;
+    public bool IsSourceStep => Step == 1;
+    public bool IsWorkspaceStep => Step == 2;
+    public bool HasManufacturer => manufacturer is not null;
+    public bool IsDji => manufacturer?.Name == "DJI";
+    public string SelectedModel { get => selectedModel; set { if (Set(ref selectedModel, value)) UpdateSummary(); } }
+    public string Notice { get => notice; set => Set(ref notice, value); }
+    public string WorkspacePath { get => workspacePath; set { if (Set(ref workspacePath, value)) { PreparedSelection = null; Changed(nameof(WorkspaceCaption)); } } }
+    public string WorkspaceCaption => WorkspacePath.Length == 0 ? "작업 사본을 저장할 폴더 선택" : WorkspacePath;
+    public string PluginCaption => HasManufacturer && SelectedModel != "기종 선택" ? $"{manufacturer!.Name} {SelectedModel}" : "선택 전";
+    public string SourceCaption => $"{Sources.Count(s => s.HasPath)}개 폴더" + (IsDji && flightRecords.Length > 0 ? $" · FlightRecord {flightRecords.Length}개" : "");
+    public string FlightRecordCaption => flightRecords.Length == 0 ? "FlightRecord 파일을 개별적으로 등록하세요." : string.Join(", ", flightRecords.Select(Path.GetFileName));
+    public string NextLabel => IsWorkspaceStep ? "사건 분석 시작" : "다음";
+    public EvidenceIntakeSelection? PreparedSelection { get; private set; }
+    public event Action? DemoRequested;
+    public event Action<EvidenceIntakeSelection>? SelectionPrepared;
+    public RelayCommand SelectManufacturer { get; }
+    public RelayCommand SelectStep { get; }
+    public RelayCommand Next { get; }
+    public RelayCommand Previous { get; }
+    public RelayCommand PickSource { get; }
+    public RelayCommand RemoveSource { get; }
+    public RelayCommand PickWorkspace { get; }
+    public RelayCommand PickFlightRecords { get; }
+    public RelayCommand Demo { get; }
+
+    private void ChooseManufacturer(ManufacturerOption option)
+    {
+        if (manufacturer == option) return;
+        manufacturer = option;
+        foreach (var item in Manufacturers) item.IsSelected = item == option;
+        Models.Clear(); Models.Add("기종 선택");
+        foreach (var model in option.Models) Models.Add(model);
+        SelectedModel = "기종 선택";
+        if (!IsDji) flightRecords = [];
+        PreparedSelection = null;
+        Notice = "";
+        Changed(nameof(HasManufacturer)); Changed(nameof(IsDji)); Changed(nameof(FlightRecordCaption));
+        UpdateSummary();
+    }
+    private void ChooseFolder(EvidenceSource source)
+    {
+        var path = dialogs.PickFolder($"{source.Label} 증거 폴더 선택");
+        if (path is null) return;
+        source.Path = path; Notice = ""; UpdateSummary();
+    }
+    private void UpdateSummary() { PreparedSelection = null; Changed(nameof(PluginCaption)); Changed(nameof(SourceCaption)); }
+    private void Advance()
+    {
+        if (!HasManufacturer || SelectedModel == "기종 선택" || !Models.Contains(SelectedModel))
+        { Step = 0; Notice = "제조사와 기종을 선택하세요."; return; }
+        if (Step == 0) { Step = 1; Notice = ""; UpdateSummary(); return; }
+        if (!Sources.Any(s => s.HasPath) && (!IsDji || flightRecords.Length == 0))
+        { Step = 1; Notice = "증거 폴더 또는 FlightRecord 파일을 선택하세요."; return; }
+        if (Sources.Any(s => s.Path is not null && !Directory.Exists(s.Path)) || (IsDji && flightRecords.Any(p => !File.Exists(p))))
+        { Step = 1; Notice = "선택한 증거 경로에 접근할 수 없습니다. 다시 선택하세요."; return; }
+        if (Step == 1) { Step = 2; Notice = ""; UpdateSummary(); return; }
+        if (!Directory.Exists(WorkspacePath)) { Notice = "작업 사본을 저장할 폴더를 선택하세요."; return; }
+        if (Sources.Any(s => s.Path is not null && Overlaps(s.Path, WorkspacePath)))
+        { Notice = "증거 폴더와 겹치지 않는 작업 폴더를 선택하세요."; return; }
+        PreparedSelection = new(manufacturer!.Name, SelectedModel,
+            Sources.Where(s => s.HasPath).ToDictionary(s => s.Key, s => s.Path!),
+            IsDji ? flightRecords.ToArray() : [], WorkspacePath);
+        Notice = "등록 준비 완료 · 엔진 연결 대기";
+        SelectionPrepared?.Invoke(PreparedSelection);
+    }
+    private static bool Overlaps(string a, string b)
+    {
+        static string Canonical(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar;
+        a = Canonical(a); b = Canonical(b);
+        return a.StartsWith(b, StringComparison.OrdinalIgnoreCase) || b.StartsWith(a, StringComparison.OrdinalIgnoreCase);
+    }
+}

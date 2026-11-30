@@ -1,0 +1,161 @@
+# CERBERUS WPF 팀 테스트 안내
+
+## 포함 범위
+
+- `src/Cerberus.Desktop`: 증거 등록, 실제 단계별 진행 화면, 대시보드, 파일 탐색기/DB·원문·HEX 뷰어, 사건 타임라인, 비행 궤적, 기록 연결도.
+- `src/Cerberus.EngineClient`: Python 자식 프로세스 실행·종료, NDJSON 진행 이벤트와 결과 수신. 현재 HTTP/job polling 구현이 아닙니다.
+- `eng/desktop_bridge.py`: 외부 엔진의 기존 Python 인터페이스를 호출하는 내부 어댑터.
+- `src/Cerberus.Contracts`: 기존 자리 유지. 승인되지 않은 계약이나 생성 DTO를 임의로 추가하지 않습니다.
+- `Assets`: WPF가 실제 사용하는 글꼴·배경·MapLibre·합성 데모와 라이선스/출처. 원래 웹 UI는 수정하지 않습니다.
+
+## 실행 환경
+
+Windows 10 build 19041 이상 또는 Windows 11, **.NET 10 SDK**, **Microsoft Edge WebView2 Runtime**이 필요합니다.
+지도는 WPF 안의 WebView2/MapLibre로 표시합니다. 온라인 배경 지도·위성·지형 자원은 네트워크가 필요합니다.
+분석 DB 조회와 WPF 화면은 Python 없이 열 수 있습니다. NuGet restore에는 인터넷이 필요합니다.
+
+```powershell
+git switch feat/wpf-team-testing
+dotnet build Cerberus.slnx
+./eng/run-desktop.ps1
+```
+
+등록 화면의 작은 오른쪽 화살표는 **합성 데모**입니다. 실제 데이터 테스트 결과와 혼동하지 마세요.
+이미 분석된 결과는 왼쪽 아래 `분석 결과 열기`에서 Analysis DB/JSON을 선택하거나 아래 명령으로 엽니다.
+
+## 내 분석 폴더 또는 DB 열기
+
+가장 간단한 배치:
+
+```text
+D:/my-case/
+  analysis.sqlite3
+  common.sqlite3
+```
+
+```powershell
+./eng/run-desktop.ps1 -OpenAnalysis 'D:/my-case'
+./eng/run-desktop.ps1 -OpenAnalysis 'D:/my-case/analysis.sqlite3' -Page timeline
+```
+
+폴더 또는 DB 입력은 가장 최근의 **완료된 analysis_run**을 선택하고,
+기종은 실제 `flight_session.model`에서 읽습니다. 데이터가 없으면 예시를 채우지 않습니다.
+현재 지원은 **Analysis SQLite user_version=5** 및 UI가 사용하는 `norm_record`,
+`flight_session`, `event`, `action`, `session_link`, `identity_obs` 등과 호환되는 스키마입니다.
+**다른 형식의 임의 DB는 지원하지 않습니다.** Common은 해당 Analysis가 실제 입력으로 사용한 파일이어야 합니다.
+SHA-256, 완료 상태, 엔진 버전, 실행별 집계를 확인하며 입력 DB를 수정하거나 마이그레이션하지 않습니다.
+대용량 Common 파일의 해시 검증은 시간이 걸릴 수 있습니다.
+
+파일들이 별도 위치에 있거나 특정 실행을 선택하려면 다음 JSON을 직접 만드세요.
+실제 파일의 해시는 `(Get-FileHash -Algorithm SHA256 '파일경로').Hash`로 구할 수 있습니다.
+
+```json
+{
+  "commonDatabase": "common.sqlite3",
+  "analysisDatabase": "analysis.sqlite3",
+  "analysisRunId": 1,
+  "commonSha256": "<실제 Common SHA-256 64자리>",
+  "analysisSha256": "<실제 Analysis SHA-256 64자리>",
+  "engineVersion": "<analysis_run.engine_version 값>",
+  "manufacturer": "HOVERAir",
+  "model": "X1 Pro",
+  "provenance": "팀원이 생성한 분석 결과",
+  "sourceFolders": {
+    "aircraft": "evidence/aircraft",
+    "android": "evidence/android",
+    "ios": "evidence/ios"
+  }
+}
+```
+
+`external-analysis.json`으로 저장합니다. 파일 경로는 JSON 기준 상대 경로나 절대 경로가 가능합니다.
+`sourceFolders`는 선택 사항입니다. 실제로 가진 출처만 넣으세요. `selectedSessionId`로 특정 궤적 세션을 선택할 수도 있습니다.
+
+```powershell
+./eng/run-desktop.ps1 -OpenAnalysis 'D:/my-case/external-analysis.json' -Page analysis
+```
+
+DB만 열면 파일 탐색기는 비어 있는 것이 정상입니다. 증거 폴더가 DB 안에 포함되어 있는 것은 아닙니다.
+`sourceFolders`를 지정하면 탐색기·원문 보기가 연결됩니다. 해당 폴더는 사용자가 선택한 로컬 경로이며
+DB와의 관계를 자동 인증하거나 증거 수집·해시 등록을 소급 수행하지 않습니다.
+DB의 논리 경로와 폴더 구조가 다르면 원문 링크가 해석되지 않을 수 있습니다.
+
+## 내 증거 폴더로 처음부터 분석
+
+**이 UI PR은 엔진 전체 구현을 포함하지 않습니다.** `main`의 엔진 골격만으로 새 분석을 실행할 수는 없습니다.
+엔진 담당자가 제공한 완성된 체크아웃과 그 체크아웃의 의존성이 설치된 Python 환경을 준비하세요.
+기존 엔진/DB 변경을 이 PR에 섞지 않습니다. Python 버전은 엔진의 `pyproject.toml`을 따릅니다
+(현재 로컬 HOVER 검증 환경은 Python 3.14).
+
+```powershell
+./eng/configure-desktop.ps1 `
+  -Python 'D:/engine/engine/.venv/Scripts/python.exe' `
+  -EngineRoot 'D:/engine'
+```
+
+Analysis 구현을 별도 체크아웃에서 제공받았다면 `-AnalysisRoot 'D:/analysis-engine'`을 추가합니다.
+원래 엔진에 analysis runner가 이미 있으면 같은 root를 사용해야 합니다.
+PR #159는 `develop` 기반이고 #160은 #154 위에 쌓인 별도 PR입니다. 아직 원격 merge 전이므로
+#160만 체크아웃하면 #159까지 들어 있다고 가정하지 마세요. 엔진 담당자가 #153/#154/#159/#160을
+통합·검증한 작업 트리를 `EngineRoot`로 사용하거나, 승인된 순서대로 본인의 엔진 작업 브랜치에
+merge한 뒤 엔진 테스트를 실행하세요. 이 UI PR은 엔진 PR을 merge하지 않습니다.
+이번 검증은 공개 #159 `8897a897`·#160 `47d52050`이 들어 있는 로컬 통합 트리를 사용했습니다.
+
+설정은 Git에서 제외되는 `.local/desktop-engine.json`에 저장되고, 기존 설정은 백업합니다.
+`CERBERUS_ENGINE_CONFIG`로 다른 설정 파일을 지정할 수 있습니다.
+
+필요한 엔진 인터페이스:
+
+- `CaseSession`, `EvidenceInput/open_inputs`, `PluginRegistry`, detection/prepared parsing targets.
+- 공개 PR #159·#160 기준의 `plugins/hover_x1_pro/{parsing,mapping,normalization,loading}` 구조. Desktop 어댑터가 공개 mapping/normalization/CommonStore를 호출합니다. 파싱과 매핑은 스트리밍으로 겹치며 첫 매핑 기록 수신 시 Mapping 단계를 보고합니다.
+- 이전 로컬 확장 구조도 지원하며, 이 구조의 pipeline에는 progress 콜백이 필요합니다.
+- `cerberus_engine.analysis.runner.run_analysis` 및 완료된 schema 5 Analysis DB.
+- 엔진 체크아웃의 plugins 및 DB migrations, 해당 엔진의 Python 의존성.
+
+현재 새 증거 분석 브리지는 **HOVERAir X1 Pro**의 전체 workflow만 지원합니다.
+다른 제조사 선택은 UI에 존재해도 실행 시 지원 불가로 명확하게 실패합니다.
+다른 기종은 현재 호환 Common/Analysis DB를 열어 결과 표시를 테스트하세요.
+누락된 엔진 기능을 가짜 진행률로 대체하지 않습니다. 공개 PR 구조는 자체 progress 콜백을 요구하지 않습니다.
+
+앱에서 제조사/기종 → 실제 기체·Android·iOS 폴더 → 증거와 분리된 작업 공간을 선택하고
+`사건 분석 시작`을 누릅니다. 탐지부터 Analysis DB 검증까지 완료되어야 대시보드로 이동합니다.
+`#`, `?`, `%`가 없는 작업 공간 경로를 사용하세요(현행 엔진의 SQLite URI 제한).
+원본 입력을 덮어쓰지 않으며 새로운 `CERBERUS_<시각>_<난수>/case`에 저장합니다.
+오류는 진행 화면과 `_desktop/engine.log`에서 확인합니다. 앱 종료는 자식 프로세스를 취소합니다.
+
+## 화면에서 확인할 내용
+
+1. 실제 입력 출처와 기종, 기간·집계가 자신의 데이터와 일치하는지 확인합니다.
+2. 타임라인은 UTC가 확정된 의미 있는 사건 관측만 표시합니다. 내부 getter·JSON 응답은 메인 카드에서 제외합니다.
+3. 요청 응답 기록을 수락·실행 성공으로 단정하지 않습니다. 원래 원문과 연결 보류는 상세 근거에 남습니다.
+4. 궤적은 선택된 실제 위치 표본과 분절 경계를 보존합니다. 공백을 임의로 연결하지 않고 상대시계에 UTC를 생성하지 않습니다.
+5. 기록 연결도의 출처 간 선은 실제 엔진 근거를 사용합니다. 자료가 없는 iOS 행동이나 요청/실행 관계를 생성하지 않습니다.
+6. DB만 열었을 때는 파일 집계가 미등록이고, 폴더를 지정한 경우 실제 파일 탐색과 DB/원문/HEX를 확인합니다.
+
+## 자동 검증
+
+```powershell
+./eng/run-desktop.ps1 -Check
+dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-portability
+```
+
+기본 smoke는 합성 입력으로 등록·탐색·글꼴·컨트롤·레이아웃 등을 검증합니다.
+portability 검증은 작은 임시 DB로 폴더/DB/상대경로 JSON 열기, 실행별 집계,
+해시 오류·미완료 실행·스키마 불일치·Common 누락 거부와 읽기 전용 동작을 검증합니다.
+`--verify-narrative`, `--verify-connections`, `--verify-track-ui` 등은 개발 중 HOVER 보고서용
+세션 번호와 기대값을 사용하는 선택적 회귀 검사이므로 임의의 팀원 DB에는 적용하지 마세요.
+실제 엔진 e2e는 완성된 엔진 설정 및 `CERBERUS_TEST_SOURCE`가 있을 때만 `--engine-integration`으로 실행합니다.
+Python 브리지 통합 검사는 `CERBERUS_ENGINE_CONFIG`를 설정한 뒤 해당 엔진 Python으로
+`tests/desktop/test_desktop_bridge.py -v`를 실행합니다. 작은 합성 iOS/Android 입력을 실제 엔진에 넣어
+완료·진행 단계·다중 출처 Common 추가·원본 보존·실패 처리를 검증합니다.
+
+## 배포용 빌드
+
+```powershell
+dotnet publish src/Cerberus.Desktop -c Release -r win-x64 --self-contained true -o .local/publish
+```
+
+배포할 때는 EXE 하나만 복사하지 말고 publish 폴더 전체를 전달하세요. 지도/글꼴/합성 fixture 등 자원이 필요합니다.
+WebView2 Runtime은 별도로 설치되어 있어야 합니다. DB 조회만 할 때 엔진은 필요하지 않습니다.
+새 분석도 실행하려면 UI 저장소에서 실행하거나 `CERBERUS_REPOSITORY`를 `eng/desktop_bridge.py`가 있는
+UI 체크아웃으로 지정하고 엔진 설정을 제공하세요. 개발자 PC의 절대 경로나 DB는 코드에 포함하지 않습니다.

@@ -1,0 +1,160 @@
+using System.IO;
+using System.ComponentModel;
+using System.Text.Json;
+using Cerberus.EngineClient;
+using Cerberus.Desktop.Services;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Cerberus.Desktop.ViewModels;
+
+namespace Cerberus.Desktop.Views;
+
+public partial class DashboardView : UserControl
+{
+    private Task? initialization;
+    private bool disposed;
+    private WebView2? fallback;
+    private Rect? previousClip;
+    private CoreWebView2? Core => fallback?.CoreWebView2 ?? Gallery.CoreWebView2;
+    private readonly TaskCompletionSource<bool> navigationReady = new();
+    private const string GalleryUrl = "https://cerberus-assets.example/Maps/gallery.html?ui=glass-engine-20261130-4";
+    private int galleryVersion;
+    private DashboardViewModel? observed;
+    public event Action<string>? SelectedFlightChanged;
+    public DashboardView()
+    {
+        InitializeComponent();
+        Gallery.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 233, 234, 237);
+        DataContextChanged += (_, _) => { if (observed is not null) observed.PropertyChanged -= DashboardChanged; observed = DataContext as DashboardViewModel; if (observed is not null) observed.PropertyChanged += DashboardChanged; };
+        IsVisibleChanged += async (_, _) =>
+        {
+            if (IsVisible && DataContext is DashboardViewModel { HasGallery: true })
+                await RefreshGallery();
+        };
+    }
+    private async void DashboardChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(DashboardViewModel.Presentation) or nameof(DashboardViewModel.IsDemo))
+            if (IsVisible && observed?.HasGallery == true) await RefreshGallery();
+    }
+    public async Task RefreshGallery()
+    {
+        var version = ++galleryVersion; var model = DataContext as DashboardViewModel;
+        await EnsureGallery();
+        if (!await navigationReady.Task || disposed || Core is null || model is null || version != galleryVersion) return;
+        await Core.ExecuteScriptAsync(model.Presentation is { } data
+            ? "window.setFlightCards?.(" + JsonSerializer.Serialize(data.Flights, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(model.SelectedFlight?.Id) + ")"
+            : "window.restoreDemoCards?.()");
+    }
+    private void HeroSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        HeroClip.Rect = new Rect(new Point(), e.NewSize);
+        FlightMetrics.Width = Math.Min(300, e.NewSize.Width * .51);
+        HeroImage.Width = e.NewSize.Width * 1.45;
+        HeroImage.HorizontalAlignment = HorizontalAlignment.Left;
+        HeroImage.Margin = new Thickness(-e.NewSize.Width * .22, 0, 0, -35);
+        HeroImage.VerticalAlignment = VerticalAlignment.Bottom;
+    }
+    public Task EnsureGallery() => initialization ??= InitializeGallery();
+    public event Action<string>? FlightSelected;
+    public void SetPage(UIElement? content, string page)
+    {
+        DashboardScroll.Visibility = content is null ? Visibility.Visible : Visibility.Collapsed;
+        PageHost.Content = content; PageHost.Visibility = content is null ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var (button, route) in new[] { (NavDashboard, "dashboard"), (NavFiles, "files"), (NavTimeline, "timeline"), (NavFlight, "flight"), (NavAnalysis, "analysis") })
+        {
+            button.Background = route == page ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(173, 229, 232, 235)) : System.Windows.Media.Brushes.Transparent;
+            button.FontWeight = route == page ? FontWeights.Bold : FontWeights.Normal;
+        }
+    }
+    public void ScrollToTop() => DashboardScroll.ScrollToTop();
+    private async Task InitializeGallery()
+    {
+        try
+        {
+            // Only bundled UI assets are mapped. Evidence folders are never exposed.
+            var profile = Path.Combine(Path.GetTempPath(), "Cerberus.Desktop", "DashboardWebView2");
+            var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+            if (disposed) return;
+            // Use an HWND browser: composition templates can fail during WPF layout on remote desktops.
+            fallback = Gallery;
+            fallback.LayoutUpdated += (_, _) => ClipNativeGallery();
+            DashboardScroll.ScrollChanged += (_, _) => ClipNativeGallery();
+            await Gallery.EnsureCoreWebView2Async(environment);
+            if (disposed) return;
+            var core = Core!;
+            core.SetVirtualHostNameToFolderMapping("cerberus-assets.example",
+                Path.Combine(AppContext.BaseDirectory, "Assets"), CoreWebView2HostResourceAccessKind.DenyCors);
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
+            core.WebMessageReceived += (_, e) =>
+            {
+                if (e.Source != GalleryUrl) return;
+                try
+                {
+                    using var message = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
+                    var type = message.RootElement.GetProperty("type").GetString();
+                    var id = message.RootElement.GetProperty("id").GetString();
+                    var model = DataContext as DashboardViewModel;
+                    var valid = model?.Presentation is { } data ? data.Flights.Any(c => c.Id == id) : model?.IsDemo == true && JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Maps", "cards.json"))).RootElement.EnumerateArray().Any(c => c.GetProperty("id").GetString() == id);
+                    if (valid && type == "flight") FlightSelected?.Invoke(id!);
+                    else if (valid && type == "selectFlight") SelectedFlightChanged?.Invoke(id!);
+                }
+                catch (Exception ex) when (ex is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException) { }
+            };
+            core.NewWindowRequested += (_, e) => e.Handled = true;
+            core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+            core.DownloadStarting += (_, e) => e.Cancel = true;
+            core.NavigationStarting += (_, e) => e.Cancel = e.Uri != GalleryUrl;
+            core.NavigationCompleted += (_, e) =>
+            {
+                if (!e.IsSuccess) MapStatus.Text = "지도 미리보기를 불러오지 못했습니다.";
+                else MapStatus.Visibility = Visibility.Collapsed;
+                navigationReady.TrySetResult(e.IsSuccess);
+            };
+            core.Navigate(GalleryUrl);
+        }
+        catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or COMException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            MapStatus.Text = "지도 미리보기를 불러오지 못했습니다. WebView2 Runtime을 확인하세요.";
+            Gallery.Visibility = Visibility.Collapsed;
+            if (fallback is not null) fallback.Visibility = Visibility.Collapsed;
+            navigationReady.TrySetResult(false);
+        }
+    }
+    public async Task OpenEvidenceFlight()
+    {
+        await EnsureGallery();
+        if (await navigationReady.Task && !disposed && Core is not null)
+            await Core.ExecuteScriptAsync("window.openEvidenceFlight?.()");
+    }
+    public void Dispose()
+    {
+        disposed = true;
+        navigationReady.TrySetResult(false);
+        Gallery.Dispose();
+        if (!ReferenceEquals(fallback, Gallery)) fallback?.Dispose();
+    }
+    private void ClipNativeGallery()
+    {
+        if (fallback is null || fallback.Handle == IntPtr.Zero || !fallback.IsVisible || disposed) return;
+        var topLeft = fallback.TranslatePoint(new Point(), DashboardScroll);
+        var visible = Rect.Intersect(new Rect(topLeft, fallback.RenderSize),
+            new Rect(0, 0, DashboardScroll.ViewportWidth, DashboardScroll.ViewportHeight));
+        var clip = visible.IsEmpty ? new Rect() : new Rect(visible.X - topLeft.X, visible.Y - topLeft.Y, visible.Width, visible.Height);
+        if (previousClip == clip) return;
+        previousClip = clip;
+        var matrix = System.Windows.Media.VisualTreeHelper.GetDpi(fallback);
+        var region = CreateRectRgn((int)Math.Floor(clip.Left * matrix.DpiScaleX), (int)Math.Floor(clip.Top * matrix.DpiScaleY),
+            (int)Math.Ceiling(clip.Right * matrix.DpiScaleX), (int)Math.Ceiling(clip.Bottom * matrix.DpiScaleY));
+        if (SetWindowRgn(fallback.Handle, region, true) == 0) DeleteObject(region);
+    }
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("user32.dll")] private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
+    [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteObject(IntPtr value);
+}
