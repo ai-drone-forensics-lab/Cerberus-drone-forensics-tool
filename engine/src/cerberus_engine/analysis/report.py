@@ -1,6 +1,6 @@
 """Export a completed analysis as an observation report, without making incident verdicts.
 
-    python -m cerberus_engine.analysis.report --analysis result.sqlite3 
+    python -m cerberus_engine.analysis.report --analysis result.sqlite3
         --json observations.json --markdown observations.md --timezone Asia/Seoul
 
 The report reads schema 7 in one read-only snapshot. It preserves the run, source
