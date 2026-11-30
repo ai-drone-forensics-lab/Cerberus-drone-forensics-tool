@@ -1,6 +1,6 @@
 # Assessments: what the observations of a session establish together
 
-Issue #179, analysis schema 8, step 10
+Issues #179 and #181, analysis schema 8, step 10
 (`engine/src/cerberus_engine/analysis/assess.py`). The steps before keep each
 observation by itself. An assessment puts those of one session together under one
 rule and says what they establish, or why the rule could not be applied.
@@ -69,7 +69,7 @@ records through `trace`.
 
 ## Rules
 
-Each rule has `rule_version` 1.
+Each rule has `rule_version` 1, except `impact`, which has 2.
 
 ### `mode.reentry` (observed)
 
@@ -126,8 +126,40 @@ The records of a session end while the aircraft was last observed in the air.
 | Evidence | `last_record`; `last_state`: the last interval of each state stream and how long before the end it was last recorded; `measurement`: each series with its last and its highest value and how long before the end; `last_control_input` |
 | Does not say | That the flight ended there. A record ends when the recorder stops, the storage fills or the file is cut |
 
-Not met: a session with a `landing` boundary; a session made from a session key
-alone, which has no `on_ground` record.
+Not met: a session with a `landing` boundary. A session that has no `on_ground`
+end at all (one made from a session key, say) is read by the next rule.
+
+### `record_end.flight_phase` (observed)
+
+How the records of a session end, by the flight phase its source last reported.
+Issue #181: a recording that ends with its key has no `on_ground` record, so the
+rule above says nothing of it.
+
+| | |
+| --- | --- |
+| Applies to | A session with neither a `landing` boundary nor `last_observed` on `on_ground`. Its end is the last record of the session (`key_end`, say), which is the end of a record or of a key and no landing |
+| Reads | The state intervals of each stream of `flight_state` or `flight_substate` in the session that has a `flight.phase.*` key and whose times compare with the last record |
+| `end_reading` `in_flight_phase` | The last interval is `takeoff` or `airborne`, last recorded no more than `STATE_GAP_S` (5 s, the bound a state is taken to be held for) before the end |
+| `end_reading` `landing_reported` | The last interval is `landing`, `landed` or `ground`; or it is `preflight` and the phase before it was one of those |
+| `end_reading` `before_flight` | The last interval is `preflight` and no flight or landing phase lies before it |
+| Evidence | `last_record`; `last_phase` with how long before the end it was last recorded; `phase_before` with the length of the transition zone after it; `last_state` of the other state streams; `last_control_input`; `measurement` |
+| Does not say | That the flight ended there, or how. It is what the source reported |
+
+It is `insufficient` when neither a landing nor a flight phase at the end is
+shown:
+
+| `missing_requirements` | When |
+| --- | --- |
+| `landing_phase` | A flight phase, then `preflight`, and no landing phase in between. The one `preflight` record is not taken for a landing, and the flight phase is not drawn on to the end. The assessment reaches from the last record of the flight phase to the end; what the aircraft did in between is not known |
+| `phase_record_at_end` | A flight phase last recorded more than `STATE_GAP_S` before the end |
+| `agreement` | Two streams read the end two ways |
+| `semantic_key` | The codes at the end have no phase key |
+| `comparable_clock` | The session has phase records, none on the clock of its last record |
+| `flight_phase_record` | The session has no record of a phase |
+
+The last two are what tells a session without the records from one whose records
+could not be read. A confirmed reset is not looked across. No boundary of a
+session is made of a phase, and no `on_ground` value is filled in.
 
 ### `impact` (candidate, never met)
 
@@ -137,9 +169,10 @@ case would not hold for another aircraft or another sensor.
 
 | | |
 | --- | --- |
-| `insufficient` | For every session with `record_end.without_landing`. `missing_requirements`: a `criterion` for acceleration, attitude or height |
+| `insufficient` | For every session whose records end with no landing shown: one with `record_end.without_landing`, and one where `record_end.flight_phase` shows a flight phase and no landing (`in_flight_phase`, `landing_phase`, `phase_record_at_end`, or streams that disagree after a flight phase) |
+| `missing_requirements` | The `criterion` for acceleration, attitude or height, and a `measurement` entry for each of `acceleration_norm` and `height` that the session has no series of on the clock of its last record |
 | Evidence | `last_record` and the measurement series that are there |
-| Does not say | Anything about an impact. One record with a high value, or a record that ends, is none |
+| Does not say | Anything about an impact. One record with a high value, a record that ends, a missing landing phase or one `preflight` record is none |
 
 ## What is not read yet
 
@@ -152,7 +185,7 @@ case would not hold for another aircraft or another sensor.
 
 ## Versions
 
-`analysis_run.rule_versions` names `assessment` (step 10) and `rule:<rule_id>`
-for each rule, and each row has its `rule_version`. A result made under another
+`analysis_run.rule_versions` names `assessment` (step 10, 0.2.0 with issue #181)
+and `rule:<rule_id>` for each rule, and each row has its `rule_version`. A result made under another
 version of a rule is not taken for one made under this one. An analysis DB of
 schema 7 is migrated in place; its earlier runs have no assessment.

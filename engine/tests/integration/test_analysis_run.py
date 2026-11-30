@@ -350,7 +350,8 @@ class AnalysisRunTest(EngineCase):
                                                   "identity", "track", "event", "action", "flow", "observation",
                                                   "observation_contract", "assessment", "rule:mode.reentry",
                                                   "rule:control.input_while_mode_left", "rule:tracking.target_lost",
-                                                  "rule:record_end.without_landing", "rule:impact"})
+                                                  "rule:record_end.without_landing",
+                                                  "rule:record_end.flight_phase", "rule:impact"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -4067,7 +4068,7 @@ class AssessmentTest(ContractCase):
         # an assessment makes no event, no request and no action
         self.assertEqual((summary.actions, sorted(summary.events)), ({}, ["control_input", "state_change"]))
         rules = json.loads(self.rows("SELECT rule_versions FROM analysis_run")[0][0])
-        self.assertEqual((rules["assessment"], rules["rule:mode.reentry"]), ("0.1.0", "1"))
+        self.assertEqual((rules["assessment"], rules["rule:mode.reentry"], rules["rule:impact"]), ("0.2.0", "1", "2"))
         ids = self.record_ids()
         (first,) = self.rows("SELECT assessment_id FROM assessment WHERE rule_id = 'mode.reentry'")[0]
         with Tracer(self.analysis, c.path, []) as tracer:
@@ -4165,7 +4166,8 @@ class AssessmentTest(ContractCase):
         self.assertEqual([row[:6] for row in found], [
             ("record_end.without_landing", "observed", "a3", "a3", 103.0, 103.0),
             ("impact", "insufficient", "a3", "a3", 103.0, 103.0)])
-        self.assertEqual(found[1][6:], ([{"requirement": "criterion", "of": ["acceleration", "attitude", "height"]}],
+        self.assertEqual(found[1][6:], ([{"requirement": "criterion", "of": ["acceleration", "attitude", "height"]},
+                                         {"requirement": "measurement", "quantity": "height"}],
                                         {"series": ["acceleration_norm"]}))
         evidence = self.evidence("record_end.without_landing")
         self.assertEqual([row[:4] for row in evidence], [
@@ -4177,6 +4179,84 @@ class AssessmentTest(ContractCase):
             "max_value": 16.0, "max_before_end_s": 1.0, "max_record_id": self.record_ids()[uid("a2")]})
         self.assertEqual(summary.assessments, {"record_end.without_landing/observed": 1, "impact/insufficient": 1})
         self.assertEqual(self.rows("SELECT count(*) FROM assessment WHERE status = 'candidate'"), [(0,)])
+
+    def test_a_session_that_ends_with_its_key_is_read_from_the_phase_its_source_last_reported(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        takeoff, airborne, preflight, landed = (f"flight.phase.{name}" for name in ("takeoff", "airborne", "preflight",
+                                                                                     "landed"))
+
+        def phase(name, utc_s, key, code=None, meaning=None, file_ref=FILE_1):
+            """A record of the session key at a time; with a code, it reports that flight_state too."""
+            self.rec(run, name, "ios", file_ref=file_ref)
+            c.sample(run, uid(name), utc_s, role="State", key=key)
+            if code is not None:
+                members = {} if meaning is None else {"semantic_version": 1, "semantic_key": meaning}
+                entry = EventActionTest.meaning(code, evidence={"sha256": "ab"}, **members)
+                c.behavior(run, uid(name), role="Phase", flight_state=str(code),
+                           quality={"flight_state": {"context": {"code_meaning": entry}}})
+
+        # A: a flight phase, then one preflight record at the end and no landing phase (the recording of the issue)
+        for name, utc_s, code, meaning in (("a1", 101.0, 2, takeoff), ("a2", 102.0, 3, airborne),
+                                           ("a3", 103.0, 3, airborne), ("a4", 103.2, 1, preflight)):
+            phase(name, utc_s, "A", code, meaning)
+        # B: the records end in a flight phase
+        for name, utc_s in (("b1", 201.0), ("b2", 202.0)):
+            phase(name, utc_s, "B", 3, airborne, FILE_2)
+        # C: the source reports landed, then preflight
+        for name, utc_s, code, meaning in (("c1", 301.0, 3, airborne), ("c2", 302.0, 5, landed), ("c3", 303.0, 1, preflight)):
+            phase(name, utc_s, "C", code, meaning, FILE_3)
+        # D: a flight phase last recorded long before the end of the key
+        for name, utc_s, code, meaning in (("d1", 401.0, 3, airborne), ("d2", 410.0, None, None)):
+            phase(name, utc_s, "D", code, meaning, FILE_4)
+        # E: codes without a common meaning. F: no record of a phase at all
+        for name, utc_s in (("e1", 501.0), ("e2", 502.0)):
+            phase(name, utc_s, "E", 9, None, FILE_4)
+        for name, utc_s in (("f1", 601.0), ("f2", 602.0)):
+            phase(name, utc_s, "F", file_ref=FILE_4)
+
+        summary = self.analyse()
+
+        found = {row[2]: row for row in self.assessments() if row[0] == "record_end.flight_phase"}
+        self.assertEqual({name: (row[1], row[3], row[4], row[5], row[7]["end_reading"]) for name, row in found.items()}, {
+            "a3": ("insufficient", "a4", 103.0, 103.2, None),       # from the last airborne record to the end
+            "b2": ("observed", "b2", 202.0, 202.0, "in_flight_phase"),
+            "c3": ("observed", "c3", 303.0, 303.0, "landing_reported"),
+            "d1": ("insufficient", "d2", 401.0, 410.0, None),
+            "e2": ("insufficient", "e2", 502.0, 502.0, None), "f2": ("insufficient", "f2", 602.0, 602.0, None)})
+        # the one preflight record is no landing, and the airborne phase is not drawn on to the end
+        self.assertEqual(found["a3"][6], [{"requirement": "landing_phase", "after": airborne, "last_phase": preflight}])
+        self.assertEqual({key: found["a3"][7][key] for key in ("last_phase", "previous_phase", "boundary")},
+                         {"last_phase": preflight, "previous_phase": airborne, "boundary": "key_end"})
+        self.assertAlmostEqual(found["a3"][7]["transition_s"], 0.2)
+        self.assertEqual(found["d1"][6], [{"requirement": "phase_record_at_end", "last_phase": airborne,
+                                           "before_end_s": 9.0}])
+        self.assertEqual(found["e2"][6], [{"requirement": "semantic_key", "state_item": "flight_state", "value": "9"}])
+        self.assertEqual(found["f2"][6], [{"requirement": "flight_phase_record"}])
+        roles = self.named(self.rows(
+            """SELECT e.role, e.kind, n.source_record_id, u.source_record_id
+               FROM assessment_evidence e JOIN assessment a ON a.assessment_id = e.assessment_id
+               JOIN norm_record n ON n.record_id = e.record_id JOIN norm_record u ON u.record_id = e.until_record_id
+               JOIN norm_record f ON f.record_id = a.record_id
+               WHERE a.rule_id = 'record_end.flight_phase' AND f.source_record_id = ? ORDER BY e.seq""", uid("a3")))
+        self.assertEqual(roles, [("last_record", "boundary", "a4", "a4"), ("last_phase", "state_interval", "a4", "a4"),
+                                 ("phase_before", "state_interval", "a2", "a3")])
+        # an impact is left open only where a flight phase was reported and no landing is shown: A, B and D
+        impacts = {row[2]: row[6] for row in self.assessments() if row[0] == "impact"}
+        lacking = [{"requirement": "criterion", "of": ["acceleration", "attitude", "height"]},
+                   {"requirement": "measurement", "quantity": "acceleration_norm"},
+                   {"requirement": "measurement", "quantity": "height"}]
+        self.assertEqual(impacts, {"a4": lacking, "b2": lacking, "d2": lacking})
+        self.assertEqual(summary.assessments, {"record_end.flight_phase/insufficient": 4,
+                                               "record_end.flight_phase/observed": 2, "impact/insufficient": 3})
+        self.assertEqual(self.rows("SELECT DISTINCT rule_version, limits FROM assessment WHERE rule_id = "
+                                   "'record_end.flight_phase'"),
+                         [("1", '["end_of_record_not_end_of_flight","reported_phase_only","no_impact_judged"]')])
+        self.assertEqual(self.rows("SELECT count(*) FROM assessment WHERE status = 'candidate'"), [(0,)])
+        # no boundary is made of a phase: the sessions keep the ends their keys give them
+        kinds = {kind for (boundary,) in self.rows("SELECT boundary FROM flight_session")
+                 for kind in (entry["kind"] for entry in json.loads(boundary))}
+        self.assertEqual(kinds, {"key_start", "key_end"})
 
 
 class EvidenceFixture:
