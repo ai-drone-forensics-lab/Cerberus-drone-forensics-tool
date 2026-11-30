@@ -82,7 +82,9 @@ public sealed class CasePresentation
             var title = EventTitle(S(reader, 7), S(reader, 8), S(reader, 9), S(reader, 10));
             var raw = JsonSerializer.Serialize(Enumerable.Range(0, reader.FieldCount).Where(i => new[] { "source_type", "utc_s", "event_type", "function_name", "state_item", "value", "meaning" }.Contains(reader.GetName(i))).ToDictionary(reader.GetName, i => reader.IsDBNull(i) ? null : reader.GetValue(i)), new JsonSerializerOptions { WriteIndented = true });
             var origin = Origin(S(reader, 15));
+            if (origin.Raw.Length > 0) { var fields = JsonSerializer.Deserialize<Dictionary<string,object>>(raw)!; fields["sourceLocator"] = origin.Raw; raw = JsonSerializer.Serialize(fields, new JsonSerializerOptions { WriteIndented = true }); }
             var row = new CaseRecord("E" + id, utc is { } t ? Utc(t).ToString("yyyy-MM-dd") : "", utc is { } u ? Utc(u).ToString("HH:mm:ss.fff") : "UTC 미확정", title, SourceName(S(reader, 2)), origin.Path, origin.Locator, raw, reader.IsDBNull(3) ? null : "S" + reader.GetInt64(3), utc, relative, S(reader, 6), reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.IsDBNull(12) ? null : reader.GetInt64(12), recordId);
+            row = row with { CanOpenOriginal = origin.Available };
             records[id] = row; list.Add(row);
         }
         return new(list.ToArray(), total);
@@ -202,19 +204,32 @@ public sealed class CasePresentation
         while (reader.Read()) list.Add(new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), S(reader, 2), S(reader, 3), S(reader, 4), S(reader, 5), S(reader, 6), S(reader, 7), S(reader, 8), reader.IsDBNull(1) ? "UTC 미확정" : Session(reader.GetInt64(1))?.Label ?? ""));
         return list;
     }
-    public (string Path, string Locator, string Raw) Origin(string sourceRecordId)
+    private IReadOnlyDictionary<string,string> originFolders = new Dictionary<string,string>();
+    private ExternalEvidenceLink[] originLinks = [];
+    public void ConfigureOrigins(IReadOnlyDictionary<string,string> folders, ExternalEvidenceLink[] links)
+    { originFolders = folders; originLinks = links; records.Clear(); }
+    public (string Path, string Locator, string Raw, bool Available) Origin(string sourceRecordId)
     {
         using var common = AnalysisResultReader.Open(Result.CommonDatabase); using var command = common.CreateCommand();
         command.CommandText = "SELECT source_file_ref,source_input_ref,record_locator FROM source_record WHERE source_record_id=$id"; command.Parameters.AddWithValue("$id", sourceRecordId);
-        using var reader = command.ExecuteReader(); if (!reader.Read()) return ("", "", "");
+        using var reader = command.ExecuteReader(); if (!reader.Read()) return ("", "", "", false);
         var file = (byte[])reader.GetValue(0); var input = Convert.ToHexString((byte[])reader.GetValue(1)); var raw = S(reader, 2); var locator = raw;
-        try { using var doc = JsonDocument.Parse(raw); var node = doc.RootElement; foreach (var key in new[] { "line", "rowid", "byte_offset" }) if (node.TryGetProperty(key, out var value)) locator = (key == "byte_offset" ? "byte " : key + " ") + value; } catch (JsonException) { }
+        locator = SourceLocator.Display(raw);
+        var explicitLink = originLinks.FirstOrDefault(l => l.InputSourceId.Replace("-", "").Equals(input, StringComparison.OrdinalIgnoreCase));
         var source = Result.Sources.FirstOrDefault(s => s.InputSourceId.Replace("-", "").Equals(input, StringComparison.OrdinalIgnoreCase));
-        if (source is null || !System.IO.File.Exists(source.Database)) return ("", locator, raw);
-        using var evidence = AnalysisResultReader.Open(source.Database); using var lookup = evidence.CreateCommand();
-        lookup.CommandText = "SELECT logical_path FROM file_entry WHERE file_entry_id=$id"; lookup.Parameters.AddWithValue("$id", file);
-        var path = Convert.ToString(lookup.ExecuteScalar()); return (path is null ? "" : source.Key + "/" + path.Replace('\\','/').TrimStart('/'), locator, raw);
+        var inventory = explicitLink?.EvidenceDatabase ?? source?.Database;
+        var key = explicitLink?.RootKey ?? source?.Key;
+        if (inventory is null || key is null || !System.IO.File.Exists(inventory)) return ("", locator, raw, false);
+        using var evidence = AnalysisResultReader.Open(inventory); using var lookup = evidence.CreateCommand();
+        lookup.CommandText = "SELECT logical_path FROM file_entry WHERE file_entry_id=$id AND lower(hex(input_source_id))=$input";
+        lookup.Parameters.AddWithValue("$id", file); lookup.Parameters.AddWithValue("$input", input.ToLowerInvariant());
+        var logical = Convert.ToString(lookup.ExecuteScalar());
+        var path = logical is null ? null : SourceLocator.RelativePath(logical, explicitLink?.LogicalPrefix ?? "");
+        if (path is null) return ("", locator, raw, false);
+        var available = explicitLink is null || originFolders.TryGetValue(key, out var root) && System.IO.File.Exists(System.IO.Path.Combine(root,path.Replace('/',System.IO.Path.DirectorySeparatorChar)));
+        return (key+"/"+path, locator, raw, available);
     }
+
     public static string EventTitle(string type, string function, string item, string value)
     {
         var category = type switch { "request" => "요청", "response" => "응답", "state_change" => "상태", "warning" => "경고", "start" => "시작", "end" => "종료", _ => type };

@@ -24,5 +24,7 @@ jobs:
         run: dotnet build Cerberus.slnx --configuration Release
       - name: Portable result import
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-portability
+      - name: Cross-model display and locators
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-cross-model
       - name: Desktop smoke
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build

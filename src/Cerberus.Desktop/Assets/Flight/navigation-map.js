@@ -47,7 +47,7 @@
     }));
     const all = points.flat(), first = all[0], last = all.at(-1);
     overlay.dataset.pointCount=all.length;overlay.dataset.segmentCount=segments.length;overlay.dataset.heightCount=all.filter(p=>p.sample.alt!=null).length;
-    if(evidence){const gaps=all.filter(p=>p.sample.breakBefore==='gap').length;overlay.dataset.gapCount=gaps;const note=document.createElement('span');note.style.cssText='position:absolute;left:18px;bottom:80px;font-size:10px;color:#667b8c;pointer-events:none';note.textContent=`관측 ${all.length}점 · ${segments.length}구간 · 공백 ${gaps}곳`;note.title='구간 사이 미관측 경로는 연결하지 않습니다. 고도 미상 점은 2D 위치만 표시합니다.';stage.append(note);}
+    if(evidence){const gaps=all.filter(p=>['gap','missing','reset','time_reverse'].includes(p.sample.breakBefore)).length;overlay.dataset.gapCount=gaps;const note=document.createElement('span');note.style.cssText='position:absolute;left:18px;bottom:80px;font-size:10px;color:#667b8c;pointer-events:none';note.textContent=`관측 ${all.length}점 · ${segments.length}구간 · 끊김 ${gaps}곳`;note.title=['gap','missing','reset','time_reverse'].map(k=>k+': '+all.filter(p=>p.sample.breakBefore===k).length).join(' · ')+' · 구간 사이는 연결하지 않습니다. 고도 미상 점은 2D만 표시합니다.';stage.append(note);}
     const knownHeights=all.filter(p=>p.sample.alt!=null);
     const peak = knownHeights.length?knownHeights.reduce((a,b) => a.alt >= b.alt ? a : b):all[0];
     const resume=points[1]?.[0],milestones=[first,last,peak,resume].filter(Boolean),heightPoints=[peak,resume].filter(point=>point&&point.sample.alt!=null);

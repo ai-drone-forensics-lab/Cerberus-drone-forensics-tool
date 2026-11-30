@@ -77,6 +77,8 @@ public partial class RecordsView : UserControl
     }
     private void RenderTimelineRows(CaseRecord[] rows, IEnumerable<TimelineGroup> timelineGroups)
     {
+        bool multipleDates = workspace.Presentation is not null || rows.Select(r => r.Date).Distinct().Skip(1).Any();
+        string TimeLabel(CaseRecord row, bool compact = false) => (multipleDates ? (compact ? row.Date[5..] : row.Date)+" " : "") + (compact ? row.Time.Split('.')[0] : row.Time);
         var lo = rows[0].SortSeconds; var span = Math.Max(1, rows[^1].SortSeconds - lo);
         double X(CaseRecord r) => 28 + (workspace.Presentation is not null ? Array.IndexOf(rows, r) / (double)Math.Max(1, rows.Length - 1) : (r.SortSeconds - lo) / span) * 1144;
         Canvas.Children.Add(new Line { X1 = 28, X2 = 1172, Y1 = 282, Y2 = 282, Stroke = Brush("#9BADB9"), StrokeThickness = 1 });
@@ -96,8 +98,8 @@ public partial class RecordsView : UserControl
             foreach (var row in card.Rows)
             {
                 var button = Button("", (_, _) => ShowRecord(row)); button.BorderThickness = new Thickness(0); button.Background = Brushes.Transparent; button.Padding = new Thickness(0, 4, 0, 4); button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                var line = new Grid { Width = 246 }; line.ColumnDefinitions.Add(new() { Width = new GridLength(64) }); line.ColumnDefinitions.Add(new());
-                var time = Text(workspace.Presentation is not null && row.UtcSeconds is not null ? row.Time.Split('.')[0] : row.Time, 11); time.ToolTip = row.Time; line.Children.Add(time); var detail = new StackPanel(); detail.Children.Add(new TextBlock { Text = row.Title, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = row.Title, MaxWidth = 172 }); detail.Children.Add(Text(row.Source, 9, "#8397A4")); Grid.SetColumn(detail, 1); line.Children.Add(detail); button.Content = line; content.Children.Add(button);
+                var line = new Grid { Width = 246 }; line.ColumnDefinitions.Add(new() { Width = new GridLength(multipleDates ? 100 : 64) }); line.ColumnDefinitions.Add(new());
+                var time = Text(TimeLabel(row, workspace.Presentation is not null && row.UtcSeconds is not null), 11); time.ToolTip = row.Time; line.Children.Add(time); var detail = new StackPanel(); detail.Children.Add(new TextBlock { Text = row.Title, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = row.Title, MaxWidth = multipleDates ? 140 : 172 }); detail.Children.Add(Text(row.Source, 9, "#8397A4")); Grid.SetColumn(detail, 1); line.Children.Add(detail); button.Content = line; content.Children.Add(button);
             }
             var panel = new Border { Width = 276, Padding = new Thickness(14), CornerRadius = new CornerRadius(16), Background = Brush("#D6F2F7FA"), BorderBrush = Brushes.White, BorderThickness = new Thickness(1), Child = content };
             panel.Measure(new Size(276, double.PositiveInfinity)); var height = Math.Max(130, panel.DesiredSize.Height); panel.Height = height;
@@ -106,8 +108,8 @@ public partial class RecordsView : UserControl
             Canvas.Children.Add(new Path { Data = Geometry.Parse(FormattableString.Invariant($"M{x} 282V{turn}H{center}V{target}")), Stroke = Brush("#B4C3CD"), StrokeThickness = 1 });
             var marker = Button("", (_, _) => ShowRecord(card.Main)); marker.Style = (Style)FindResource("GraphNode"); marker.Background = Brush("#F2F7FA"); marker.BorderBrush = Brush("#91A7B7"); marker.Width = marker.Height = 11; marker.Padding = new Thickness(0); marker.ToolTip = card.Main.Time + " " + card.Title; WCanvas.SetLeft(marker, x - 5.5); WCanvas.SetTop(marker, 276.5); Canvas.Children.Add(marker);
         }
-        var first = Text(rows[0].Time, 10, "#8397A4"); WCanvas.SetLeft(first, 28); WCanvas.SetTop(first, 296); Canvas.Children.Add(first);
-        var last = Text(rows[^1].Time, 10, "#8397A4"); last.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); WCanvas.SetLeft(last, 1172 - last.DesiredSize.Width); WCanvas.SetTop(last, 296); Canvas.Children.Add(last);
+        var first = Text(TimeLabel(rows[0]), 10, "#8397A4"); WCanvas.SetLeft(first, 28); WCanvas.SetTop(first, 296); Canvas.Children.Add(first);
+        var last = Text(TimeLabel(rows[^1]), 10, "#8397A4"); last.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); WCanvas.SetLeft(last, 1172 - last.DesiredSize.Width); WCanvas.SetTop(last, 296); Canvas.Children.Add(last);
     }
     private sealed class TimelineCard(string title, CaseRecord[] rows, CaseRecord main)
     { public string Title = title; public CaseRecord[] Rows = rows; public CaseRecord Main = main; public bool Upper; public double Left; }
@@ -182,7 +184,7 @@ public partial class RecordsView : UserControl
             var excerpt = new TextBox { Text = record.Raw, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontFamily = (FontFamily)FindResource("BodyFont"), FontSize = 12, Padding = new Thickness(14), Margin = new Thickness(0, 10, 0, 10), Background = Brush("#90FFFFFF"), BorderThickness = new Thickness(0) };
             if (graph) content.Children.Add(new Expander { Header = "기록 발췌 펼치기", Content = excerpt, Margin = new Thickness(0, 8, 0, 8) }); else content.Children.Add(excerpt);
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            var original = Button("원문 보기", (_, _) => { dialog.Close(); OriginalRequested?.Invoke(record.Path, record.Locator); }); original.IsEnabled = record.Path.Length > 0; original.ToolTip = record.Path.Length == 0 ? "원본 파일 목록이 연결되지 않았습니다. 원본 위치 정보는 발췌에서 확인할 수 있습니다." : record.Path; actions.Children.Add(original);
+            var original = Button("원문 보기", (_, _) => { dialog.Close(); OriginalRequested?.Invoke(record.Path, record.Locator); }); original.IsEnabled = record.Path.Length > 0 && record.CanOpenOriginal; original.ToolTip = !original.IsEnabled ? "이 기록의 Evidence DB와 실제 파일 경로 연결이 필요합니다. external-analysis.json의 evidenceLinks/sourceFolders를 확인하세요." : record.Path; actions.Children.Add(original);
             if (graph) actions.Children.Add(Button("타임라인에서 확인", (_, _) => { dialog.Close(); TimelineRequested?.Invoke(record); }));
             content.Children.Add(actions);
         }

@@ -159,3 +159,52 @@ dotnet publish src/Cerberus.Desktop -c Release -r win-x64 --self-contained true 
 WebView2 Runtime은 별도로 설치되어 있어야 합니다. DB 조회만 할 때 엔진은 필요하지 않습니다.
 새 분석도 실행하려면 UI 저장소에서 실행하거나 `CERBERUS_REPOSITORY`를 `eng/desktop_bridge.py`가 있는
 UI 체크아웃으로 지정하고 엔진 설정을 제공하세요. 개발자 PC의 절대 경로나 DB는 코드에 포함하지 않습니다.
+
+
+## #164: 다른 기종 표시와 원문 연결
+
+기종별 문구에 없는 UTC 이벤트도 공통 사건 유형으로 표시합니다. 원문 숫자 코드는
+임의의 상태로 해석하지 않으며, 엔진이 제공한 코드북 label은 설명으로만 사용합니다.
+반복 관측을 묶어도 근거 이벤트 ID는 모두 유지합니다. 실제 타임라인에는 UTC 날짜를 표시하고,
+지도와 타임라인 모두 gap/missing/reset/time_reverse 경계를 구분해 유지합니다.
+
+현재 Desktop의 **새 분석 연결**은 HOVER 폴더 입력만 지원합니다. Atom2 플러그인이
+엔진에 없다는 뜻은 아닙니다. ZIP/TAR/디스크 이미지와 여러 기체 입력 등록까지 연결되기 전에는
+다른 기종의 새 분석을 등록 화면에서 안내·차단하고, 호환 DB 열기를 사용합니다.
+
+`sourceFolders`는 실제 폴더 연결이고, `evidenceLinks`는 Common 기록을 Evidence 파일 목록에
+대응시키는 별도 설정입니다. 원문 링크가 필요하면 아래 항목을 결과 manifest에 추가합니다.
+
+```json
+{
+  "sourceFolders": { "aircraft": "extracted-aircraft", "ios": "extracted-ios" },
+  "evidenceLinks": [
+    {
+      "inputSourceId": "<Evidence input_source의 실제 UUID>",
+      "evidenceDatabase": "evidence/<입력 UUID>.sqlite3",
+      "rootKey": "aircraft",
+      "logicalPrefix": "volume-0001/ATOM_001"
+    },
+    {
+      "inputSourceId": "<iOS 입력 UUID>",
+      "evidenceDatabase": "evidence/<iOS 입력 UUID>.sqlite3",
+      "rootKey": "ios"
+    }
+  ]
+}
+```
+
+Evidence DB의 입력 UUID·파일 UUID를 Common 참조와 대조합니다. `logicalPrefix`는 사용자가
+확인한 정확한 경로 접두사만 제거합니다. 파일명 검색이나 임의의 아카이브 경로 추측은 하지 않습니다.
+`.` 접두사는 정리하고 상위 폴더 이동 및 절대 경로는 거부합니다. Evidence DB만 연결해도
+논리 경로와 중첩 locator를 확인할 수 있지만 실제 파일이 없으면 원문 버튼은 비활성입니다.
+파일 폴더만 연결한 경우에는 파일 집계를 수집 완료로 가장하지 않고 연결 상태만 표시합니다.
+실제 원본 파일을 공유하지 않았다면 DB 안의 파일 목록에서 원문 내용을 복원할 수 없습니다.
+
+```powershell
+dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-model
+```
+
+실제 Atom2 재검증 전용 `--verify-atom164 <manifest>`는 #164 제공 DB의 고정 집계와
+621개 UTC 이벤트 보존, 다섯 missing 경계, 원문 부재 처리 및 native WPF/WebView2를 검사합니다.
+다른 사건 DB에 이 고정 집계 검사를 적용하지 마세요.

@@ -6,9 +6,10 @@ using Cerberus.EngineClient;
 namespace Cerberus.Desktop.Services;
 
 // External results are inspected read-only, without claiming a Desktop evidence intake occurred.
+public sealed record ExternalEvidenceLink(string InputSourceId, string EvidenceDatabase, string RootKey, string LogicalPrefix = "");
 public sealed record ExternalAnalysisManifest(string CommonDatabase, string AnalysisDatabase, long AnalysisRunId,
     string CommonSha256, string AnalysisSha256, string EngineVersion, string Manufacturer, string Model,
-    string Provenance, long? SelectedSessionId = null, Dictionary<string, string>? SourceFolders = null);
+    string Provenance, long? SelectedSessionId = null, Dictionary<string, string>? SourceFolders = null, ExternalEvidenceLink[]? EvidenceLinks = null);
 
 public static class ExternalAnalysisReader
 {
@@ -37,7 +38,19 @@ public static class ExternalAnalysisReader
             if (!Directory.Exists(resolved)) throw new DirectoryNotFoundException($"증거 폴더를 찾을 수 없습니다: {resolved}");
             sources.Add(key, resolved);
         }
-        manifest = manifest with { CommonDatabase = common, AnalysisDatabase = analysis, SourceFolders = sources };
+        var links = new List<ExternalEvidenceLink>();
+        foreach (var link in manifest.EvidenceLinks ?? [])
+        {
+            if (!Guid.TryParse(link.InputSourceId, out _) || link.RootKey is not ("aircraft" or "android" or "ios"))
+                throw new InvalidDataException("evidenceLinks에는 유효한 inputSourceId와 aircraft/android/ios rootKey가 필요합니다.");
+            var inventory = Path.GetFullPath(link.EvidenceDatabase, parent);
+            using var evidence = AnalysisResultReader.Open(inventory); using var probe = evidence.CreateCommand();
+            probe.CommandText = "SELECT count(*) FROM file_entry WHERE lower(hex(input_source_id))=$input";
+            probe.Parameters.AddWithValue("$input", link.InputSourceId.Replace("-", "").ToLowerInvariant());
+            if (Convert.ToInt64(probe.ExecuteScalar()) == 0) throw new InvalidDataException("Evidence DB에 지정한 입력의 파일 목록이 없습니다.");
+            links.Add(link with { EvidenceDatabase = inventory });
+        }
+        manifest = manifest with { EvidenceLinks = links.ToArray(), CommonDatabase = common, AnalysisDatabase = analysis, SourceFolders = sources };
         AnalysisResultReader.ValidateSchema(analysis);
         using var db = AnalysisResultReader.Open(analysis);
         using var query = db.CreateCommand();

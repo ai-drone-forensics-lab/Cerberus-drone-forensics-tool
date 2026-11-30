@@ -81,8 +81,8 @@ public sealed class FlightView : Grid, IDisposable
             if (selected is null) { await browser.CoreWebView2.ExecuteScriptAsync("window.openFlight('',false)"); return; }
             var rows = await Task.Run(() => data.Events(selected.SessionId, selected.Utc ? null : data.Session(selected.SessionId)?.Clock, size: 500).Records);
             if (disposed || version != requestVersion) return;
-            originalPaths = rows.Where(r => r.Path.Length > 0).Select(r => r.Path).ToHashSet();
-            var events = rows.Select(r => new { r.Id, r.Title, r.Source, r.Path, r.Locator, r.RecordId, r.Time, Sec = (selected.Utc ? r.UtcSeconds : r.RelativeSeconds) - selected.BaseTime });
+            originalPaths = rows.Where(r => r.Path.Length > 0 && r.CanOpenOriginal).Select(r => r.Path).ToHashSet();
+            var events = rows.Select(r => new { r.Id, r.Title, r.Source, Path = r.CanOpenOriginal ? r.Path : "", r.Locator, r.RecordId, r.Time, Sec = (selected.Utc ? r.UtcSeconds : r.RelativeSeconds) - selected.BaseTime });
             var bySession = new Dictionary<string, object> { [selected.Id] = events };
             await browser.CoreWebView2.ExecuteScriptAsync("window.openEngineFlight(" + JsonSerializer.Serialize(data.Flights, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(selected.Id) + "," + JsonSerializer.Serialize(bySession, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(data.Result.AnalysisSha256) + ")");
         }

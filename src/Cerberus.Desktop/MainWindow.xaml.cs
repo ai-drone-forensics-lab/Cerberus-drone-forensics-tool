@@ -95,7 +95,7 @@ public partial class MainWindow : Window
             var manifest = opened.Manifest; var result = opened.Result;
             var selection = new EvidenceIntakeSelection(manifest.Manufacturer, manifest.Model, manifest.SourceFolders ?? new Dictionary<string, string>(), [], result.CaseDirectory);
             progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · DB 쌍과 해시 검증 완료");
-            var data = await Task.Run(() => { var presentation = new CasePresentation(result); presentation.LoadFlights(); return presentation; });
+            var data = await Task.Run(() => { var presentation = new CasePresentation(result); presentation.ConfigureOrigins(manifest.SourceFolders ?? new Dictionary<string,string>(), manifest.EvidenceLinks ?? []); presentation.LoadFlights(); return presentation; });
             if (manifest.SelectedSessionId is { } id && !data.Flights.Any(f => f.SessionId == id))
                 throw new InvalidDataException("선택한 세션에 표시 가능한 궤적이 없습니다.");
             workspace.Configure(false, selection); workspace.Presentation = data;

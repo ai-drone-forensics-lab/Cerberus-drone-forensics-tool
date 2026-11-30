@@ -34,7 +34,7 @@ public sealed class DashboardViewModel : ObservableObject
     public string AltitudeBasis => HasResults ? SelectedFlight?.HeightBasis ?? "고도 기준 미확정" : IsDemo ? "이륙 지점 기준" : "위치 기록 대기";
     public string FlightRange => Result is not null ? SelectedFlight is { } f ? $"{f.Date}   {f.StartTime} — {f.EndTime}" : "선택 가능한 위치 기록이 없습니다." : IsDemo ? "14:05:12 — 14:19:47" : "비행 기록이 연결되면 표시됩니다.";
     public string FileCount => Result is { } r ? r.Sources.Count == 0 ? "—" : $"{r.Sources.Sum(s => s.Count):N0}" : IsDemo ? "8" : "—";
-    public string FileUnit => Result is { Sources.Count: 0 } ? "분석 DB만 열림 · 증거 폴더 미등록" : HasResults || IsDemo ? "개 파일" : "파일 집계 대기";
+    public string FileUnit => Result is { Sources.Count: 0 } ? (Files.Count > 0 ? "증거 폴더 연결 · 파일 집계 없음" : "분석 DB만 열림 · 증거 폴더 미등록") : HasResults || IsDemo ? "개 파일" : "파일 집계 대기";
     public string ModeHint => Result is { } r ? r.Partial ? "일부 처리 결과" : "분석 완료" : IsDemo ? "예시 데이터" : "등록 경로 · 엔진 연결 대기";
     public string SelectedSource { get; private set; } = "";
     public ObservableCollection<DashboardSource> Sources { get; } = [];

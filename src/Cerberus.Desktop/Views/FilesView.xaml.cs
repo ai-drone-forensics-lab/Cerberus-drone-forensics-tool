@@ -100,9 +100,10 @@ public partial class FilesView : UserControl
         selected = node; page = 0; mode = node.Type is "DB" or "SQLITE" or "SQLITE3" or "CSV" or "TSV" ? "표 보기" : "원문 보기";
         locator = location; requestedRow = null; requestedTable = null;
         if (location.Length == 0 && states.TryGetValue(node.Path, out var saved)) { mode = saved.Mode; page = saved.Page; requestedTable = saved.Table; locator = saved.Locator; }
-        var dbLocation = Regex.Match(location, "^(.+) · rowid ([0-9]+)$");
+        var dbLocation = Regex.Match(location, "^(.+) · rowid ([0-9]+)(?: ·|$)");
         if (dbLocation.Success) { requestedTable = dbLocation.Groups[1].Value; requestedRow = long.Parse(dbLocation.Groups[2].Value); }
-        if (location.StartsWith("line ") && node.Type == "CSV") mode = "원문 보기";
+        if (location.StartsWith("line ")) mode = "원문 보기";
+        else if (Regex.Match(location, "(?:^| · )byte ([0-9]+)") is { Success:true } offset) { mode="HEX"; page=checked((int)(long.Parse(offset.Groups[1].Value)/512)); }
         updating = true; Tables.ItemsSource = null; updating = false;
         await RefreshPreview();
     }
@@ -136,7 +137,9 @@ public partial class FilesView : UserControl
             if (mode != "HEX" && node.Type is "MP4" or "MOV" or "MP3" or "WAV" or "M4A" && node.FullPath is not null)
             { Media.Source = new Uri(node.FullPath); Media.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed; Notice.Text = "미디어: 더블 클릭으로 재생·일시정지"; Media.MouseLeftButtonDown -= MediaClick; Media.MouseLeftButtonDown += MediaClick; return; }
             var requestedPage = page; var requestedMode = mode;
-            var result = await Task.Run(() => EvidenceReader.Read(workspace, node, requestedMode, requestedPage, selectedTable, rowId));
+            var lineLocation = Regex.Match(locator, "^line ([0-9]+)(?:[^0-9]|$)");
+            long? targetLine = requestedPage == 0 && lineLocation.Success ? long.Parse(lineLocation.Groups[1].Value) : null;
+            var result = await Task.Run(() => EvidenceReader.Read(workspace, node, requestedMode, requestedPage, selectedTable, rowId, targetLine));
             if (token != generation) return;
             Raw.Text = result.Text; Notice.Text = result.Table is not null ? result.Text : workspace.IsDemo ? "예시 기록 · 실제 증거 아님" : "읽기 전용";
             if (result.PageIndex >= 0) page = result.PageIndex;
@@ -155,9 +158,9 @@ public partial class FilesView : UserControl
                     if (match is not null) { Rows.SelectedItem = match; Rows.ScrollIntoView(match); }
                 }
             }
-            else if (Regex.Match(locator, "^line ([0-9]+)$") is { Success: true } line && requestedPage == 0)
+            else if (Regex.Match(locator, "^line ([0-9]+)(?:[^0-9]|$)") is { Success: true } line && requestedPage == 0)
             {
-                var index = 0; for (var i = 1; i < int.Parse(line.Groups[1].Value); i++) { var next = Raw.Text.IndexOf('\n', index); if (next < 0) break; index = next + 1; }
+                var index = 0; for (long i = result.FirstLine; i < long.Parse(line.Groups[1].Value); i++) { var next = Raw.Text.IndexOf('\n', index); if (next < 0) break; index = next + 1; }
                 var end = Raw.Text.IndexOf('\n', index); Raw.Select(index, (end < 0 ? Raw.Text.Length : end) - index); Raw.ScrollToLine(Raw.GetLineIndexFromCharacterIndex(index));
             }
         }

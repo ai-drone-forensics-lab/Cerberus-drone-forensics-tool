@@ -7,10 +7,10 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace Cerberus.Desktop.Services;
 
-public sealed record FilePreview(string Text, DataTable? Table = null, string[]? Tables = null, bool HasNext = false, int PageIndex = -1);
+public sealed record FilePreview(string Text, DataTable? Table = null, string[]? Tables = null, bool HasNext = false, int PageIndex = -1, long FirstLine = 1);
 public static class EvidenceReader
 {
-    public static FilePreview Read(EvidenceWorkspace workspace, EvidenceNode node, string mode, int page, string? tableName = null, long? rowId = null)
+    public static FilePreview Read(EvidenceWorkspace workspace, EvidenceNode node, string mode, int page, string? tableName = null, long? rowId = null, long? lineNumber = null)
     {
         using var stream = workspace.Open(node);
         if (mode == "HEX")
@@ -79,6 +79,14 @@ public static class EvidenceReader
                 for (var col = 0; col < Math.Min(fields.Length, table.Columns.Count); col++) row[col] = fields[col]; table.Rows.Add(row);
             }
             return new("", table, HasNext: !parser.EndOfData);
+        }
+        if (mode == "원문 보기" && lineNumber is > 0)
+        {
+            using var reader = new StreamReader(stream, Encoding.UTF8, true);
+            for (long current = 1; current < lineNumber; current++)
+                if (reader.ReadLine() is null) return new("지정한 줄이 원문 범위를 벗어났습니다.");
+            var window = new char[65536]; var length = reader.ReadBlock(window,0,window.Length);
+            return new(new string(window,0,length), FirstLine:lineNumber.Value);
         }
         stream.Seek((long)page * 65536, SeekOrigin.Begin);
         var bytes = new byte[65536]; var read = stream.ReadAtLeast(bytes, bytes.Length, false);

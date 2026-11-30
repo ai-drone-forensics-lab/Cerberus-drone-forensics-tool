@@ -103,7 +103,7 @@ def run(request, config):
         raise ValueError("Provide aircraft, Android or iOS inputs")
     # No complete workflow exists for these models in this checkout.
     if request["manufacturer"] != "HOVERAir" or request["model"] != "X1 Pro" or request.get("flightRecords"):
-        raise ValueError("This engine checkout currently provides a complete HOVERAir X1 Pro workflow only")
+        raise ValueError("The Desktop adapter currently supports new evidence analysis for HOVERAir X1 Pro only; this is an adapter limitation, not a missing engine plugin. Open a compatible Analysis DB for other models.")
     case_dir = Path(request["caseDirectory"]).resolve()
     if any(character in str(case_dir) for character in "#?%"):
         raise ValueError("Analysis engine 0.7 requires a case path without #, ? or %; choose another workspace folder")

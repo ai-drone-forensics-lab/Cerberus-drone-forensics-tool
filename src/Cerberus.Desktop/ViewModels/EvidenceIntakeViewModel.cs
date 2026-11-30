@@ -72,7 +72,9 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public bool IsWorkspaceStep => Step == 2;
     public bool HasManufacturer => manufacturer is not null;
     public bool IsDji => manufacturer?.Name == "DJI";
-    public string SelectedModel { get => selectedModel; set { if (Set(ref selectedModel, value)) UpdateSummary(); } }
+    public bool SupportsNewAnalysis => manufacturer?.Name == "HOVERAir" && SelectedModel == "X1 Pro";
+    public const string UnsupportedNotice = "현재 UI의 새 증거 분석 연결은 HOVERAir X1 Pro만 지원합니다. 다른 기종은 분석 결과 열기를 사용하세요. 파일·다중 입력은 아직 연결되지 않았습니다.";
+    public string SelectedModel { get => selectedModel; set { if (Set(ref selectedModel, value)) { UpdateSummary(); Notice = value != "기종 선택" && !SupportsNewAnalysis ? UnsupportedNotice : ""; } } }
     public string Notice { get => notice; set => Set(ref notice, value); }
     public string WorkspacePath { get => workspacePath; set { if (Set(ref workspacePath, value)) { PreparedSelection = null; Changed(nameof(WorkspaceCaption)); } } }
     public string WorkspaceCaption => WorkspacePath.Length == 0 ? "작업 사본을 저장할 폴더 선택" : WorkspacePath;
@@ -103,7 +105,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         SelectedModel = "기종 선택";
         if (!IsDji) flightRecords = [];
         PreparedSelection = null;
-        Notice = "";
+        Notice = SelectedModel != "기종 선택" && !SupportsNewAnalysis ? UnsupportedNotice : "";
         Changed(nameof(HasManufacturer)); Changed(nameof(IsDji)); Changed(nameof(FlightRecordCaption));
         UpdateSummary();
     }
@@ -118,7 +120,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     {
         if (!HasManufacturer || SelectedModel == "기종 선택" || !Models.Contains(SelectedModel))
         { Step = 0; Notice = "제조사와 기종을 선택하세요."; return; }
-        if (Step == 0) { Step = 1; Notice = ""; UpdateSummary(); return; }
+        if (Step == 0) { Step = 1; Notice = SupportsNewAnalysis ? "" : UnsupportedNotice; UpdateSummary(); return; }
         if (!Sources.Any(s => s.HasPath) && (!IsDji || flightRecords.Length == 0))
         { Step = 1; Notice = "증거 폴더 또는 FlightRecord 파일을 선택하세요."; return; }
         if (Sources.Any(s => s.Path is not null && !Directory.Exists(s.Path)) || (IsDji && flightRecords.Any(p => !File.Exists(p))))
@@ -127,6 +129,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         if (!Directory.Exists(WorkspacePath)) { Notice = "작업 사본을 저장할 폴더를 선택하세요."; return; }
         if (Sources.Any(s => s.Path is not null && Overlaps(s.Path, WorkspacePath)))
         { Notice = "증거 폴더와 겹치지 않는 작업 폴더를 선택하세요."; return; }
+        if (!SupportsNewAnalysis) { Step = 0; Notice = UnsupportedNotice; return; }
         PreparedSelection = new(manufacturer!.Name, SelectedModel,
             Sources.Where(s => s.HasPath).ToDictionary(s => s.Key, s => s.Path!),
             IsDji ? flightRecords.ToArray() : [], WorkspacePath);

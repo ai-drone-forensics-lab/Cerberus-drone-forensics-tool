@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Cerberus.Desktop.Models;
 
-public sealed record CaseRecord(string Id, string Date, string Time, string Title, string Source, string Path, string Locator, string Raw, string? Flight, double? UtcSeconds = null, double? RelativeSeconds = null, string? Clock = null, long? SessionId = null, long? ActionId = null, long? RecordId = null)
+public sealed record CaseRecord(string Id, string Date, string Time, string Title, string Source, string Path, string Locator, string Raw, string? Flight, double? UtcSeconds = null, double? RelativeSeconds = null, string? Clock = null, long? SessionId = null, long? ActionId = null, long? RecordId = null, bool CanOpenOriginal = true)
 {
     public double SortSeconds => UtcSeconds ?? RelativeSeconds ?? Timestamp.ToUnixTimeMilliseconds() / 1000.0;
     public DateTimeOffset Timestamp => UtcSeconds is { } utc ? DateTimeOffset.FromUnixTimeMilliseconds((long)(utc * 1000)) : DateTimeOffset.Parse($"{Date}T{Time}+09:00", System.Globalization.CultureInfo.InvariantCulture);

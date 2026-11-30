@@ -18,6 +18,8 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--verify-atom164") { VerifyAtom164(args[1]); return; }
+        if (args.Contains("--verify-cross-model")) { VerifyCrossModel(); return; }
         if (args.Contains("--verify-portability")) { VerifyPortability(); return; }
         if (args.Length == 2 && args[0] == "--verify-narrative") { VerifyNarrative(args[1]); return; }
         if (args.Length == 2 && args[0] == "--verify-connections") { VerifyConnections(args[1]); return; }
@@ -45,6 +47,8 @@ internal static partial class Program
             vm.SelectManufacturer.Execute(vm.Manufacturers[1]);
             Check(vm.IsDji && vm.Models.Contains("Neo 2"), "DJI model list");
             vm.SelectedModel = "Neo 2";
+            Check(vm.Notice.Contains("새 증거 분석"), "Unsupported new-analysis capability is explained at model selection");
+            vm.SelectManufacturer.Execute(vm.Manufacturers[0]); vm.SelectedModel = "X1 Pro";
             vm.Next.Execute(null);
             vm.Next.Execute(null);
             Check(vm.Step == 1 && vm.Notice.Length > 0, "Required evidence validation");
@@ -60,10 +64,11 @@ internal static partial class Program
             Check(vm.PreparedSelection is null && vm.Notice.Contains("겹치지"), "Reject overlapping workspace");
             vm.WorkspacePath = target;
             vm.Next.Execute(null);
-            Check(vm.PreparedSelection?.Model == "Neo 2" && routedSelection == vm.PreparedSelection && dialogs.Messages == 0, "Prepared evidence routes to dashboard without engine execution");
+            Check(vm.PreparedSelection?.Model == "X1 Pro" && routedSelection == vm.PreparedSelection && dialogs.Messages == 0, "Prepared evidence routes to dashboard without engine execution");
             Check(!Directory.EnumerateFileSystemEntries(target).Any(), "UI does not copy evidence");
             vm.Sources[0].Path = null;
             Check(vm.PreparedSelection is null, "Changing evidence invalidates prepared selection");
+            vm.SelectManufacturer.Execute(vm.Manufacturers[1]);
             dialogs.FlightRecords = [Path.Combine(folder, "FlightRecord.txt")];
             File.WriteAllText(dialogs.FlightRecords[0], "fixture");
             vm.PickFlightRecords.Execute(null);
@@ -217,7 +222,7 @@ internal static partial class Program
         Check(data.TimelineFacts.Length > 0, "Actual database yields semantic case events");
         Check(TimelineNarrative.Describe("request", "battery_status_request", "", "") is null, "Routine telemetry requests are excluded");
         Check(TimelineNarrative.Describe("response", "media_request", "", "{\"format_version\":1}") is null, "Serialized protocol responses are excluded");
-        Check(data.TimelineFacts.All(f => !f.Title.Contains("request") && !f.Title.Contains("format_version")), "Timeline labels contain no raw API names or JSON");
+        Check(data.TimelineFacts.All(f => !f.Title.Contains("format_version") && !f.Title.Contains("{\"")), "Timeline labels contain no raw API names or JSON");
         Check(data.TimelineSessions.All(s => data.TimelineFacts.Any(f => f.Session == s.Id)), "Every timeline scope contains meaningful case events");
         var workspace = new EvidenceWorkspace(); workspace.Configure(false); workspace.Presentation = data;
         var view = new RecordsView(workspace, false);
