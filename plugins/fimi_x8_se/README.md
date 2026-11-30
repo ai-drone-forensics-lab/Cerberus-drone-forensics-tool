@@ -71,3 +71,6 @@ for clock, coordinate, interval and interpretation rules. This derived report
 does not infer requests, physical collisions or a target's identity.
 BOX tracking codes remain raw, and navigation, attitude and IMU streams stay
 separate. BOX UTC requires the Common loader's admitted file/hash/range proof.
+Confirmed playback receipt UTC is also stored for mode and RC observations.
+Common clock IDs are stable across uncertainty bases of one admitted recording;
+different recordings and unconfirmed clocks remain separate.

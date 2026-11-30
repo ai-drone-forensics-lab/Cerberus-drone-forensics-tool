@@ -71,9 +71,34 @@ Common height quality includes the original reported metre value and its
 field location. A playback home-distance observation is carried separately
 as `fimi_reported_home_distance`, with `computed_from_coordinates=false`.
 Neither addition changes the canonical height reference or the database
-schema. Loader version 11 prevents reuse of the previous observation handoff.
+schema. Loader version 12 prevents reuse of the previous observation handoff.
 
 RC windows require both elapsed-time and original source-sequence boundaries,
 so repeated counter values after a reset cannot mix control samples from
 different stretches. Excluded source records are listed with their reason
 and source reference. Engine incident correlation remains a separate task.
+
+## Common clock identity and receipt timestamps
+
+The loader independently recomputes playback/relay alignment from the sealed
+mapped input before admitting playback UTC. It checks the normalized claim,
+original playback identity, record order, field location, clock residual and
+iOS cache exclusions. A normalized artifact cannot supply the private receipt.
+Confirmed receipt time is stored in `time_position.sample_time_utc_s` for
+playback state, RC and other timed observations, including observations without
+coordinates. It is app record/reception time, not a sensor generation time.
+A negative app offset covered by verified alignment can have UTC while its
+relative elapsed value remains unavailable. Conflicting leading cache records
+stay undated; the loader does not fill their times from adjacent observations.
+
+All admitted playback timestamps of one recording name their verified anchor
+with `value_basis.uncertainty_json.clock.id`. All admitted BOX timestamps of
+one flight correspondence name that correspondence. Range-specific bases still
+retain receipt uncertainty, extrapolation and unconfirmed clock drift; changing
+those bounds does not create a new clock. Distinct recordings keep distinct
+identities. No unmeasured cross-device `clock.follows` relation is asserted.
+
+These are loader projections over unchanged normalization-13 artifacts. Source
+timing metadata records the loading projection separately, so the earlier
+normalization diagnostic about final storage is not mistaken for the final
+Common timestamp. Processing requests include the new loader version.

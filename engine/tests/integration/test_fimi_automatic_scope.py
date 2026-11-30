@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import replace
+from copy import deepcopy
 import json
 from pathlib import Path
 import sqlite3
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 from io import BytesIO
 from zipfile import ZipFile
+from uuid import uuid4
 
 from cerberus_engine.cases.session import CaseSession
 from cerberus_engine.detection.service import detect_and_prepare_inputs
@@ -70,7 +72,7 @@ class AutomaticScopeTests(unittest.TestCase):
         self.registry = PluginRegistry()
         self.registry.load_path(Path(__file__).resolve().parents[3] / 'plugins/fimi_x8_se/plugin.py')
 
-    def source(self, prefix='one', platform='android', mismatch=False, drift=0):
+    def source(self, prefix='one', platform='android', mismatch=False, drift=0, reset=False, negative=False):
         root = self.root / 'source' / prefix
         app = root / ('com.fimi.app.x8h' if platform == 'android' else 'AppDomain-com.fimi.x8h')
         if platform == 'android':
@@ -87,12 +89,24 @@ class AutomaticScopeTests(unittest.TestCase):
         heart = bytearray(13)
         heart[6], heart[7] = 3, 11
         points = (playback(b'\x0e\x05', bytes([5]) * 3, 0)
+                  + playback(b'\x0b\x12', b'\x01', 100)
                   + playback(b'\x0c\x02', sport, 500)
-                  + (playback(b'\x0c\x01', heart, 600) if platform == 'ios' else b'')
+                  + playback(b'\x0c\x01', heart, 600)
+                  + playback(b'\x0b\x02', struct.pack('<HHHH', 512, 900, 0, 1023), 700)
                   + playback(b'\x0e\x05', bytes([6]) * 3, 1000))
+        if negative:
+            points = (playback(b'\x0e\x05', bytes([5])*3, -1000)
+                      + playback(b'\x0b\x12', b'\x01', -900)
+                      + playback(b'\x0c\x01', heart, -500)
+                      + playback(b'\x0b\x02', struct.pack('<HHHH', 512, 900, 0, 1023), -400)
+                      + playback(b'\x0c\x02', sport, -300)
+                      + playback(b'\x0e\x05', bytes([6])*3, 1000))
+        if reset:
+            points += playback(b'\x0b\x02', struct.pack('<HHHH', 512, 512, 512, 512), 100)
         (play / f'{LABEL}.playback').write_bytes(protect(points, platform, 'playback'))
         (sdk / f'{LABEL}.relay').write_bytes(protect(
-            relay(8 if mismatch else 5, EPOCH) + relay(6, EPOCH + 1000 + drift), platform, 'relay'))
+            relay(8 if mismatch else 5, EPOCH-1000 if negative else EPOCH)
+            + relay(6, EPOCH + 1000 + drift), platform, 'relay'))
         return root
 
     def prepared(self, case, source, platform):
@@ -129,6 +143,19 @@ class AutomaticScopeTests(unittest.TestCase):
                 self.assertFalse(context['fimi_reported_home_distance']['computed_from_coordinates'])
                 self.assertEqual(context['fimi_height_assessment']['reported_value']['value_m'], 2.5)
                 self.assertEqual(context['fimi_height_assessment']['origin_status'], 'unconfirmed')
+                for table, predicate, expected in (('behavior', 'flight_mode IS NOT NULL', 600),
+                                                    ('control', "event_role='control_input'", 700)):
+                    utc, clock_id = db.execute(f"""SELECT t.sample_time_utc_s,
+                        json_extract(v.uncertainty_json,'$.clock.id') FROM {table} b
+                        JOIN time_position t USING(source_record_id)
+                        JOIN value_basis v ON v.basis_id=t.time_basis_id
+                        WHERE {predicate} AND t.sample_time_utc_s IS NOT NULL""").fetchone()
+                    self.assertEqual(utc, (EPOCH + expected)/1000)
+                    self.assertIsNotNone(clock_id)
+                    stored_clock, = db.execute(f"""SELECT json_extract(s.record_locator,
+                        '$.fimi_timing.loading_projection.clock_id') FROM source_record s
+                        JOIN {table} b USING(source_record_id) WHERE {predicate}""").fetchone()
+                    self.assertEqual(stored_clock, clock_id)
             again = process_prepared_inputs(case, (prepared,), self.root / 'retry', registry=self.registry)
             self.assertTrue(again.reused)
             self.assertIsNotNone(again.scenario_observations, again.diagnostics)
@@ -143,6 +170,65 @@ class AutomaticScopeTests(unittest.TestCase):
             self.assertTrue(any(d['code'] == 'FIMI_APP_SCOPE_REQUIRED' for d in result.diagnostics))
             with closing(sqlite3.connect(result.common.database)) as db:
                 self.assertEqual(db.execute('SELECT count(sample_time_utc_s) FROM time_position').fetchone()[0], 0)
+
+    def test_receipt_clock_is_recomputed_before_common_projection(self):
+        from plugins.fimi_x8_se.mapping.jsonl import map_prepared_inputs
+        from plugins.fimi_x8_se.normalization.runner import normalize_mapped_handoff
+        from plugins.fimi_x8_se.normalization.normalizer import _Anchors
+        from plugins.fimi_x8_se.loading.app_clock import AppClockVerifier
+
+        source = self.source()
+        with CaseSession(self.root / 'case', aircraft_model='X8 SE 2022 V2') as case:
+            prepared = self.prepared(case, source, 'android')
+            mapped = map_prepared_inputs(case, (prepared,), self.root/'mapped', registry=self.registry)
+            final = normalize_mapped_handoff(mapped.mapped_manifest, self.root/'normalized',
+                                             anchor_tolerance_ms={'android': 32, 'ios': 5})
+            anchors = _Anchors({'android': 32, 'ios': 5})
+            for line in mapped.mapped.read_text(encoding='utf8').splitlines():
+                anchors.observe(json.loads(line))
+            rows = [json.loads(line) for line in final.normalized.read_text(encoding='utf8').splitlines()]
+            heart = next(r for r in rows if r['record_ref']['structure']['record_structure'].endswith('FcHeart'))
+            verifier = AppClockVerifier(anchors)
+            receipt = verifier.verify(heart)
+            self.assertEqual(receipt['utc_s'], (EPOCH+600)/1000)
+            tampered = deepcopy(heart)
+            for result in tampered['normalization']['records']:
+                if 'log_elapsed_s' in result['quality']:
+                    result['quality']['log_elapsed_s']['context']['app_record_time_utc_s'] += 1
+            with self.assertRaisesRegex(ValueError, 'sealed source evidence'):
+                verifier.verify(tampered)
+            wrong_file = deepcopy(heart)
+            wrong_file['record_ref']['locator']['file_entry_id'] = str(uuid4())
+            with self.assertRaisesRegex(ValueError, 'another source file'):
+                verifier.verify(wrong_file)
+
+    def test_playback_reset_does_not_publish_mode_or_control_utc(self):
+        source = self.source(reset=True)
+        with CaseSession(self.root/'case', aircraft_model='X8 SE 2022 V2') as case:
+            prepared = self.prepared(case, source, 'android')
+            result = process_prepared_inputs(case, (prepared,), self.root/'flow', registry=self.registry)
+            with closing(sqlite3.connect(result.common.database)) as db:
+                self.assertEqual(db.execute('SELECT count(sample_time_utc_s) FROM time_position').fetchone()[0], 0)
+                self.assertGreater(db.execute("SELECT count(*) FROM control WHERE event_role='control_input'").fetchone()[0], 0)
+
+    def test_verified_negative_ios_offsets_keep_utc_without_negative_elapsed(self):
+        source = self.source(platform='ios', negative=True)
+        with CaseSession(self.root/'case', aircraft_model='X8 SE 2022 V2') as case:
+            prepared = self.prepared(case, source, 'ios')
+            result = process_prepared_inputs(case, (prepared,), self.root/'flow', registry=self.registry)
+            self.assertIsNotNone(result.common)
+            with closing(sqlite3.connect(result.common.database)) as db:
+                for table, condition, offset in (('behavior', 'flight_mode IS NOT NULL', -500),
+                                                  ('control', "event_role='control_input'", -400)):
+                    utc, elapsed = db.execute(f"""SELECT t.sample_time_utc_s,t.log_elapsed_s
+                        FROM {table} b JOIN time_position t USING(source_record_id)
+                        WHERE {condition} AND t.sample_time_utc_s IS NOT NULL""").fetchone()
+                    self.assertEqual(utc, (EPOCH+offset)/1000)
+                    self.assertIsNone(elapsed)
+                utc, elapsed = db.execute('''SELECT sample_time_utc_s,log_elapsed_s FROM time_position
+                    WHERE latitude_deg IS NOT NULL AND sample_time_utc_s IS NOT NULL''').fetchone()
+                self.assertEqual(utc, (EPOCH-300)/1000)
+                self.assertIsNone(elapsed)
 
     def test_observation_report_failure_keeps_committed_load_reusable(self):
         source = self.source()
