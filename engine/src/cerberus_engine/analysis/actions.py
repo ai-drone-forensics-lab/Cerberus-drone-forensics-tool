@@ -80,10 +80,13 @@ Verdicts (step 5). The request stage and the execution stage are judged apart.
                       request_id, function or order, or a state change or action that holds as for execute_verdict:
                       either shows that the request reached the aircraft. Otherwise undetermined.
     execute_verdict   user_request when the request stage is user_request, no reply is a reject, and a state
-                      change or action follows by request_id, function or order, or a capture holds the execution
-                      (time_ground.span); otherwise undetermined. A step found by time alone, accepted or not, is
-                      kept in the chain but judges nothing: a request near a change of state does not show that it
-                      was carried out, as automatic and periodic requests come near every change (issue #101).
+                      change or action follows by request_id, function or order, or by time and accepted;
+                      otherwise undetermined. A step found by time that was not accepted is kept in the chain
+                      and judges nothing. An accepted step by time is attributed by its time, its clock and its
+                      being the only candidate, not by what it does: on one clock, as the first change after the
+                      only request before it, a state that the request's function has nothing to do with is
+                      taken too. The verdict names whom the execution is attributed to under this rule; it does
+                      not say that the command succeeded (issue #152 took back the limit of issue #101).
     aircraft_internal is not given: COMMON has no column for an internal reason of the aircraft, and an action
                       without a request is not taken for one.
 
@@ -145,7 +148,7 @@ from .records import Rec, order_key, source_key
 from .sessions import Session
 from .track import MAX_GAP_S, Track, height_origin
 
-RULE_VERSION = "0.11.0"
+RULE_VERSION = "0.12.0"
 NO_LINKED_DEVICE, NO_LINKED_AIRCRAFT = "no_linked_device_session", "no_linked_aircraft_session"
 STATUS_REPORT = "status_report"
 EVENT_ATTACH_S = 5.0
@@ -576,9 +579,7 @@ def _judge(action: Action) -> None:
         return
     received = [e for e in action.events if e is not action.anchor and e.kind in (REPLY, REQUEST) and _counts(e)]
     executed = [e for e in action.events if e is not action.anchor and e.kind in (STATE, EXECUTE, CAPTURE)]
-    # nearness in time alone does not show an execution (issue #101): a step found by time stays in the chain, and
-    # judges only when a capture holds the execution (the span of two records of one recording)
-    carried = [e for e in executed if _counts(e) and (e.matched_by != BY_TIME or "span" in (e.time_ground or {}))]
+    carried = [e for e in executed if _counts(e)]       # a step by time judges when it was accepted (issue #152)
     if not received:
         action.missing.append({"step": "receive", "reason": "candidates" if action.candidates else "no_reply"})
     if not received and not carried:

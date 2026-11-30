@@ -2677,7 +2677,7 @@ class EventActionTest(EngineCase):
         a, c = by_name["a"], by_name["c"]
         self.assertEqual(a["steps"][2], ("st1", "status_report", "time", "state_change"))
         self.assertEqual((a["link_state"], a["request_verdict"], a["execute_verdict"], a["missing_links"]),
-                         ("linked", "user_request", "undetermined", [{"reason": "time_only", "step": "status_report"}, {"reason": "aircraft_not_acquired", "step": "execute"}]))
+                         ("linked", "user_request", "user_request", [{"reason": "aircraft_not_acquired", "step": "execute"}]))
         fact = a["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["accepted"], fact["time_ground"]), (True, {"same_clock": True, "sole_request": True}))
         # the accepted state change starts the execution; nothing ends it but the track
@@ -2709,7 +2709,7 @@ class EventActionTest(EngineCase):
             action = by_name[command]
             fact = action["confirmed_facts"]["status_report"][0]
             self.assertEqual((action["steps"][2][0], action["execute_verdict"], fact["accepted"], fact["time_ground"]),
-                             (step, "undetermined", True, {"same_clock": True, "sole_request": True}), command)   # time alone judges nothing
+                             (step, "user_request", True, {"same_clock": True, "sole_request": True}), command)   # accepted by time: it judges (issue #152)
         for command in ("go2", "stop3", "go3"):
             action = by_name[command]
             self.assertEqual((action["execute_verdict"], action["confirmed_facts"]["status_report"][0]["time_ground"]),
@@ -2752,7 +2752,7 @@ class EventActionTest(EngineCase):
         self.assertEqual(go["steps"], [("send", "request", None, "request"), ("got", "receive", "function", "request"),
                                        ("mode", "state_change", "time", "state_change")])
         self.assertEqual((go["link_state"], go["request_verdict"], go["execute_verdict"]),
-                         ("linked", "user_request", "undetermined"))       # the reply holds, the state by time does not
+                         ("linked", "user_request", "user_request"))       # the state by time was accepted (issue #152)
         self.assertEqual(go["link_keys"], {"parameters": {"cmd": 7}})
         self.assertEqual(go["confirmed_facts"]["request"][0]["action_clock_s"], 112.0)   # device 110 + 2
         # times on the aircraft clock: the aircraft mode change starts it, the next mode ends it
@@ -2798,7 +2798,7 @@ class EventActionTest(EngineCase):
         fact = q["confirmed_facts"]["status_report"][0]
         self.assertEqual((fact["matched_by"], fact["accepted"], fact["time_ground"]["clock_bound"]),
                          ("time", True, {"earliest_s": 110.3, "latest_s": 111.3, "inside": True}))
-        self.assertEqual((q["link_state"], q["execute_verdict"]), ("linked", "undetermined"))
+        self.assertEqual((q["link_state"], q["execute_verdict"]), ("linked", "user_request"))
         self.assertEqual(q2["confirmed_facts"]["status_report"][0]["accepted"], False)
         self.assertEqual((q2["link_state"], q2["execute_verdict"]), ("pending", "undetermined"))
 
@@ -2884,7 +2884,8 @@ class EventActionTest(EngineCase):
         # only an execution found by request_id or function keeps an aircraft step found by time out
         self.assertEqual([s[:3] for s in go["steps"]], [("send", "request", None), ("dev", "state_change", "time"),
                                                        ("mode", "state_change", "time")])
-        self.assertEqual((go["link_state"], go["execute_verdict"]), ("pending", "undetermined"))
+        # the device step was accepted and judges; the aircraft step was not, so the chain stays pending
+        self.assertEqual((go["link_state"], go["execute_verdict"]), ("pending", "user_request"))
 
     def test_without_an_offset_the_kth_request_of_a_function_on_both_sides_is_joined(self):
         aircraft, device = self.pair(boundaries=False)
@@ -2910,13 +2911,13 @@ class EventActionTest(EngineCase):
         self.keyed(run, "s0", 100.0, "F")
         self.keyed(run, "s1", 200.0, "F")
         self.ctl(run, "go", 110.0, event_role="request", command="fly", params='"UP"')
-        self.ctl(run, "did", 110.1, event_role="action", action="UP", role="Fc")        # names the request parameter
+        self.ctl(run, "did", 110.1, event_role="action", action="TAKEOFF", role="Fc")   # found by time, accepted
         self.ctl(run, "look", 150.0, event_role="request", command="cam")
         self.ctl(run, "seen", 150.5, event_role="action", action="TURN", role="Fc", clock="CAM")
         self.analyse()
         by_name = {a["function_name"]: a for a in self.actions()}
         fly, cam = by_name["fly"], by_name["cam"]
-        self.assertEqual(fly["steps"][1], ("did", "status_report", "function", "start"))
+        self.assertEqual(fly["steps"][1], ("did", "status_report", "time", "start"))
         self.assertEqual((fly["request_verdict"], fly["execute_verdict"]), ("user_request", "user_request"))
         self.assertEqual(fly["missing_links"], [{"reason": "no_reply", "step": "receive"}, {"reason": "aircraft_not_acquired", "step": "execute"}])
         self.assertEqual((cam["request_verdict"], cam["execute_verdict"]), ("undetermined", "undetermined"))
@@ -3075,9 +3076,12 @@ class EventActionTest(EngineCase):
         self.ctl(run, "r2", 110.2, event_role="response", result="1")
         self.ctl(run, "req2", 150.0, event_role="request", command="b")
         self.ctl(run, "r3", 150.1, event_role="response", result="0")
+        self.common.record(run, "st", "android")           # accepted by time (issue #152): the reject still limits
+        self.common.behavior(run, "st", utc_s=151.0, tracking_state="T", role="Cam")
         self.analyse()
         by_name = {a["function_name"]: a for a in self.actions()}
         a, b = by_name["a"], by_name["b"]
+        self.assertEqual(b["confirmed_facts"]["status_report"][0]["accepted"], True)
         self.assertEqual((a["link_state"], a["request_verdict"], a["execute_verdict"]),
                          ("pending", "undetermined", "undetermined"))
         self.assertEqual(len(a["candidates"][0]["event_ids"]), 2)
