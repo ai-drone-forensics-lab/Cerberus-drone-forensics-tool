@@ -108,11 +108,13 @@ def _begin_run(target: EvidenceTarget, model: str) -> UUID:
             db.execute(
                 """INSERT INTO parse_run
                    (parse_run_id,target_id,attempt_number,plugin_id,plugin_version,
-                    parser_version,config_hash,parse_status,started_at)
-                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                    parser_version,config_hash,parse_status,started_at,parsed_record_count)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (run_id.bytes, target.target_id.bytes, attempt, plugin_id, "1",
                  MAVIC_PARSER_VERSION if model == "mavic_air2" else NEO_PARSER_VERSION if model == "neo" else NEO2_PARSER_VERSION,
-                 config_hash, "RUNNING", _stamp()),
+                 # No records have completed when the attempt starts. Engine
+                 # recovery requires an integer count if this process exits.
+                 config_hash, "RUNNING", _stamp(), 0),
             )
             from plugins.dji.processing import CURRENT
             owner = None
