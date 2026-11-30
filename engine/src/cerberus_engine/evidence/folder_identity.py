@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 import os
 import stat
 from pathlib import Path
@@ -11,7 +12,7 @@ from ..persistence.evidence_store import registered_folder_entries
 from ..workspaces.workspace import local_path
 from .errors import InputRegistrationCancelled
 from .limits import check_entry_limit
-from .readers import _local_kind, _open_local, _stat_signature, _SPECIAL_MODE_TYPES
+from .readers import _local_kind, _open_local, _stat_signature, _signature_changed, _SPECIAL_MODE_TYPES
 
 
 def check_cancel(cancel):
@@ -31,6 +32,14 @@ class FolderSnapshot:
     def verify(self, source, cancel=None):
         current = snapshot_folder(source, cancel)
         if current != self:
+            for name in sorted(self.entries.keys() | current.entries.keys()):
+                before, after = self.entries.get(name), current.entries.get(name)
+                if before != after:
+                    logging.getLogger(__name__).warning(
+                        "Source inventory changed: path=%s before=%s after=%s", source / name, before, after,
+                    )
+            for name in sorted(self.signatures.keys() & current.signatures.keys()):
+                _signature_changed(source / name, self.signatures[name], current.signatures[name])
             raise OSError("The source folder changed during registration or restoration.")
 
     def read_entries(self, entries, cancel=None):
@@ -91,12 +100,12 @@ def snapshot_folder(source: Path, cancel=None) -> FolderSnapshot:
                 raise OSError("The folder contains an entry whose identity cannot be verified.")
             entries[name] = _row(name, kind, status, sha256, size, target, info.st_mode, info.st_mtime_ns)
             signatures[name] = _stat_signature(info)
-        if signatures[relative] != _stat_signature(folder.lstat()):
+        if _signature_changed(folder, signatures[relative], _stat_signature(folder.lstat())):
             raise OSError("The source folder changed while its entries were listed.")
     for name, signature in signatures.items():
         check_cancel(cancel)
         path = source if name == "." else source.joinpath(*name.split("/"))
-        if _stat_signature(path.lstat()) != signature:
+        if _signature_changed(path, signature, _stat_signature(path.lstat())):
             raise OSError("A source entry changed while the folder was checked.")
     return FolderSnapshot(entries, signatures)
 
