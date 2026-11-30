@@ -7,17 +7,18 @@ from pathlib import Path
 
 from .actions import Action, as_row, dumps
 from .errors import AnalysisError
-from .events import STATE, UNDETERMINED, ConditionStretch, Event, Overlap, WarningInterval
+from .events import STATE, ConditionStretch, Event, Overlap, WarningInterval
 from .flow import FlowItem
 from .identity import Identity
 from .links import Link
+from .observations import AxisDefinition, ControlPart, Series, Usage, axis_readings
 from .position import Position
 from .records import UTC, utc_clock
 from .sessions import Session
 from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
@@ -189,25 +190,117 @@ def add_state_intervals(db: sqlite3.Connection, events: list[Event]) -> int:
     """state_interval rows of the state events, once the events have their ids (issue #167)."""
     rows = [(e.event_id, e.until.record_id, None if e.next is None else e.next.event_id, e.records, e.repeated,
              e.widest_step, e.ended_by, e.rec.line, utc_clock(e.rec) if e.rec.line == UTC else None, e.rec.at, e.until.at,
-             None if e.next is None else e.next.rec.at)
+             None if e.next is None else e.next.rec.at, e.semantic_key)
             for e in events if e.kind == STATE]
     db.executemany(
         """INSERT INTO state_interval (event_id, until_record_id, next_event_id, records, repeated_times,
-                                       widest_step_s, ended_by, timeline, clock, from_at, to_at, next_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+                                       widest_step_s, ended_by, timeline, clock, from_at, to_at, next_at,
+                                       semantic_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
     return len(rows)
 
 
 def add_control_axes(db: sqlite3.Connection, events: list[Event]) -> int:
-    """control_input_axis rows of the control input stretches, once the events have their ids (issue #167)."""
-    rows = [(e.event_id, axis, v["records"], v["repeated_times"], v["min"], v["max"], v["first"], v["last"],
-             v["distinct"], v["changes"], UNDETERMINED)
-            for e in events if e.axes for axis, v in e.axes.items()]
+    """control_input_axis rows of the control input stretches, once the events have their ids and their parts
+    (issues #167 and #171): the raw values of each axis, and how its values read under the definitions given."""
+    rows = []
+    for e in events:
+        if not e.axes:
+            continue
+        readings = axis_readings(e)
+        rows += [(e.event_id, axis, v["records"], v["repeated_times"], v["min"], v["max"], v["first"], v["last"],
+                  v["distinct"], v["changes"], *readings[axis]) for axis, v in e.axes.items()]
     db.executemany(
         """INSERT INTO control_input_axis (event_id, axis, records, repeated_times, min_value, max_value,
-                                           first_value, last_value, distinct_values, changes, activity)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+                                           first_value, last_value, distinct_values, changes, neutral, non_neutral,
+                                           unknown, activity)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
     return len(rows)
+
+
+def add_axis_definitions(db: sqlite3.Connection, run_id: int, definitions: dict[AxisDefinition, Usage]) -> None:
+    """control_axis_definition rows of the definitions that were applied to a sample; their ids are given here so
+    that a part can name them (issue #171)."""
+    next_id = db.execute("SELECT coalesce(max(definition_ref), 0) + 1 FROM control_axis_definition").fetchone()[0]
+    rows = []
+    for number, (d, usage) in enumerate(definitions.items()):
+        usage.row_id = next_id + number
+        low, high = d.neutral if d.neutral is not None else (None, None)
+        rows.append((usage.row_id, run_id, d.axis, d.definition_id, d.unit, d.minimum, d.maximum, low, high,
+                     d.direction, d.basis, d.scope, usage.records, usage.first.record_id, usage.last.record_id))
+    db.executemany(
+        """INSERT INTO control_axis_definition (definition_ref, analysis_run_id, axis, definition_id, unit, minimum,
+                                                maximum, neutral_low, neutral_high, direction, basis, scope, records,
+                                                first_record_id, last_record_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+
+
+def add_control_parts(db: sqlite3.Connection, parts: list[ControlPart],
+                      definitions: dict[AxisDefinition, Usage]) -> None:
+    """control_input_part and control_input_part_axis rows, once the events and the definitions have their ids."""
+    next_id = db.execute("SELECT coalesce(max(part_id), 0) + 1 FROM control_input_part").fetchone()[0]
+    rows, axes = [], []
+    for number, part in enumerate(parts):
+        part.part_id = next_id + number
+        neutral, non_neutral, unknown, reasons = part.counts()
+        rows.append((part.part_id, part.event.event_id, part.part_no, part.rec.record_id, part.until.record_id,
+                     part.records, neutral, non_neutral, unknown, _json(reasons)))
+        for axis, definition in zip(part.axes, part.definitions):
+            neutral, non_neutral, unknown, reasons = part.counts(part.axes[axis])
+            axes.append((part.part_id, axis, None if definition is None else definitions[definition].row_id, neutral,
+                         non_neutral, unknown, _json(reasons)))
+    db.executemany(
+        """INSERT INTO control_input_part (part_id, event_id, part_no, record_id, until_record_id, records, neutral,
+                                           non_neutral, unknown, unknown_reasons)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+    db.executemany(
+        """INSERT INTO control_input_part_axis (part_id, axis, definition_ref, neutral, non_neutral, unknown,
+                                                unknown_reasons)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""", axes)
+
+
+def add_measurements(db: sqlite3.Connection, run_id: int, series: list[Series]) -> int:
+    """measurement_series and measurement_value rows, once the sessions have their ids (issue #171). Gives the
+    number of values."""
+    next_id = db.execute("SELECT coalesce(max(series_id), 0) + 1 FROM measurement_series").fetchone()[0]
+    rows, values = [], []
+    for number, group in enumerate(series):
+        group.series_id = next_id + number
+        m, found = group.head, group.values
+        low, high = min(found, key=lambda v: v[3].value), max(found, key=lambda v: v[3].value)
+        timed = group.timeline is not None
+        rows.append((group.series_id, run_id, None if group.session is None else group.session.session_id,
+                     m.quantity, m.unit, m.value_kind, *m.reference, _json(list(m.fields)), m.time_kind,
+                     m.time_status, group.timeline, group.clock, m.basis, m.derivation, len(found),
+                     group.repeated, found[0][0].record_id, found[-1][0].record_id,
+                     found[0][0].at if timed else None, found[-1][0].at if timed else None,
+                     found[0][3].value, found[-1][3].value, low[3].value, high[3].value, low[0].record_id,
+                     high[0].record_id))
+        values += [(group.series_id, rec.record_id, table, occurrence, v.item, v.value, rec.at if timed else None)
+                   for rec, table, occurrence, v in found]
+    db.executemany(
+        """INSERT INTO measurement_series (series_id, analysis_run_id, session_id, quantity, unit, value_kind,
+                                           reference_kind, reference_key, reference_status, source_fields,
+                                           time_kind, time_status, timeline, clock, basis, derivation, samples,
+                                           repeated_times, first_record_id, last_record_id, from_at, to_at,
+                                           first_value, last_value, min_value, max_value, min_record_id,
+                                           max_record_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+    db.executemany(
+        """INSERT INTO measurement_value (series_id, record_id, source_table, occurrence, item, value, at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""", values)
+    return len(values)
+
+
+def add_diagnostics(db: sqlite3.Connection, run_id: int, notes: list[tuple]) -> None:
+    """observation_diagnostic rows: what the engine did not read and what the plugin reports (issue #171)."""
+    db.executemany(
+        """INSERT INTO observation_diagnostic (analysis_run_id, source_table, origin, part, subject, code, reason,
+                                               records, first_record_id, last_record_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        ((run_id, table, origin, part, subject, code, reason, usage.records, usage.first.record_id,
+          usage.last.record_id) for table, origin, part, subject, code, reason, usage in notes),
+    )
 
 
 def add_flows(db: sqlite3.Connection, items: list[FlowItem]) -> None:

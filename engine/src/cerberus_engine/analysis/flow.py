@@ -18,7 +18,10 @@ Items.
                       control input reach from their first to their last record (state_interval, the event value);
                       a capture reaches to the end of its media; any other event is one instant. A warning
                       observation is an item only when its warning_bits were not read: where they were, the
-                      intervals of the active codes stand for it
+                      intervals of the active codes stand for it. detail names what step 9 read (issue #171): for
+                      a state the common meaning of its value (semantic_key) when its codebook entry gives one,
+                      for a stretch of control input that a definition was applied to its samples and how many
+                      read neutral, non_neutral and unknown
     warning_interval  an interval of one active warning code
     track_segment     one line segment of the session's track, from its first to its last point. detail gives its
                       number, its points, why it starts (break_before), the path along its points and the straight
@@ -56,7 +59,7 @@ from .records import UTC, Rec, order_key
 from .sessions import Session
 from .track import Track, height_origin
 
-RULE_VERSION = "0.1.0"
+RULE_VERSION = "0.2.0"       # 0.2.0: detail of a state and of a control input stretch (#171)
 EVENT, WARNING_INTERVAL, TRACK_SEGMENT, BOUNDARY = "event", "warning_interval", "track_segment", "boundary"
 KIND_ORDER = (BOUNDARY, TRACK_SEGMENT, EVENT, WARNING_INTERVAL)     # the order of items that start at one time
 REFERENCE = "reference"
@@ -114,7 +117,16 @@ def _event_item(event: Event) -> FlowItem | None:
     elif event.kind == CAPTURE and rec.utc_s is not None and rec.end_utc_s is not None and rec.end_utc_s >= rec.utc_s:
         end = rec.end_utc_s
     reading = CONFIRMED if event.meaning == CONFIRMED else REFERENCE if event.reference is not None else UNKNOWN
-    return FlowItem(event.session, rec.line, start, end, EVENT, event.event_type, rec, until, reading, event=event)
+    detail = None
+    if event.semantic_key is not None:
+        detail = {"semantic_key": event.semantic_key}
+    elif event.kind == INPUT and any(found is not None for part in event.parts or () for found in part.definitions):
+        counts = [part.counts()[:3] for part in event.parts]
+        detail = {"samples": sum(part.records for part in event.parts), "parts": len(event.parts),
+                  **{name: sum(found[number] for found in counts)
+                     for number, name in enumerate(("neutral", "non_neutral", "unknown"))}}
+    return FlowItem(event.session, rec.line, start, end, EVENT, event.event_type, rec, until, reading, event=event,
+                    detail=detail)
 
 
 def _segments(session: Session, track: Track) -> list[FlowItem]:
