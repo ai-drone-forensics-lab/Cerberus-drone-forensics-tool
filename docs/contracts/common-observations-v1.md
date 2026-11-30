@@ -24,6 +24,44 @@ References identify observations, rather than physical objects or independent
 flights. A field locator retains its declared coordinate space, including
 plaintext offsets for encrypted sources.
 
+## Consumer interpretation
+
+The engine consumer in PR #176 reads envelopes on `time_position`, `behavior`
+and `control` rows. Producers put control-axis definitions only on the `control`
+row that carries the corresponding sample. Definitions on other tables are not
+RC samples. A consumer validates the entire envelope before using any member;
+one invalid measurement also prevents its other measurements and definitions
+from being interpreted. Diagnostics do not authorize partial acceptance.
+
+A measurement's `time_ref` identifies its owning record and a resolved time basis;
+it supplies no timestamp or clock offset. The engine places an `available`
+measurement at the time of that record selected from Common columns by the
+analysis record reader. Producers must not use an envelope to override that
+selection or to align it to a different record. If the record has no usable time,
+the measurement stays off a timeline even when its basis resolves. An unavailable
+or ambiguous measurement stays off a timeline even when the record has a time.
+A consumer keeps time kind/status, timeline and clock separate between series.
+
+`required_axes` is the complete set needed for that row's sample, not a list of
+whichever values happen to be present. A missing required value or definition
+keeps the sample unknown. An axis outside the set is `not_required` and does not
+block a sample; an empty set cannot establish neutrality. All required axes must
+be read before the sample can be neutral or non-neutral: a non-neutral axis does
+not override another required axis whose reading is unknown. A definition applies
+only on its enclosing row and inside its half-open sequence scope; it is never
+carried forward. FIMI requires all four axes and publishes unconfirmed hardware
+calibration, so its samples remain unknown rather than using the display centre.
+
+A semantic key names a reported meaning independently of the Common column that
+carries it. Consumers validate its version, raw code and evidence on that column;
+they must not infer session boundaries, physical tracking loss or a crash from a
+key alone. Producers retain the original column and its codebook context.
+
+The first consumer stores these observations in Analysis schema 7. Common stays
+at schema 5. Readers of analysis results must explicitly support schema 7; support
+for older analysis schemas alone does not establish compatibility. Deployments
+must include `contracts/common/` alongside the analysis migrations.
+
 ## Measurements
 
 Every measurement has a record-local `measurement_id`, `quantity`, finite numeric
