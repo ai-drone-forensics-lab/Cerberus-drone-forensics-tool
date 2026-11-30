@@ -1,0 +1,28 @@
+name: Desktop UI
+on:
+  pull_request:
+    paths:
+      - 'src/Cerberus.Desktop/**'
+      - 'src/Cerberus.EngineClient/**'
+      - 'tests/desktop/**'
+      - 'eng/*desktop*'
+      - 'Cerberus.slnx'
+      - 'global.json'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build
+        run: dotnet build Cerberus.slnx --configuration Release
+      - name: Portable result import
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-portability
+      - name: Desktop smoke
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build

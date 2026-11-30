@@ -1,0 +1,229 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Security.Cryptography;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using System.Text.RegularExpressions;
+using System.Data;
+using Cerberus.Desktop.Services;
+
+namespace Cerberus.Desktop.Views;
+
+public partial class FilesView : UserControl
+{
+    private readonly EvidenceWorkspace workspace;
+    private readonly ObservableCollection<EvidenceNode> tabs = [];
+    private EvidenceNode? folder, selected;
+    private string mode = "표 보기";
+    private int page, generation;
+    private bool hasNext, updating;
+    private string locator = "";
+    private string? requestedTable;
+    private long? requestedRow;
+    private CancellationTokenSource? searchCancellation;
+    private sealed record ViewState(string Mode, int Page, string? Table, string Locator);
+    private readonly Dictionary<string, ViewState> states = [];
+    public FilesView(EvidenceWorkspace workspace)
+    {
+        this.workspace = workspace; InitializeComponent(); Tree.ItemsSource = workspace.Roots; FileTabs.ItemsSource = tabs;
+        Media.MediaFailed += (_, e) => Notice.Text = "이 미디어 형식을 재생할 수 없습니다: " + e.ErrorException.Message;
+    }
+    public void Reset()
+    {
+        generation++; searchCancellation?.Cancel(); Media.Stop(); Media.Source = null;
+        tabs.Clear(); states.Clear(); selected = folder = null; Raw.Clear(); Rows.ItemsSource = null; Picture.Source = null; Info.Text = "";
+        Search.Clear(); Listing.ItemsSource = workspace.Roots;
+        Notice.Text = workspace.Warning;
+        EmptyEvidence.Visibility = !workspace.IsDemo && workspace.Roots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (EmptyEvidence.Visibility == Visibility.Visible) Notice.Text = "원본 증거 폴더가 등록되지 않아 파일 목록·원문·해시를 표시할 수 없습니다.";
+        if (workspace.Roots.FirstOrDefault() is { } root) ShowFolder(root);
+        if (workspace.IsDemo) _ = OpenPath("aircraft/logs/flight_001.csv");
+    }
+    public async Task OpenPath(string path, string locator = "")
+    {
+        try
+        {
+            var node = workspace.Find(path);
+            if (node is null) { Notice.Text = "해당 원본 파일을 찾을 수 없습니다."; return; }
+            if (node.IsDirectory) ShowFolder(node); else
+            {
+                var slash = node.Path.LastIndexOf('/'); if (slash > 0 && workspace.Find(node.Path[..slash]) is { } parent) ShowFolder(parent);
+                await OpenFile(node, locator); Notice.Text = locator.Length > 0 ? $"원본 위치: {locator}" : "";
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
+    }
+    public void SelectSource(string key)
+    {
+        if (workspace.Roots.FirstOrDefault(n => n.Path == key) is { } node) ShowFolder(node);
+        else
+        {
+            foreach (var toggle in SourceButtons.Children.OfType<RadioButton>()) toggle.IsChecked = Convert.ToString(toggle.Tag) == folder?.Path.Split('/')[0];
+            Notice.Text = "이 출처에는 등록된 폴더가 없습니다.";
+        }
+    }
+    private void ShowFolder(EvidenceNode node)
+    {
+        try
+        {
+            workspace.Load(node); folder = node; Listing.ItemsSource = node.Children; Breadcrumb.Text = (workspace.IsDemo ? "예시 사본 / " : "원본 폴더 / ") + node.Path;
+            foreach (var button in SourceButtons.Children.OfType<RadioButton>())
+            {
+                var active = Convert.ToString(button.Tag) == node.Path.Split('/')[0];
+                button.IsChecked = active;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
+    }
+    private async void TreeSelected(object sender, RoutedPropertyChangedEventArgs<object> e)
+    { if (e.NewValue is EvidenceNode node) { if (node.IsDirectory) ShowFolder(node); else await OpenFile(node); } }
+    private void TreeExpanded(object sender, RoutedEventArgs e)
+    { if (e.OriginalSource is TreeViewItem { DataContext: EvidenceNode node }) try { workspace.Load(node); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; } }
+    private async void ListOpen(object sender, MouseButtonEventArgs e)
+    { if (Listing.SelectedItem is EvidenceNode node) { if (node.IsDirectory) ShowFolder(node); else await OpenFile(node); } }
+    private void SourceClick(object sender, RoutedEventArgs e) => SelectSource((string)((FrameworkElement)sender).Tag);
+    private void ParentClick(object sender, RoutedEventArgs e)
+    {
+        if (folder is null) return;
+        var split = folder.Path.LastIndexOf('/');
+        if (split < 0) { folder = null; Listing.ItemsSource = workspace.Roots; Breadcrumb.Text = "작업 폴더"; }
+        else if (workspace.Find(folder.Path[..split]) is { } parent) ShowFolder(parent);
+    }
+    private async Task OpenFile(EvidenceNode node, string location = "")
+    {
+        if (node.IsDirectory) return;
+        var existing = tabs.FirstOrDefault(n => n.Path == node.Path);
+        if (existing is null) tabs.Add(node); else node = existing;
+        updating = true; FileTabs.SelectedItem = node; updating = false;
+        selected = node; page = 0; mode = node.Type is "DB" or "SQLITE" or "SQLITE3" or "CSV" or "TSV" ? "표 보기" : "원문 보기";
+        locator = location; requestedRow = null; requestedTable = null;
+        if (location.Length == 0 && states.TryGetValue(node.Path, out var saved)) { mode = saved.Mode; page = saved.Page; requestedTable = saved.Table; locator = saved.Locator; }
+        var dbLocation = Regex.Match(location, "^(.+) · rowid ([0-9]+)$");
+        if (dbLocation.Success) { requestedTable = dbLocation.Groups[1].Value; requestedRow = long.Parse(dbLocation.Groups[2].Value); }
+        if (location.StartsWith("line ") && node.Type == "CSV") mode = "원문 보기";
+        updating = true; Tables.ItemsSource = null; updating = false;
+        await RefreshPreview();
+    }
+    private async void TabChanged(object sender, SelectionChangedEventArgs e)
+    { if (!updating && ReferenceEquals(e.Source, FileTabs) && FileTabs.SelectedItem is EvidenceNode node) await OpenFile(node); }
+    private void CloseTab(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true; if (((Button)sender).Tag is not EvidenceNode node) return;
+        states.Remove(node.Path); tabs.Remove(node); if (tabs.Count == 0) { generation++; selected = null; Raw.Clear(); Rows.ItemsSource = null; Info.Text = ""; Picture.Source = null; Media.Stop(); Media.Source = null; }
+    }
+    private async void ModeClick(object sender, RoutedEventArgs e) { mode = (string)((FrameworkElement)sender).Tag; page = 0; await RefreshPreview(); }
+    private async void PreviousPage(object sender, RoutedEventArgs e) { if (page > 0) { page--; await RefreshPreview(); } }
+    private async void NextPage(object sender, RoutedEventArgs e) { if (hasNext) { page++; await RefreshPreview(); } }
+    private async void TableChanged(object sender, SelectionChangedEventArgs e) { if (!updating) { page = 0; await RefreshPreview(); } }
+    private void PreviewColumn(object? sender, DataGridAutoGeneratingColumnEventArgs e) { e.Column.Width = new DataGridLength(110); }
+    private async Task RefreshPreview()
+    {
+        if (selected is not { } node) return;
+        foreach (var toggle in ViewModes.Children.OfType<RadioButton>()) toggle.IsChecked = Convert.ToString(toggle.Tag) == mode;
+        var token = ++generation; var selectedTable = requestedTable ?? Tables.SelectedItem as string; var rowId = requestedRow; requestedRow = null; requestedTable = null;
+        Raw.Visibility = Visibility.Visible; Rows.Visibility = Picture.Visibility = Media.Visibility = Visibility.Collapsed; Media.Stop();
+        Info.Text = $"{node.Name}\n\n경로\n{node.Path}\n\n유형  {node.Type}\n크기  {node.Size}\n\n생성 시각 (UTC)\n{node.Created}\n수정 시각 (UTC)\n{node.Modified}";
+        if (mode == "파일 정보") { Raw.Text = Info.Text; return; }
+        try
+        {
+            if (mode != "HEX" && node.Type is "PNG" or "JPG" or "JPEG" or "BMP" or "GIF" && node.FullPath is not null)
+            {
+                using var stream = workspace.Open(node); var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit(); image.Freeze();
+                Picture.Source = image; Picture.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed; return;
+            }
+            if (mode != "HEX" && node.Type is "MP4" or "MOV" or "MP3" or "WAV" or "M4A" && node.FullPath is not null)
+            { Media.Source = new Uri(node.FullPath); Media.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed; Notice.Text = "미디어: 더블 클릭으로 재생·일시정지"; Media.MouseLeftButtonDown -= MediaClick; Media.MouseLeftButtonDown += MediaClick; return; }
+            var requestedPage = page; var requestedMode = mode;
+            var result = await Task.Run(() => EvidenceReader.Read(workspace, node, requestedMode, requestedPage, selectedTable, rowId));
+            if (token != generation) return;
+            Raw.Text = result.Text; Notice.Text = result.Table is not null ? result.Text : workspace.IsDemo ? "예시 기록 · 실제 증거 아님" : "읽기 전용";
+            if (result.PageIndex >= 0) page = result.PageIndex;
+            hasNext = result.HasNext; PageLabel.Text = $"{page + 1} 페이지";
+            updating = true;
+            if (result.Tables is { } names) { Tables.ItemsSource = names; Tables.SelectedItem = names.Contains(selectedTable) ? selectedTable : names.FirstOrDefault(); Tables.Visibility = Visibility.Visible; }
+            else Tables.Visibility = Visibility.Collapsed;
+            updating = false;
+            states[node.Path] = new(mode, page, Tables.SelectedItem as string, locator);
+            if (result.Table is not null)
+            {
+                Rows.ItemsSource = result.Table.DefaultView; Rows.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed;
+                if (rowId is long target && result.Table.Columns.Contains("rowid"))
+                {
+                    var match = result.Table.DefaultView.Cast<DataRowView>().FirstOrDefault(r => Convert.ToString(r["rowid"]) == target.ToString());
+                    if (match is not null) { Rows.SelectedItem = match; Rows.ScrollIntoView(match); }
+                }
+            }
+            else if (Regex.Match(locator, "^line ([0-9]+)$") is { Success: true } line && requestedPage == 0)
+            {
+                var index = 0; for (var i = 1; i < int.Parse(line.Groups[1].Value); i++) { var next = Raw.Text.IndexOf('\n', index); if (next < 0) break; index = next + 1; }
+                var end = Raw.Text.IndexOf('\n', index); Raw.Select(index, (end < 0 ? Raw.Text.Length : end) - index); Raw.ScrollToLine(Raw.GetLineIndexFromCharacterIndex(index));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or System.NotSupportedException or System.FormatException or Microsoft.VisualBasic.FileIO.MalformedLineException)
+        { if (token == generation) { Raw.Text = "내용을 표시할 수 없습니다.\n" + ex.Message; Notice.Text = "원본 파일은 변경하지 않았습니다."; } }
+    }
+    private bool playing;
+    private void MediaClick(object sender, MouseButtonEventArgs e) { if (playing) Media.Pause(); else Media.Play(); playing = !playing; }
+    private async void SearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        searchCancellation?.Cancel(); var cancellation = searchCancellation = new(); var query = Search.Text.Trim();
+        if (query.Length == 0) { if (folder is not null) ShowFolder(folder); else Listing.ItemsSource = workspace.Roots; return; }
+        try
+        {
+            await Task.Delay(250, cancellation.Token);
+            var roots = workspace.Roots.ToArray();
+            var matches = await Task.Run(() =>
+            {
+                var found = new List<EvidenceNode>();
+                void Visit(EvidenceNode node)
+                {
+                    cancellation.Token.ThrowIfCancellationRequested(); if (found.Count >= 5000) return;
+                    if (node.Path.Contains(query, StringComparison.OrdinalIgnoreCase)) found.Add(node);
+                    if (node.IsDemo) foreach (var child in node.Children) Visit(child);
+                    else if (node.IsDirectory)
+                        foreach (var path in Directory.EnumerateFileSystemEntries(node.FullPath!, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+                        {
+                            cancellation.Token.ThrowIfCancellationRequested(); if (found.Count >= 5000) break;
+                            var relative = node.Path + "/" + System.IO.Path.GetRelativePath(node.FullPath!, path).Replace('\\', '/');
+                            if (relative.Contains(query, StringComparison.OrdinalIgnoreCase)) found.Add(EvidenceWorkspace.LocalNode(path, relative));
+                        }
+                }
+                foreach (var root in roots) Visit(root); return found;
+            }, cancellation.Token);
+            if (cancellation.IsCancellationRequested) return;
+            Listing.ItemsSource = matches; Notice.Text = matches.Count >= 5000 ? "검색 결과 5,000개까지 표시합니다." : $"검색 결과 {matches.Count}개";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
+    }
+    private async void HashClick(object sender, RoutedEventArgs e)
+    {
+        var node = Listing.SelectedItem as EvidenceNode ?? selected; if (node is null || node.IsDirectory) return;
+        try
+        {
+            Notice.Text = "SHA-256 계산 중…";
+            var hash = await Task.Run(() => { using var stream = workspace.Open(node); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); });
+            var dialog = new Window { Owner = Window.GetWindow(this), Title = "SHA-256", Width = 600, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height * .7, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.AliceBlue };
+            dialog.Content = new TextBox { Text = node.Path + "\n\nSHA-256\n" + hash + (node.IsDemo ? "\n\n예시 자료 바이트 기준" : ""), Margin = new Thickness(20), Padding = new Thickness(10), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = new("Consolas"), FontSize = 12 };
+            dialog.ShowDialog(); Notice.Text = "SHA-256 계산 완료";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
+    }
+    public void Deactivate() { Media.Pause(); playing = false; }
+    private void InfoToggleClick(object sender, RoutedEventArgs e)
+    {
+        var visible = InfoToggle.IsChecked == true;
+        InfoColumn.Width = new GridLength(visible ? 195 : 0);
+        InfoPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void OpenFolderClick(object sender, RoutedEventArgs e)
+    {
+        var path = workspace.Selection?.WorkspaceParent;
+        if (path is null || !Directory.Exists(path)) { Notice.Text = "실제 작업 폴더를 등록하면 Windows 탐색기에서 열 수 있습니다."; return; }
+        var start = new System.Diagnostics.ProcessStartInfo("explorer.exe") { UseShellExecute = true };
+        start.ArgumentList.Add(path); System.Diagnostics.Process.Start(start);
+    }
+}

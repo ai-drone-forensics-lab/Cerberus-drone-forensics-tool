@@ -1,0 +1,191 @@
+﻿using System.Windows;
+using System.IO;
+using System.Text.Json;
+using Cerberus.EngineClient;
+using System.Windows.Controls;
+using System.Windows.Data;
+using Cerberus.Desktop.Services;
+using Cerberus.Desktop.ViewModels;
+using Cerberus.Desktop.Views;
+using Cerberus.Desktop.Models;
+
+namespace Cerberus.Desktop;
+
+public partial class MainWindow : Window
+{
+    private readonly DashboardViewModel dashboard = new();
+    private readonly AnalysisProgressViewModel progress = new();
+    private readonly EvidenceWorkspace workspace = new();
+    private readonly FilesView files;
+    private readonly RecordsView timeline, relations;
+    private readonly FlightView flight;
+    private string currentPage = "dashboard";
+    private readonly IDesktopEngine engine;
+    private CancellationTokenSource? analysisCancellation;
+    public Task? CurrentAnalysisTask { get; private set; }
+    public MainWindow() : this(new DesktopEngineClient()) { }
+    public MainWindow(IDesktopEngine engine)
+    {
+        this.engine = engine;
+        InitializeComponent();
+        files = new FilesView(workspace); timeline = new RecordsView(workspace, false); relations = new RecordsView(workspace, true); flight = new FlightView();
+        var intake = new EvidenceIntakeViewModel(new IntakeDialogs());
+        DataContext = intake;
+        Dashboard.DataContext = dashboard;
+        intake.DemoRequested += () => { workspace.Configure(true); dashboard.ShowDemo(); ResetViews(); ShowDashboard(); };
+        ProgressScreen.DataContext = progress;
+        progress.ReturnRequested += () => { ProgressHost.Visibility = Visibility.Collapsed; DemoArrow.Visibility = Visibility.Visible; Title = "CERBERUS · 증거 등록"; };
+        intake.SelectionPrepared += selection => CurrentAnalysisTask = StartAnalysis(selection);
+        if (Environment.GetCommandLineArgs().Contains("--preview-progress"))
+        {
+            progress.Prepare(new EvidenceIntakeSelection("HOVERAir", "X1 Pro", new Dictionary<string, string>(), [], ""));
+            progress.Report(AnalysisStage.Detection, "화면 미리보기 · 엔진 실행 없음");
+            ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
+            Title = "CERBERUS · 분석 진행 미리보기";
+        }
+        dashboard.ReturnRequested += () =>
+        {
+            Dashboard.Visibility = Visibility.Collapsed;
+            files.Deactivate(); _ = flight.Deactivate();
+            Stage.Visibility = DemoArrow.Visibility = Visibility.Visible;
+            Title = "CERBERUS · 증거 등록";
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(AlignBackdrop));
+        };
+        dashboard.PageRequested += page => _ = Navigate(page);
+        dashboard.EvidenceRequested += key => { _ = Navigate("files"); if (key.Length > 0) files.SelectSource(key); };
+        dashboard.FlightRequested += () => _ = Navigate("flight");
+        Dashboard.FlightSelected += id => { dashboard.SelectFlight(id); _ = Navigate("flight", id); };
+        Dashboard.SelectedFlightChanged += id => dashboard.SelectFlight(id);
+        flight.SessionSelected += id => { dashboard.SelectFlight(id); _ = Dashboard.RefreshGallery(); };
+        timeline.OriginalRequested += OpenOriginal; relations.OriginalRequested += OpenOriginal; flight.OriginalRequested += OpenOriginal;
+        relations.TimelineRequested += record => { _ = Navigate("timeline"); timeline.SelectSession(record.SessionId); timeline.ShowRecord(record); };
+        flight.RecordRequested += id =>
+        {
+            var record = workspace.Presentation is { } data ? long.TryParse(id.TrimStart('E'), out var eventId) ? data.Event(eventId) : null : workspace.IsDemo ? CaseFixture.Current.Records.FirstOrDefault(r => r.Id == id) : null;
+            if (record is not null) { _ = Navigate("timeline"); timeline.SelectSession(record.SessionId); timeline.ShowRecord(record); }
+        };
+        Closed += (_, _) => { analysisCancellation?.Cancel(); files.Deactivate(); Dashboard.Dispose(); flight.Dispose(); };
+        Loaded += (_, _) =>
+        {
+            AlignBackdrop();
+            var arguments = Environment.GetCommandLineArgs();
+            var index = Array.IndexOf(arguments, "--open-result");
+            if (index >= 0 && index + 1 < arguments.Length) CurrentAnalysisTask = OpenCompletedResult(arguments[index + 1]);
+            var external = Array.IndexOf(arguments, "--open-analysis");
+            if (external >= 0 && external + 1 < arguments.Length) CurrentAnalysisTask = OpenExternalAnalysis(arguments[external + 1]);
+        };
+    }
+    private void OpenAnalysisClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "분석 결과 열기 · Analysis DB 또는 결과 JSON", CheckFileExists = true,
+            Filter = "분석 결과 (*.sqlite3;*.db;*.json)|*.sqlite3;*.db;*.json|모든 파일 (*.*)|*.*"
+        };
+        if (dialog.ShowDialog(this) == true) CurrentAnalysisTask = OpenExternalAnalysis(dialog.FileName);
+    }
+    private async Task OpenExternalAnalysis(string path)
+    {
+        ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
+        progress.Prepare(new EvidenceIntakeSelection("", "", new Dictionary<string, string>(), [], Path.GetDirectoryName(Path.GetFullPath(path))!));
+        progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · Common/Analysis SHA-256 확인 중");
+        try
+        {
+            var opened = await Task.Run(() => ExternalAnalysisReader.Open(path));
+            var manifest = opened.Manifest; var result = opened.Result;
+            var selection = new EvidenceIntakeSelection(manifest.Manufacturer, manifest.Model, manifest.SourceFolders ?? new Dictionary<string, string>(), [], result.CaseDirectory);
+            progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · DB 쌍과 해시 검증 완료");
+            var data = await Task.Run(() => { var presentation = new CasePresentation(result); presentation.LoadFlights(); return presentation; });
+            if (manifest.SelectedSessionId is { } id && !data.Flights.Any(f => f.SessionId == id))
+                throw new InvalidDataException("선택한 세션에 표시 가능한 궤적이 없습니다.");
+            workspace.Configure(false, selection); workspace.Presentation = data;
+            dashboard.ShowResult(selection, result, data);
+            if (manifest.SelectedSessionId is { } selected) dashboard.SelectFlight("S" + selected);
+            ResetViews(); progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
+            Title = "CERBERUS · 외부 분석 결과 · 읽기 전용";
+            var arguments = Environment.GetCommandLineArgs(); var pageIndex = Array.IndexOf(arguments, "--page");
+            if (pageIndex >= 0 && pageIndex + 1 < arguments.Length && arguments[pageIndex + 1] is "analysis" or "timeline" or "flight" or "files")
+                await Navigate(arguments[pageIndex + 1]);
+            WindowState = WindowState.Normal; Show(); Activate();
+        }
+        catch (Exception ex) { progress.Fail("외부 분석 결과를 열지 못했습니다.", ex.ToString()); }
+    }
+    private async Task OpenCompletedResult(string manifest)
+    {
+        ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
+        try
+        {
+            var result = JsonSerializer.Deserialize<DesktopRunResult>(await File.ReadAllTextAsync(manifest), DesktopEngineClient.Json) ?? throw new InvalidDataException("분석 결과 파일이 비어 있습니다.");
+            var requestFile = Path.Combine(Path.GetDirectoryName(result.CaseDirectory)!, "_desktop", "request.json");
+            var request = JsonSerializer.Deserialize<DesktopRunRequest>(await File.ReadAllTextAsync(requestFile), DesktopEngineClient.Json) ?? throw new InvalidDataException("사건 입력 정보를 찾을 수 없습니다.");
+            if (!string.Equals(Path.GetFullPath(request.CaseDirectory), Path.GetFullPath(result.CaseDirectory), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("사건 경로가 다릅니다.");
+            var selection = new EvidenceIntakeSelection(request.Manufacturer, request.Model, request.SourceFolders, request.FlightRecords, Path.GetDirectoryName(result.CaseDirectory)!);
+            progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "저장된 실제 분석 결과 검증");
+            var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.LoadFlights(); return data; });
+            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions); ResetViews();
+            progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
+        }
+        catch (Exception ex) { progress.Fail("분석 결과를 열지 못했습니다.", ex.ToString()); }
+    }
+    public async Task StartAnalysis(EvidenceIntakeSelection selection)
+    {
+        if (analysisCancellation is not null) return;
+        using var cancellation = new CancellationTokenSource(); analysisCancellation = cancellation;
+        progress.Prepare(selection); DemoArrow.Visibility = Visibility.Collapsed;
+        ProgressHost.Visibility = Visibility.Visible; Title = "CERBERUS · 사건 분석";
+        var reports = new Progress<EngineProgress>(update =>
+        {
+            if (cancellation.IsCancellationRequested || analysisCancellation != cancellation) return;
+            if (update.Type == "source") progress.BeginSource(update.Detail);
+            else if (Enum.TryParse<AnalysisStage>(update.Stage, out var stage)) progress.Report(stage, update.Detail, update.Processed, update.Total);
+        });
+        try
+        {
+            progress.Report(AnalysisStage.Detection, "엔진 시작 · 입력 검증");
+            var directory = Path.Combine(selection.WorkspaceParent, "CERBERUS_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8], "case");
+            var result = await engine.RunAsync(new(selection.Manufacturer, selection.Model, selection.SourceFolders, selection.FlightRecords, directory), reports, cancellation.Token);
+            var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.LoadFlights(); return data; }, cancellation.Token);
+            if (cancellation.IsCancellationRequested) return;
+            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions); ResetViews();
+            progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
+        }
+        catch (OperationCanceledException) { progress.Fail("분석이 중단되었습니다.", "완료되지 않은 결과로 대시보드를 열지 않았습니다."); }
+        catch (Exception ex) { progress.Fail(ex.Message.Split('\n')[0], ex.ToString()); }
+        finally { analysisCancellation = null; }
+    }
+    private void ShowDashboard()
+    {
+        Stage.Visibility = DemoArrow.Visibility = Visibility.Collapsed;
+        Dashboard.Visibility = Visibility.Visible;
+        Dashboard.ScrollToTop();
+        Title = "CERBERUS · 사건 대시보드";
+        _ = Navigate("dashboard");
+    }
+    private void ResetViews() { files.Reset(); timeline.Reset(); relations.Reset(); }
+    private async void OpenOriginal(string path, string locator)
+    { await Navigate("files"); await files.OpenPath(path, locator); }
+    private async Task Navigate(string page, string flightId = "flight-evidence-01")
+    {
+        if (currentPage == "flight" && page != "flight") await flight.Deactivate();
+        if (currentPage == "files" && page != "files") files.Deactivate();
+        currentPage = page;
+        UIElement? content = page switch { "files" => files, "timeline" => timeline, "analysis" => relations, "flight" => flight, _ => null };
+        Dashboard.SetPage(content, page);
+        Title = "CERBERUS · " + (page switch { "files" => "파일 탐색기", "timeline" => "사건 타임라인", "analysis" => "기록 연결도", "flight" => "비행 궤적", _ => "사건 대시보드" });
+        if (page == "flight") { var id = dashboard.HasResults && flightId == "flight-evidence-01" ? dashboard.SelectedFlight?.Id ?? "" : flightId; await flight.Open(id, workspace.IsDemo, workspace.Presentation); }
+    }
+    private void LayoutChanged(object sender, SizeChangedEventArgs e) =>
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(AlignBackdrop));
+    private void AlignBackdrop()
+    {
+        if (Scene is null || Panel is null || SceneImage is null || Scene.ActualWidth <= 0) return;
+        var inset = Math.Clamp(Root.ActualWidth * .044, 20, 64);
+        Stage.Margin = new Thickness(inset);
+        var padding = Math.Clamp(Root.ActualWidth * .064, 28, 100);
+        Panel.Margin = new Thickness(0, 40, padding, 0);
+        Brand.Margin = new Thickness(padding, 25, 0, 0);
+        SceneClip.Rect = new Rect(0, 0, Scene.ActualWidth, Scene.ActualHeight);
+        var origin = Panel.TranslatePoint(new Point(), SceneImage);
+        Backdrop.Viewbox = new Rect(origin, new Size(Panel.ActualWidth, Panel.ActualHeight));
+    }
+}
