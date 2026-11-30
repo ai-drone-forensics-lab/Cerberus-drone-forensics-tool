@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .common_db import CommonDb
 from .errors import AnalysisError
+from .position import NOT_OWN_POSITION
 
 ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5)   # 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions
 EVIDENCE_SCHEMA_VERSIONS = (1,)
@@ -179,11 +180,14 @@ class Tracer:
         relative = ", n.rel_s, n.rel_clock" if self._relative else ""
         record = _row(self._analysis.execute(
             f"""SELECT n.record_id, n.analysis_run_id, n.source_record_id, n.source_type, n.utc_s{relative},
-                       r.common_db_sha256
+                       r.common_db_sha256, n.lat, n.lon, n.x_m, n.y_m, n.pos_basis_ref, n.alt_m, n.height_basis_ref,
+                       n.alt_record_id
                 FROM norm_record n JOIN analysis_run r USING (analysis_run_id) WHERE n.record_id = ?""",  # noqa: S608
             (record_id,)))
         if record is None:
             raise AnalysisError("INPUT_NOT_FOUND", f"norm_record {record_id} is not in the analysis DB.")
+        chosen = {name: record.pop(name) for name in ("lat", "lon", "x_m", "y_m", "pos_basis_ref", "alt_m",
+                                                      "height_basis_ref", "alt_record_id")}
         if record.get("rel_clock", 0) is None:      # a record without seconds on a relative clock shows none
             del record["rel_s"], record["rel_clock"]
         if record.pop("common_db_sha256") != self._common_sha256:
@@ -193,6 +197,7 @@ class Tracer:
         self._common.unchanged()        # the hash above is of the state these rows were read from
         if common is None:
             raise AnalysisError("INPUT_NOT_FOUND", f"COMMON source_record {record['source_record_id']} is missing.")
+        self._mark_rows(common, chosen)
         result = {"analysis": record, "common": common, "evidence": None, "missing": None}
         found = self._evidence.get(common["source_input_ref"])
         if found is None:
@@ -201,6 +206,30 @@ class Tracer:
         path, db = found
         result["evidence"] = self._evidence_chain(path, db, common)
         return result
+
+    @staticmethod
+    def _mark_rows(common: dict, chosen: dict) -> None:
+        """Mark the time_position rows the record's position and height come from (gives: position, height): the
+        rows that state the coordinates and position basis, or the height and height basis, norm_record holds
+        (issue #156: the two may be different rows of one record). A height taken from another record
+        (alt_record_id) is in no row of this one, and a row of a role that is not the aircraft's own position
+        gives neither."""
+        positions = common.pop("positions")
+        placed = chosen["pos_basis_ref"] is not None
+        high = chosen["alt_m"] is not None and chosen["alt_record_id"] is None
+        for row in common["rows"]:
+            found = positions.get(row["occurrence"]) if row["table"] == "time_position" else None
+            if found is None or found.observation_role in NOT_OWN_POSITION:
+                continue
+            gives = []
+            if placed and found.pos_basis_id == chosen["pos_basis_ref"] and (
+                    found.latitude_deg, found.longitude_deg, found.position_x_m, found.position_y_m) == (
+                    chosen["lat"], chosen["lon"], chosen["x_m"], chosen["y_m"]):
+                gives.append("position")
+            if high and found.height_basis_id == chosen["height_basis_ref"] and found.height_m == chosen["alt_m"]:
+                gives.append("height")
+            if gives:
+                row["gives"] = gives
 
     def _evidence_chain(self, path: Path, db: sqlite3.Connection, common: dict) -> dict:
         source = _row(db.execute(
