@@ -1,4 +1,4 @@
-﻿<Window x:Class="Cerberus.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<Window x:Class="Cerberus.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:views="clr-namespace:Cerberus.Desktop.Views" Title="CERBERUS · 증거 등록"
  Width="1280" Height="800" MinWidth="1100" MinHeight="740" Background="#DCD3C7"
  FontFamily="{StaticResource BodyFont}" FontSize="11" Foreground="{StaticResource Ink}"
@@ -55,7 +55,13 @@
            </Grid>
           </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
           <Border BorderThickness="0,1,0,0" BorderBrush="#3D8B7765" Padding="0,12,0,0" Margin="0,5,0,0" Visibility="{Binding IsDji, Converter={StaticResource Visible}}">
-           <StackPanel><DockPanel><Button DockPanel.Dock="Right" Content="파일 선택" Command="{Binding PickFlightRecords}" /><StackPanel><TextBlock Text="DJI FlightRecord" FontWeight="Bold" /><TextBlock Text="복호화 필요" Foreground="#8B6244" Margin="0,3,0,0" /></StackPanel></DockPanel><TextBlock Text="{Binding FlightRecordCaption}" TextWrapping="Wrap" Margin="0,8,0,0" /></StackPanel>
+           <StackPanel><DockPanel><Button DockPanel.Dock="Right" Content="파일 선택" Command="{Binding PickFlightRecords}" /><StackPanel><TextBlock Text="DJI FlightRecord" FontWeight="Bold" /><TextBlock Text="FlightRecord 원본은 키/IV 필요 · 앱 DB만은 불필요" Foreground="#8B6244" Margin="0,3,0,0" /></StackPanel></DockPanel><TextBlock Text="{Binding FlightRecordCaption}" TextWrapping="Wrap" Margin="0,8,0,0" />
+            <ComboBox ItemsSource="{Binding FlightRecordPlatforms}" SelectedItem="{Binding FlightRecordPlatform}" Style="{StaticResource WarmSelect}" Margin="0,6,0,0" AutomationProperties.Name="준비된 FlightRecord 플랫폼" />
+            <Button Content="Android 키/IV 메모 선택" Command="{Binding PickDjiKeys}" CommandParameter="android" Margin="0,6,0,0" ToolTip="{Binding AndroidKeyFile}" />
+            <TextBlock Text="{Binding AndroidKeyFile}" FontSize="10" TextTrimming="CharacterEllipsis" />
+            <Button Content="iOS 키/IV 메모 선택" Command="{Binding PickDjiKeys}" CommandParameter="ios" Margin="0,6,0,0" ToolTip="{Binding IosKeyFile}" />
+            <TextBlock Text="{Binding IosKeyFile}" FontSize="10" TextTrimming="CharacterEllipsis" />
+           </StackPanel>
           </Border>
          </StackPanel>
          <StackPanel Visibility="{Binding IsWorkspaceStep, Converter={StaticResource Visible}}">

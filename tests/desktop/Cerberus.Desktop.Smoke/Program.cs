@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Threading;
@@ -47,7 +47,7 @@ internal static partial class Program
             vm.SelectManufacturer.Execute(vm.Manufacturers[1]);
             Check(vm.IsDji && vm.Models.Contains("Neo 2"), "DJI model list");
             vm.SelectedModel = "Neo 2";
-            Check(vm.Notice.Contains("새 증거 분석"), "Unsupported new-analysis capability is explained at model selection");
+            Check(vm.SupportsNewAnalysis && vm.Models.Contains("DJI Fly"), "DJI aircraft and Fly are available at model selection");
             vm.SelectManufacturer.Execute(vm.Manufacturers[0]); vm.SelectedModel = "X1 Pro";
             vm.Next.Execute(null);
             vm.Next.Execute(null);
@@ -513,8 +513,9 @@ internal static partial class Program
         var hashes = Directory.GetFiles(source, "*", SearchOption.AllDirectories).ToDictionary(p => p, p => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))));
         var shell = new Cerberus.Desktop.MainWindow(new DesktopEngineClient(repo, configPath));
         var vm = (EvidenceIntakeViewModel)shell.DataContext;
-        vm.SelectManufacturer.Execute(vm.Manufacturers[0]); vm.SelectedModel = "X1 Pro";
-        vm.Sources.Single(s => s.Key == "ios").Path = source; vm.WorkspacePath = output; vm.Step = 2;
+        var djiModel = Environment.GetEnvironmentVariable("CERBERUS_TEST_DJI_MODEL");
+        vm.SelectManufacturer.Execute(vm.Manufacturers[djiModel is null ? 0 : 1]); vm.SelectedModel = djiModel ?? "X1 Pro";
+        vm.Sources.Single(s => s.Key == (djiModel is null ? "ios" : "aircraft")).Path = source; vm.WorkspacePath = output; vm.Step = 2;
         vm.Next.Execute(null);
         var task = shell.CurrentAnalysisTask ?? throw new Exception("Case start did not invoke the engine");
         var frame = new DispatcherFrame();

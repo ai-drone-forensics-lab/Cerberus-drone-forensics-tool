@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.IO;
 using System.Text.Json;
 using Cerberus.EngineClient;
@@ -119,7 +119,7 @@ public partial class MainWindow : Window
             var requestFile = Path.Combine(Path.GetDirectoryName(result.CaseDirectory)!, "_desktop", "request.json");
             var request = JsonSerializer.Deserialize<DesktopRunRequest>(await File.ReadAllTextAsync(requestFile), DesktopEngineClient.Json) ?? throw new InvalidDataException("사건 입력 정보를 찾을 수 없습니다.");
             if (!string.Equals(Path.GetFullPath(request.CaseDirectory), Path.GetFullPath(result.CaseDirectory), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("사건 경로가 다릅니다.");
-            var selection = new EvidenceIntakeSelection(request.Manufacturer, request.Model, request.SourceFolders, request.FlightRecords, Path.GetDirectoryName(result.CaseDirectory)!);
+            var selection = new EvidenceIntakeSelection(request.Manufacturer, request.Model, request.SourceFolders, request.FlightRecords, Path.GetDirectoryName(result.CaseDirectory)!, request.DjiKeys, request.FlightRecordPlatform);
             progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "저장된 실제 분석 결과 검증");
             var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.LoadFlights(); return data; });
             workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions); ResetViews();
@@ -143,7 +143,7 @@ public partial class MainWindow : Window
         {
             progress.Report(AnalysisStage.Detection, "엔진 시작 · 입력 검증");
             var directory = Path.Combine(selection.WorkspaceParent, "CERBERUS_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8], "case");
-            var result = await engine.RunAsync(new(selection.Manufacturer, selection.Model, selection.SourceFolders, selection.FlightRecords, directory), reports, cancellation.Token);
+            var result = await engine.RunAsync(new(selection.Manufacturer, selection.Model, selection.SourceFolders, selection.FlightRecords, directory, selection.DjiKeys, selection.FlightRecordPlatform), reports, cancellation.Token);
             var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.LoadFlights(); return data; }, cancellation.Token);
             if (cancellation.IsCancellationRequested) return;
             workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions); ResetViews();

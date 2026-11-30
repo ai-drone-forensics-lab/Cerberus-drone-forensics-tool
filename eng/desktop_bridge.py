@@ -64,7 +64,7 @@ def result_summary(case_dir, selection, opened, analysis_summary, engine_version
     sources = []
     for item in opened:
         with readonly(item.database_path) as db:
-            count = db.execute("SELECT count(*) FROM file_entry WHERE entry_type NOT IN ('DIRECTORY','directory','DIR') AND sha256 IS NOT NULL").fetchone()[0]
+            count = db.execute("SELECT count(*) FROM file_entry WHERE entry_type NOT IN ('DIRECTORY','directory','DIR') AND sha256 IS NOT NULL AND input_source_id=?", (item.input_source_id.bytes,)).fetchone()[0]
         sources.append({"key": item.input_role, "count": count, "database": str(item.database_path),
                         "inputSourceId": str(item.input_source_id), "status": item.status})
     return {"caseId": json.loads((case_dir / "case.json").read_text("utf-8"))["case_id"],
@@ -98,6 +98,9 @@ def run(request, config):
     run_analysis, version = load_analysis(root, analysis_root)
     if config.get("expectedAnalysisVersion") not in (None, version):
         raise ValueError("Configured analysis version differs from the loaded engine")
+    if request["manufacturer"] == "DJI":
+        from desktop_dji_pipeline import run_dji
+        return run_dji(request, config, run_analysis, version, report, emit, result_summary, sha)
     folders = request["sourceFolders"]
     if not folders or any(k not in {"aircraft", "android", "ios"} for k in folders):
         raise ValueError("Provide aircraft, Android or iOS inputs")
