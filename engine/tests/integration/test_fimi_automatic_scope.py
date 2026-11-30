@@ -8,6 +8,7 @@ import sqlite3
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -80,10 +81,13 @@ class AutomaticScopeTests(unittest.TestCase):
             sdk = app / 'Documents/UAVX8SDK/FlightLog/2026-10-30/007A314C-00DB-40DF-8D6B-EA52D7339FE3'
         play.mkdir(parents=True)
         sdk.mkdir(parents=True)
-        sport = bytearray(30)
+        sport = bytearray(36)
         struct.pack_into('<ddf', sport, 0, 126.5, 37.5, 2.5)
+        heart = bytearray(13)
+        heart[6], heart[7] = 3, 11
         points = (playback(b'\x0e\x05', bytes([5]) * 3, 0)
                   + playback(b'\x0c\x02', sport, 500)
+                  + (playback(b'\x0c\x01', heart, 600) if platform == 'ios' else b'')
                   + playback(b'\x0e\x05', bytes([6]) * 3, 1000))
         (play / f'{LABEL}.playback').write_bytes(protect(points, platform, 'playback'))
         (sdk / f'{LABEL}.relay').write_bytes(protect(
@@ -104,6 +108,12 @@ class AutomaticScopeTests(unittest.TestCase):
             prepared = self.prepared(case, source, 'android')
             result = process_prepared_inputs(case, (prepared,), self.root / 'flow', registry=self.registry)
             self.assertIsNotNone(result.common)
+            self.assertIsNotNone(result.scenario_observations, result.diagnostics)
+            scenario = json.loads(result.scenario_observations.read_text(encoding='utf-8'))
+            recording, = scenario['recordings']
+            self.assertEqual(recording['position_samples'], 1)
+            self.assertEqual(recording['trajectory_samples'][0]['utc_s'], (EPOCH + 500) / 1000)
+            self.assertEqual(recording['reported_height_m']['max'], 2.5)
             self.assertFalse(any(d['code'] == 'FIMI_APP_SCOPE_REQUIRED' for d in result.diagnostics))
             with closing(sqlite3.connect(result.common.database)) as db:
                 times = [row[0] for row in db.execute('SELECT sample_time_utc_s FROM time_position WHERE sample_time_utc_s IS NOT NULL')]
@@ -113,6 +123,8 @@ class AutomaticScopeTests(unittest.TestCase):
                 self.assertEqual(db.execute('SELECT count(request_command)+count(flight_action) FROM control').fetchone()[0], 0)
             again = process_prepared_inputs(case, (prepared,), self.root / 'retry', registry=self.registry)
             self.assertTrue(again.reused)
+            self.assertIsNotNone(again.scenario_observations, again.diagnostics)
+            self.assertFalse(any(d['code'] == 'FIMI_FLOW_REPORT_WRITE_FAILED' for d in again.diagnostics))
 
     def test_explicit_empty_scopes_disable_automatic_utc(self):
         source = self.source()
@@ -123,6 +135,19 @@ class AutomaticScopeTests(unittest.TestCase):
             self.assertTrue(any(d['code'] == 'FIMI_APP_SCOPE_REQUIRED' for d in result.diagnostics))
             with closing(sqlite3.connect(result.common.database)) as db:
                 self.assertEqual(db.execute('SELECT count(sample_time_utc_s) FROM time_position').fetchone()[0], 0)
+
+    def test_observation_report_failure_keeps_committed_load_reusable(self):
+        source = self.source()
+        with CaseSession(self.root / 'case', aircraft_model='X8 SE 2022 V2') as case:
+            prepared = self.prepared(case, source, 'android')
+            with patch('plugins.fimi_x8_se.scenario_observations.write_observations', side_effect=OSError('unavailable')):
+                result = process_prepared_inputs(case, (prepared,), self.root / 'flow', registry=self.registry)
+            self.assertIsNotNone(result.common)
+            self.assertIsNone(result.scenario_observations)
+            self.assertTrue(any(d['code'] == 'FIMI_SCENARIO_OBSERVATIONS_FAILED' for d in result.diagnostics))
+            again = process_prepared_inputs(case, (prepared,), self.root / 'retry', registry=self.registry)
+            self.assertTrue(again.reused)
+            self.assertIsNotNone(again.scenario_observations, again.diagnostics)
 
     def test_old_unscoped_result_is_not_adopted_as_automatic_utc(self):
         source = self.source()
@@ -153,9 +178,14 @@ class AutomaticScopeTests(unittest.TestCase):
             prepared = self.prepared(case, source, 'ios')
             result = process_prepared_inputs(case, (prepared,), self.root / 'flow', registry=self.registry)
             self.assertTrue(result.clock_settings['app_evidence_scopes'])
+            recording, = json.loads(result.scenario_observations.read_text(encoding='utf-8'))['recordings']
+            self.assertEqual(recording['modes'][0]['label'], 'FOLLOW')
+            self.assertEqual(recording['raw_flight_phases'][0]['label'], 'AERIAL')
             with closing(sqlite3.connect(result.common.database)) as db:
                 times = {row[0] for row in db.execute('SELECT sample_time_utc_s FROM time_position')}
                 self.assertIn((EPOCH + 500) / 1000, times)
+                quality, = db.execute('SELECT quality_json FROM behavior WHERE flight_mode IS NOT NULL').fetchone()
+                self.assertEqual(json.loads(quality)['flight_mode']['context']['code_meaning']['label'], 'FOLLOW')
 
     def test_same_label_in_different_roots_cannot_match(self):
         one, two = self.source('one'), self.source('two')
