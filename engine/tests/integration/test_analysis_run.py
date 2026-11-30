@@ -2,8 +2,8 @@
 
 Run row and base records, step 0 (acquisition), step 1 (record time, clock offset), step 2 (position check),
 step 3 (sessions, session links, identifiers), step 6 (tracks), step 4 (events, event chains), step 5 (verdicts),
-step 7 (the course of an action), step 8 (the flow of a session), step 9 (the common observation contract) and the
-trace back to the evidence.
+step 7 (the course of an action), step 8 (the flow of a session), step 9 (the common observation contract), step 10
+(assessments) and the trace back to the evidence.
 """
 
 import hashlib
@@ -343,12 +343,14 @@ class AnalysisRunTest(EngineCase):
                         "length(common_db_sha256), previous_analysis_run_id FROM analysis_run")
         self.assertEqual(len(run), 1)
         status, finished, scope, acquisition, version, rules, sha_length, previous = run[0]
-        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.9.0", 64, None))
+        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.10.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
         self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
                                                   "identity", "track", "event", "action", "flow", "observation",
-                                                  "observation_contract"})
+                                                  "observation_contract", "assessment", "rule:mode.reentry",
+                                                  "rule:control.input_while_mode_left", "rule:tracking.target_lost",
+                                                  "rule:record_end.without_landing", "rule:impact"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -496,7 +498,7 @@ class AnalysisRunTest(EngineCase):
 
         second = self.analyse(previous_run_id=1)
 
-        self.assertEqual(self.rows("PRAGMA user_version"), [(7,)])
+        self.assertEqual(self.rows("PRAGMA user_version"), [(8,)])
         self.assertEqual(self.rows("SELECT analysis_run_id, source_record_id, utc_s, rel_s, rel_clock FROM norm_record "
                                    "ORDER BY record_id"),
                          [(1, "old", 5.0, None, None),
@@ -3565,8 +3567,8 @@ def uid(name):
     return str(uuid.uuid5(uuid.NAMESPACE_OID, name))
 
 
-class ContractTest(EngineCase):
-    """What the engine reads under the contract common.observations.v1 (issue #171)."""
+class ContractCase(EngineCase):
+    """Rows that carry the contract common.observations.v1 (issue #171)."""
 
     COLUMNS = ("control_aileron", "control_elevator", "control_throttle", "control_rudder")
 
@@ -3637,6 +3639,11 @@ class ContractTest(EngineCase):
         return set(self.named(self.rows(
             """SELECT d.origin, d.part, d.subject, d.code, d.reason, d.records, n.source_record_id
                FROM observation_diagnostic d JOIN norm_record n ON n.record_id = d.first_record_id""")))
+
+
+
+class ContractTest(ContractCase):
+    """What the engine reads under the contract common.observations.v1 (issue #171)."""
 
     def test_measurements_are_kept_in_series_of_values_that_may_be_compared(self):
         from cerberus_engine.analysis.trace import Tracer
@@ -3947,7 +3954,7 @@ class ContractTest(EngineCase):
 
         self.analyse(previous_run_id=1)
 
-        self.assertEqual(self.rows("PRAGMA user_version"), [(7,)])
+        self.assertEqual(self.rows("PRAGMA user_version"), [(8,)])
         self.assertEqual(self.rows("SELECT * FROM control_input_axis"),
                          [(1, "aileron", 3, 0, 1.0, 2.0, 1.0, 2.0, 2, 1, 0, 0, 3, "undetermined")])
         with self.assertRaises(sqlite3.IntegrityError):         # the trigger was made again with the table
@@ -3964,6 +3971,212 @@ class ContractTest(EngineCase):
         self.assertEqual(contract.PATH, REPO / "contracts/common/observations_v1.py")
         self.assertEqual((observations.CONTRACT, observations.KEY), ("common.observations.v1", "common_observations"))
         self.assertEqual(observations.COLUMNS, contract.v1.AXES)      # an axis is named by its COMMON column
+
+
+class AssessmentTest(ContractCase):
+    """What the observations of a session establish together, and what they cannot (issue #179)."""
+
+    def air(self, run, names, times, grounds, *, key="F", file_ref=FILE_1, items=None):
+        """State records of one flight: a time, on_ground, and for a name in items the measurements of its row."""
+        for name, utc_s, ground in zip(names, times, grounds):
+            self.rec(run, name, "android", file_ref=file_ref)
+            found = (items or {}).get(name)
+            self.common.sample(run, uid(name), utc_s, role="State", key=key,
+                               quality=None if found is None else self.envelope(found))
+            self.common.behavior(run, uid(name), on_ground=ground)
+
+    def stated(self, run, name, utc_s, column, code, key=None, *, clock="UTC", file_ref=FILE_1, role="App"):
+        """A record that reports a state code, with the common meaning key of the code when it has one."""
+        members = {} if key is None else {"semantic_version": 1, "semantic_key": key}
+        entry = EventActionTest.meaning(code, evidence={"sha256": "ab"}, **members)
+        self.rec(run, name, "android", file_ref=file_ref)
+        self.common.behavior(run, uid(name), utc_s=utc_s, clock=clock, role=role,
+                             quality={column: {"context": {"code_meaning": entry}}}, **{column: str(code)})
+
+    def assessments(self):
+        """(rule, status, first record, last record, from_at, to_at, missing, detail) of each assessment."""
+        rows = self.named(self.rows(
+            """SELECT a.rule_id, a.status, n.source_record_id, u.source_record_id, a.from_at, a.to_at,
+                      a.missing_requirements, a.detail
+               FROM assessment a JOIN norm_record n ON n.record_id = a.record_id
+               JOIN norm_record u ON u.record_id = a.until_record_id ORDER BY a.assessment_id"""))
+        return [(*row[:6], json.loads(row[6]), json.loads(row[7])) for row in rows]
+
+    def evidence(self, rule):
+        """(role, kind, first record, last record, detail) of the evidence of the assessments of a rule."""
+        rows = self.named(self.rows(
+            """SELECT e.role, e.kind, n.source_record_id, u.source_record_id, e.detail
+               FROM assessment_evidence e JOIN assessment a ON a.assessment_id = e.assessment_id
+               JOIN norm_record n ON n.record_id = e.record_id JOIN norm_record u ON u.record_id = e.until_record_id
+               WHERE a.rule_id = ? ORDER BY a.assessment_id, e.seq""", rule))
+        return [(*row[:4], json.loads(row[4])) for row in rows]
+
+    def test_a_mode_left_and_entered_again_is_observed_with_what_was_recorded_meanwhile(self):
+        from cerberus_engine.analysis.trace import Tracer
+        c = self.common
+        run = c.run(uid("run-a"))
+        home = ("home", None, "unconfirmed")
+        items = {name: [self.item(run, name, "distance_from_home", value, reference=home)]
+                 for name, value in (("a1", 1.0), ("a2", 5.0), ("a3", 9.0), ("a4", 2.0))}
+        self.air(run, ("g0", "a1", "a2", "a3", "a4", "g5"), (100.0, 101.1, 102.2, 103.2, 105.1, 107.0),
+                 (1, 0, 0, 0, 0, 1), items=items)
+        follow, normal = "flight.mode.follow", "flight.mode.normal"
+        for name, utc_s, code, key in (("f1", 101.0, 11, follow), ("f2", 101.5, 11, follow), ("n1", 102.0, 1, normal),
+                                       ("n2", 103.0, 1, normal), ("n3", 104.0, 1, normal), ("f3", 105.0, 11, follow),
+                                       ("f4", 105.5, 11, follow)):
+            self.stated(run, name, utc_s, "flight_mode", code, key)
+        self.stated(run, "ph", 102.5, "flight_state", 3, "flight.phase.airborne", role="Phase")
+        neutral, moved = (512.0, 512.0, 512.0, 512.0), (512.0, 700.0, 512.0, 512.0)
+        for name, utc_s, stick in (("c0", 101.2, moved), ("c1", 101.8, moved), ("c2", 102.5, neutral),
+                                   ("c3", 103.5, moved), ("c4", 104.5, neutral), ("c5", 105.2, moved)):
+            self.rc(run, name, utc_s, stick)
+        # control input of the same source on a clock that does not compare with the mode's: not put beside it
+        self.rec(run, "cam", "android")
+        cam = {column: self.definition(run, "cam", column) for column in self.COLUMNS}
+        c.control(run, uid("cam"), 103.0, event_role="control_input", role="Rc", stick=moved, clock="CAM",
+                  quality=self.envelope(required=self.COLUMNS, definitions=cam))
+
+        summary = self.analyse()
+
+        found = self.assessments()
+        self.assertEqual([row[:6] for row in found], [
+            ("mode.reentry", "observed", "f2", "f3", 101.5, 105.0),
+            ("control.input_while_mode_left", "observed", "n1", "n3", 102.0, 104.0)])
+        self.assertEqual(found[0][6:], ([], {"semantic_key": follow, "state_item": "flight_mode", "away_from_at": 102.0,
+                                             "away_to_at": 104.0, "leaving_s": 0.5, "entering_s": 1.0}))
+        # c1 lies after the last record of FOLLOW and before the first of what followed: the mode is not known there
+        zones = {"leaving": {"samples": 1, "neutral": 0, "non_neutral": 1, "unknown": 0},
+                 "away": {"samples": 2, "neutral": 1, "non_neutral": 1, "unknown": 0},
+                 "entering": {"samples": 1, "neutral": 1, "non_neutral": 0, "unknown": 0}}
+        self.assertEqual(found[1][6:], ([], {"semantic_key": follow, "state_item": "flight_mode", **zones}))
+        evidence = self.evidence("mode.reentry")
+        self.assertEqual([row[:4] for row in evidence], [
+            ("left", "state_interval", "f1", "f2"), ("between", "state_interval", "n1", "n3"),
+            ("entered", "state_interval", "f3", "f4"), ("control_input", "control_input_part", "c0", "c5"),
+            ("measurement", "measurement_series", "a2", "a3"), ("during", "state_interval", "ph", "ph")])
+        self.assertEqual(evidence[3][4], zones)
+        self.assertEqual(evidence[4][4]["samples"], 2)
+        self.assertEqual((evidence[4][4]["min_value"], evidence[4][4]["max_value"], evidence[4][4]["zone"]),
+                         (5.0, 9.0, "away"))
+        self.assertEqual(evidence[1][4], {"state_item": "flight_mode", "value": "1", "ended_by": "changed",
+                                          "semantic_key": normal})
+        self.assertEqual(self.rows("SELECT DISTINCT rule_version, parameters, limits FROM assessment WHERE rule_id = "
+                                   "'mode.reentry'"),
+                         [("1", "{}", '["reported_mode_only","no_statement_on_a_target","no_statement_on_an_operator"]')])
+        self.assertEqual(summary.assessments, {"mode.reentry/observed": 1, "control.input_while_mode_left/observed": 1})
+        # an assessment makes no event, no request and no action
+        self.assertEqual((summary.actions, sorted(summary.events)), ({}, ["control_input", "state_change"]))
+        rules = json.loads(self.rows("SELECT rule_versions FROM analysis_run")[0][0])
+        self.assertEqual((rules["assessment"], rules["rule:mode.reentry"]), ("0.1.0", "1"))
+        ids = self.record_ids()
+        (first,) = self.rows("SELECT assessment_id FROM assessment WHERE rule_id = 'mode.reentry'")[0]
+        with Tracer(self.analysis, c.path, []) as tracer:
+            self.assertEqual(tracer.records_of("assessment", first)[:4], [
+                ("assessment_first", ids[uid("f2")]), ("assessment_last", ids[uid("f3")]),
+                ("left_first", ids[uid("f1")]), ("left_last", ids[uid("f2")])])
+
+    def test_a_reentry_needs_the_meaning_of_what_lay_between_and_readings_of_the_input(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        follow, normal = "flight.mode.follow", "flight.mode.normal"
+        # flight F: the code between two FOLLOW intervals has no common meaning
+        self.air(run, ("g0", "a1", "g2"), (100.0, 101.0, 106.0), (1, 0, 1))
+        for name, utc_s, code, key in (("f1", 101.0, 11, follow), ("x1", 102.0, 99, None), ("f2", 103.0, 11, follow)):
+            self.stated(run, name, utc_s, "flight_mode", code, key)
+        # flight G, in another file: known modes, and control input without a definition
+        self.air(run, ("h0", "b1", "h2"), (200.0, 201.0, 206.0), (1, 0, 1), key="G", file_ref=FILE_2)
+        for name, utc_s, code, key in (("m1", 201.0, 11, follow), ("m2", 202.0, 1, normal), ("m3", 203.0, 11, follow),
+                                       ("m4", 204.0, 7, "flight.mode.return")):
+            self.stated(run, name, utc_s, "flight_mode", code, key, file_ref=FILE_2)
+        self.rec(run, "c1", "android", file_ref=FILE_2)
+        c.control(run, uid("c1"), 202.0, event_role="control_input", role="Rc", stick=(1.0, 2.0, 3.0, 4.0))
+
+        self.analyse()
+
+        found = self.assessments()
+        self.assertEqual([row[:4] for row in found], [
+            ("mode.reentry", "insufficient", "f1", "f2"), ("mode.reentry", "observed", "m1", "m3"),
+            ("control.input_while_mode_left", "insufficient", "m2", "m2")])
+        self.assertEqual(found[0][6], [{"requirement": "semantic_key", "state_item": "flight_mode", "value": "99"}])
+        # one sample in the away zone, and no definition to read it against: nothing is said of a stick
+        self.assertEqual(found[2][6], [{"requirement": "axis_definition", "unknown_reasons": {"no_definition": 1}}])
+        self.assertEqual(found[2][7]["away"], {"samples": 1, "neutral": 0, "non_neutral": 0, "unknown": 1})
+
+    def test_a_target_the_tracker_reports_absent_after_present_is_a_candidate_and_codes_without_meaning_are_not(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        present, absent = "tracking.target_present", "tracking.target_absent"
+        self.air(run, ("g0", "a1", "g2"), (100.0, 101.0, 106.0), (1, 0, 1))
+        for name, utc_s, code, key in (("t1", 101.0, 3, present), ("t2", 102.0, 3, present), ("t3", 103.0, 4, absent),
+                                       ("t4", 104.0, 3, present)):
+            self.stated(run, name, utc_s, "tracking_state", code, key)
+        # the counter of the file goes back between a present and an absent record: the source restarted, and no
+        # loss is drawn across the reset
+        for name, utc_s, code, key, seconds in (("t5", 110.0, 3, present, 50.0), ("t6", 111.0, 4, absent, 2.0)):
+            self.stated(run, name, utc_s, "tracking_state", code, key)
+            c.sample(run, uid(name), None, elapsed=("boot_elapsed_s", seconds))
+        # another flight whose tracking codes have a codebook label and no common meaning
+        self.air(run, ("h0", "b1", "h2"), (200.0, 201.0, 206.0), (1, 0, 1), key="G", file_ref=FILE_2)
+        for name, utc_s, code in (("u1", 201.0, 20), ("u2", 202.0, 21), ("u3", 203.0, 20)):
+            self.stated(run, name, utc_s, "tracking_state", code, file_ref=FILE_2)
+
+        summary = self.analyse()
+
+        found = self.assessments()
+        self.assertEqual([row[:6] for row in found], [
+            ("tracking.target_lost", "candidate", "t2", "t3", 102.0, 103.0),
+            ("tracking.target_lost", "insufficient", "u1", "u3", 201.0, 203.0)])
+        self.assertEqual(found[0][6:], ([], {"state_item": "tracking_state", "window_s": 1.0, "present_again": True}))
+        self.assertEqual(found[1][6], [{"requirement": "semantic_key", "state_item": "tracking_state",
+                                        "values": ["20", "21"]}])
+        self.assertEqual([row[:4] for row in self.evidence("tracking.target_lost")], [
+            ("present", "state_interval", "t1", "t2"), ("absent", "state_interval", "t3", "t3"),
+            ("present_again", "state_interval", "t4", "t4"), ("first", "state_interval", "u1", "u1"),
+            ("last", "state_interval", "u3", "u3")])
+        self.assertEqual(self.rows("SELECT DISTINCT limits FROM assessment"),
+                         [('["tracker_report_only","no_identity_of_a_target"]',)])
+        self.assertEqual((summary.assessments, summary.actions),
+                         ({"tracking.target_lost/candidate": 1, "tracking.target_lost/insufficient": 1}, {}))
+
+    def test_records_that_end_in_the_air_are_observed_and_no_impact_is_made_of_them(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        # flight F ends in the air. One record holds a very high acceleration norm: one value is no impact
+        fields = ("acc1_x", "acc1_y", "acc1_z")
+
+        def norm(name, value):
+            return self.item(run, name, "acceleration_norm", value, unit="g", value_kind="derived",
+                             measurement_id="imu1.norm", reference=("sensor", "imu1", "supported"),
+                             source_refs=[self.ref(run, name, field) for field in fields],
+                             derivation={"algorithm": "euclidean_norm.v1", "parameters": {"components": list(fields)}})
+
+        self.air(run, ("g0", "a1", "a2", "a3"), (100.0, 101.0, 102.0, 103.0), (1, 0, 0, 0),
+                 items={"a1": [norm("a1", 1.0)], "a2": [norm("a2", 16.0)], "a3": [norm("a3", 1.1)]})
+        self.stated(run, "f1", 101.5, "flight_mode", 11, "flight.mode.follow")
+        # flight G lands: nothing is said of its end
+        self.air(run, ("h0", "b1", "h2"), (200.0, 201.0, 202.0), (1, 0, 1), key="G", file_ref=FILE_2)
+        # flight H ends in the air as well, and its source reports the landing phase at the end
+        self.air(run, ("i0", "d1", "d2"), (300.0, 301.0, 302.0), (1, 0, 0), key="H", file_ref=FILE_3)
+        self.stated(run, "l1", 301.5, "flight_state", 4, "flight.phase.landing", file_ref=FILE_3, role="Phase")
+
+        summary = self.analyse()
+
+        found = self.assessments()
+        self.assertEqual([row[:6] for row in found], [
+            ("record_end.without_landing", "observed", "a3", "a3", 103.0, 103.0),
+            ("impact", "insufficient", "a3", "a3", 103.0, 103.0)])
+        self.assertEqual(found[1][6:], ([{"requirement": "criterion", "of": ["acceleration", "attitude", "height"]}],
+                                        {"series": ["acceleration_norm"]}))
+        evidence = self.evidence("record_end.without_landing")
+        self.assertEqual([row[:4] for row in evidence], [
+            ("last_record", "boundary", "a3", "a3"), ("last_state", "state_interval", "a1", "a3"),
+            ("last_state", "state_interval", "f1", "f1"), ("measurement", "measurement_series", "a1", "a3")])
+        self.assertEqual(evidence[2][4]["before_end_s"], 1.5)
+        self.assertEqual(evidence[3][4], {
+            "quantity": "acceleration_norm", "samples": 3, "last_value": 1.1, "last_before_end_s": 0.0,
+            "max_value": 16.0, "max_before_end_s": 1.0, "max_record_id": self.record_ids()[uid("a2")]})
+        self.assertEqual(summary.assessments, {"record_end.without_landing/observed": 1, "impact/insufficient": 1})
+        self.assertEqual(self.rows("SELECT count(*) FROM assessment WHERE status = 'candidate'"), [(0,)])
 
 
 class EvidenceFixture:

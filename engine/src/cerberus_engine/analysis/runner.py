@@ -3,7 +3,8 @@
 Steps: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time and the clock
 offset of linked sessions), step 2 (position check), step 3 (sessions, session links, identifiers), step 6
 (tracks), step 4 (events and event chains), step 5 (verdicts), step 7 (the course of each action), step 9 (what a
-plugin hands over under the common observation contract) and step 8 (the flow of each session). Every step reads
+plugin hands over under the common observation contract), step 10 (what the observations of a session establish
+together) and step 8 (the flow of each session). Every step reads
 COMMON columns and common keys whose meaning is the same for all aircraft and applies one rule to all of them;
 nothing is decided per manufacturer or per plugin.
 The rows of a run are written in one transaction. A run that fails keeps its analysis_run row with the status
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from . import acquisition as step_acquisition
 from . import actions as step_actions
+from . import assess as step_assess
 from . import events as step_events
 from . import flow as step_flow
 from . import identity as step_identity
@@ -31,14 +33,14 @@ from . import sessions as step_sessions
 from . import track as step_track
 from .common_db import CommonDb, RecordSamples
 from .records import Rec, clock_root
-from .store import (add_axis_definitions, add_control_axes, add_control_parts, add_diagnostics,
+from .store import (add_assessments, add_axis_definitions, add_control_axes, add_control_parts, add_diagnostics,
                     add_events_and_actions, add_flows, add_identities, add_link, add_measurements, add_overlaps,
                     add_record, add_session, add_state_intervals, add_warning_conditions, add_warning_intervals,
                     begin_run, finish_run, open_analysis_db, set_acquisition, set_members, set_relative)
 
-# 0.9.0: analysis DB schema 7 (common observations, #171); 0.8.0: schema 6 (state intervals, control axes, session
-# flow, #167); 0.7.0: schema 5 (#140)
-ENGINE_VERSION = "0.9.0"
+# 0.10.0: analysis DB schema 8 (assessments, #179); 0.9.0: schema 7 (common observations, #171); 0.8.0: schema 6
+# (state intervals, control axes, session flow, #167); 0.7.0: schema 5 (#140)
+ENGINE_VERSION = "0.10.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
@@ -47,6 +49,8 @@ RULE_VERSIONS = {
     "flow": step_flow.RULE_VERSION, "observation": step_observations.RULE_VERSION,
     # the contract the run reads: a result made before a contract was read is not one made with it
     "observation_contract": step_observations.CONTRACT,
+    # step 10 and each of its rules: a result made under another version of a rule is not one made under this one
+    "assessment": step_assess.RULE_VERSION, **{f"rule:{name}": version for name, version in step_assess.RULES.items()},
 }
 NO_SAMPLES = RecordSamples()
 
@@ -85,6 +89,7 @@ class RunSummary:
     axis_definitions: int = 0                               # control_axis_definition rows
     semantics: int = 0                                      # state intervals with a semantic key
     observation_diagnostics: dict = field(default_factory=dict)    # rows noted, by "origin/part/code"
+    assessments: dict = field(default_factory=dict)         # assessment rows by "rule_id/status"
 
 
 def run_analysis(
@@ -229,6 +234,8 @@ def run_analysis(
                 measurement_values = add_measurements(db, run_id, series)
                 notes = reader.notes()
                 add_diagnostics(db, run_id, notes)
+                assessments = step_assess.assess(sessions, events, parts, series, intervals, links)
+                add_assessments(db, run_id, assessments)
                 flows = step_flow.build_flows(sessions, tracks, events, intervals, links)
                 add_flows(db, flows)
 
@@ -275,6 +282,7 @@ def run_analysis(
                 observation_diagnostics=dict(sum(
                     (Counter({f"{origin}/{part}/{code}": usage.records})
                      for _, origin, part, _, code, _, usage in notes), Counter())),
+                assessments=dict(Counter(f"{item.rule_id}/{item.status}" for item in assessments)),
             )
         finally:
             db.close()

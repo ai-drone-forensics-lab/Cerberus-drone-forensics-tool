@@ -61,9 +61,9 @@ middle of a range, not the most frequent value) and no physical direction from a
 A non_neutral sample says that the recorded value lies outside the band the plugin gave grounds for. It does not say
 that a person moved a stick, who did, or which way the aircraft was told to go.
 
-Events. Nothing here is a request, an execution or an action, and no compound event is made (spec 11.10): a lost or
-reacquired target or a crash needs values and a rule the spec defines for every aircraft, and a reported distance, a
-non_neutral sample or a semantic key is none.
+Events. Nothing here is a request, an execution or an action, and this step makes no event: a reported distance, a
+non_neutral sample or a semantic key is an observation. What the observations of a session establish together under
+a rule the spec defines is step 10 (assess.py).
 """
 
 import json
@@ -194,6 +194,7 @@ class ControlPart:
     records: int = 0
     samples: Counter = field(default_factory=Counter)       # neutral, non_neutral and the reasons of unknown samples
     axes: dict = field(default_factory=lambda: {axis: Counter() for axis in AXES})
+    labels: list = field(default_factory=list)      # (record, reading) of each sample, in order (step 10 reads them)
     part_id: int | None = None
 
     @property
@@ -346,6 +347,7 @@ class Reader:
                 for axis, label in zip(AXES, labels):
                     current.axes[axis][label] += 1
                 current.samples[sample_reading(labels)] += 1
+                current.labels.append((rec, sample_reading(labels)))
                 for definition in current.definitions:
                     if definition is not None:
                         self.definitions.setdefault(definition, Usage()).add(rec)

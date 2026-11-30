@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from .actions import Action, as_row, dumps
+from .assess import Assessment
 from .errors import AnalysisError
 from .events import STATE, ConditionStretch, Event, Overlap, WarningInterval
 from .flow import FlowItem
@@ -18,7 +19,7 @@ from .sessions import Session
 from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
@@ -290,6 +291,33 @@ def add_measurements(db: sqlite3.Connection, run_id: int, series: list[Series]) 
         """INSERT INTO measurement_value (series_id, record_id, source_table, occurrence, item, value, at)
            VALUES (?, ?, ?, ?, ?, ?, ?)""", values)
     return len(values)
+
+
+def add_assessments(db: sqlite3.Connection, run_id: int, assessments: list[Assessment]) -> None:
+    """assessment and assessment_evidence rows, once the sessions, the events, the parts, the warning intervals and
+    the series have their ids (issue #179)."""
+    next_id = db.execute("SELECT coalesce(max(assessment_id), 0) + 1 FROM assessment").fetchone()[0]
+    rows, evidence = [], []
+    for number, a in enumerate(assessments):
+        a.assessment_id = next_id + number
+        rows.append((a.assessment_id, run_id, a.session.session_id, a.rule_id, a.rule_version, "{}", a.status,
+                     a.rec.record_id, a.until.record_id, a.rec.line, utc_clock(a.rec) if a.rec.line == UTC else None,
+                     a.rec.at, a.until.at, _json(a.missing), _json(a.limits), _json(a.detail)))
+        evidence += [(a.assessment_id, seq, e.role, e.kind, None if e.event is None else e.event.event_id,
+                      None if e.part is None else e.part.part_id,
+                      None if e.interval is None else e.interval.interval_id,
+                      None if e.series is None else e.series.series_id, e.rec.record_id, e.until.record_id, e.rec.at,
+                      e.until.at, None if e.detail is None else _json(e.detail))
+                     for seq, e in enumerate(a.evidence)]
+    db.executemany(
+        """INSERT INTO assessment (assessment_id, analysis_run_id, session_id, rule_id, rule_version, parameters,
+                                   status, record_id, until_record_id, timeline, clock, from_at, to_at,
+                                   missing_requirements, limits, detail)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+    db.executemany(
+        """INSERT INTO assessment_evidence (assessment_id, seq, role, kind, event_id, part_id, interval_id, series_id,
+                                            record_id, until_record_id, from_at, to_at, detail)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", evidence)
 
 
 def add_diagnostics(db: sqlite3.Connection, run_id: int, notes: list[tuple]) -> None:

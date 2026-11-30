@@ -204,10 +204,10 @@ the number of rows and the first and the last record.
 
 ### Not made
 
-No compound event is made. A lost or reacquired target and a crash need values,
-a threshold and a rule that the spec defines for every aircraft (spec 11.10).
-Until it does, the engine lists the observations and says what is not
-determined.
+This step makes no event: a reported distance, a `non_neutral` sample or a
+`semantic_key` is an observation. What the observations of a session establish
+together under a rule, and what they cannot, is step 10:
+[analysis-assessments.md](analysis-assessments.md) (issue #179, analysis schema 8).
 
 ## Computed and reported values
 
