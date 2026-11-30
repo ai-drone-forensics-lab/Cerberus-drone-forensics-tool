@@ -47,3 +47,33 @@ Interval ends denote last observations, not independently proved transition
 times. Phase codes keep their verified SDK labels. Auto-takeoff capability
 codes remain numeric and are not treated as evidence of impact. Collision cause, target identity, request
 issuer, and filming start require evidence beyond these summaries.
+
+## BOX and Common observation handoff
+
+Version 2 of the derived report also includes `aircraft_recordings`. The
+navigation stream uses only the 431-byte status message. Attitude/control
+frame coordinates never enter its trajectory. Attitude height, roll, pitch
+and RC signal remain separate extrema with source record references.
+Tracking samples retain both `ai_vision_on` and `trk_status`, even if a
+navigation position is unavailable. Tracking codes remain unconfirmed.
+
+IMU norms use all three finite acceleration axes in their documented g units.
+Missing axes do not become zero. The dual-sensor count requires both norms
+to be strictly greater than 5g; it is not an impact classification.
+
+BOX UTC is read from active Common runs' admitted alignment bases. Original
+input/file identity, SHA-256, boot range and a unique clock origin must match.
+Neither normalized JSON nor filenames can grant a BOX clock. Clock details
+retain the admitted span, method and receipt uncertainty. Mobile clock
+details include the validated origin, pair count, residuals and anchor record.
+
+Common height quality includes the original reported metre value and its
+field location. A playback home-distance observation is carried separately
+as `fimi_reported_home_distance`, with `computed_from_coordinates=false`.
+Neither addition changes the canonical height reference or the database
+schema. Loader version 11 prevents reuse of the previous observation handoff.
+
+RC windows require both elapsed-time and original source-sequence boundaries,
+so repeated counter values after a reset cannot mix control samples from
+different stretches. Excluded source records are listed with their reason
+and source reference. Engine incident correlation remains a separate task.

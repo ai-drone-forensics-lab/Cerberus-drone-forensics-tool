@@ -53,9 +53,9 @@ class FimiScenarioObservationTests(unittest.TestCase):
                 row(1, 100, "0B:02 / RC", {f"rc{i}": 512 for i in range(4)}),
                 row(2, 200, "0B:02 / RC", {"rc0": 512, "rc1": 513, "rc2": 512, "rc3": 512}),
                 row(3, 400, "0C:01 / FcHeart", {"taskMode": 11}),
-                row(6, 500, "0B:02 / RC", {f"rc{i}": 512 for i in range(4)}),
-                row(4, 600, "0C:01 / FcHeart", {"taskMode": 1}),
-                row(5, 100, "0C:01 / FcHeart", {"taskMode": 1})]
+                row(4, 500, "0B:02 / RC", {f"rc{i}": 512 for i in range(4)}),
+                row(5, 600, "0C:01 / FcHeart", {"taskMode": 1}),
+                row(6, 100, "0C:01 / FcHeart", {"taskMode": 1})]
         recording, = collect_observations(rows)["recordings"]
         self.assertEqual(len(recording["modes"]), 3)
         follow = recording["modes"][0]
@@ -69,6 +69,20 @@ class FimiScenarioObservationTests(unittest.TestCase):
         recording, = collect_observations([r])["recordings"]
         self.assertEqual(recording["sport_samples"], 0)
         self.assertEqual(sum(recording["record_counts"].values()), 1)
+
+    def test_rc_windows_do_not_mix_repeated_elapsed_times_after_reset(self):
+        rows = [row(0, 0, "0C:01 / FcHeart", {"taskMode": 11}),
+                row(1, 100, "0B:02 / RC", {f"rc{i}": 512 for i in range(4)}),
+                row(2, 400, "0C:01 / FcHeart", {"taskMode": 11}),
+                row(3, 0, "0C:01 / FcHeart", {"taskMode": 11}),
+                row(4, 100, "0B:02 / RC", {f"rc{i}": 513 for i in range(4)}),
+                row(5, 400, "0C:01 / FcHeart", {"taskMode": 11})]
+        recording, = collect_observations(rows)["recordings"]
+        first, second = recording["modes"]
+        self.assertEqual(first["rc"]["samples"], 1)
+        self.assertEqual(first["rc"]["nonneutral_samples"], 0)
+        self.assertEqual(second["rc"]["samples"], 1)
+        self.assertEqual(second["rc"]["nonneutral_samples"], 1)
 
     def test_changed_input_cannot_publish_report(self):
         with TemporaryDirectory() as directory:

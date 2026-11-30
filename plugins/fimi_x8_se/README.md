@@ -63,9 +63,11 @@ The normalizer verifies the mapped artifact and selected parse runs before addin
 
 Load the final manifest into the open case with the [Common loader](COMMON_LOADING.md). To run all three stages from prepared targets in one call, use `plugins.fimi_x8_se.engine_flow.process_prepared_inputs`.
 
-The pipeline also writes `scenario-observations.json` for mobile playback.
+The pipeline also writes `scenario-observations.json` for mobile playback and BOX.
 It contains source references, trajectory samples, reported height and home
 distance, mode and phase intervals, and raw RC statistics. The result is
 available at `flow.scenario_observations`. See [evidence and limits](IOS_SCENARIO_SEMANTICS.md)
 for clock, coordinate, interval and interpretation rules. This derived report
 does not infer requests, physical collisions or a target's identity.
+BOX tracking codes remain raw, and navigation, attitude and IMU streams stay
+separate. BOX UTC requires the Common loader's admitted file/hash/range proof.

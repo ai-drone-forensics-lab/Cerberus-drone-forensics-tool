@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass, replace
 import json
+import sqlite3
 from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
@@ -69,9 +70,10 @@ def _publish_result(output_dir, result):
             manifest = json.loads(result.normalization.manifest.read_text(encoding="utf-8"))
             expected = manifest["artifacts"]["normalized"]["sha256"]
             report = write_observations(result.normalization.normalized,
-                output_dir / "scenario-observations.json", expected_sha256=expected)
+                output_dir / "scenario-observations.json", expected_sha256=expected,
+                common_database=result.common.database)
             result = replace(result, scenario_observations=report)
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
             result = replace(result, diagnostics=(*result.diagnostics, {
                 "code": "FIMI_SCENARIO_OBSERVATIONS_FAILED", "detail": str(error),
             }))

@@ -83,6 +83,7 @@ class AutomaticScopeTests(unittest.TestCase):
         sdk.mkdir(parents=True)
         sport = bytearray(36)
         struct.pack_into('<ddf', sport, 0, 126.5, 37.5, 2.5)
+        struct.pack_into('<f', sport, 32, 20.51)
         heart = bytearray(13)
         heart[6], heart[7] = 3, 11
         points = (playback(b'\x0e\x05', bytes([5]) * 3, 0)
@@ -121,6 +122,13 @@ class AutomaticScopeTests(unittest.TestCase):
                 self.assertIn((EPOCH + 500) / 1000, times)
                 self.assertEqual(db.execute('SELECT count(model) FROM aircraft').fetchone()[0], 0)
                 self.assertEqual(db.execute('SELECT count(request_command)+count(flight_action) FROM control').fetchone()[0], 0)
+                quality, = db.execute("""SELECT quality_json FROM time_position
+                    WHERE json_extract(quality_json, '$.height_m.context.fimi_reported_home_distance') IS NOT NULL""").fetchone()
+                context = json.loads(quality)['height_m']['context']
+                self.assertAlmostEqual(context['fimi_reported_home_distance']['value_m'], 20.51, places=4)
+                self.assertFalse(context['fimi_reported_home_distance']['computed_from_coordinates'])
+                self.assertEqual(context['fimi_height_assessment']['reported_value']['value_m'], 2.5)
+                self.assertEqual(context['fimi_height_assessment']['origin_status'], 'unconfirmed')
             again = process_prepared_inputs(case, (prepared,), self.root / 'retry', registry=self.registry)
             self.assertTrue(again.reused)
             self.assertIsNotNone(again.scenario_observations, again.diagnostics)
