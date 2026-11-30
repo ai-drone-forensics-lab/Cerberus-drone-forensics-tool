@@ -47,6 +47,19 @@ when
                      which of them is the height of the point is not stated
     tie              two records are equally near and state different heights
 
+Equally near, and within HEIGHT_JOIN_S, are judged on the times as their doubles can state them (issue #157). A
+time of the source, 1428.169 s say, is stored as the double nearest to it, off by up to half a unit in its last
+place (math.ulp), and a subtraction rounds once more. A point 60 ms after one height record and 60 ms before
+another so computes 0.060000000000172804 and 0.05999999999994543: the difference is the rounding, not the source.
+So the distance to the last height record at or before the point and the distance to the first one after it are
+equal when they differ by no more than DISTANCE_PAIR_ULPS units in the last place of the largest of the three
+times: the point's rounding moves the two distances apart by a whole unit, each record's by half, each
+subtraction by half. A record is within HEIGHT_JOIN_S when its distance is no more than DISTANCE_ULPS such units
+over it (the two times and the subtraction, half a unit each). Nothing is rounded to a number of digits, and at
+these sizes (7e-13 s at 1428 s, 7e-7 s at a UTC time of today) no two times a source wrote apart are taken for
+one. Two records on the same side of the point are compared as they are: rounding keeps their order. Records
+equally near that state one height give it, and the earliest of them in time, file and source order is named.
+
 A point with a height of its own keeps it, a height of an unknown reference too: no reference is given to it and
 no other height replaces it. A height record of an unknown reference is no candidate. bounds.height_join counts
 the points (joined, not_joined by reason), gives the largest time between a point and its height record
@@ -94,6 +107,8 @@ RULE_VERSION = "0.12.0"
 MAX_GAP_S = 5.0
 TRANSITION_POINT_S = 1.0
 HEIGHT_JOIN_S = 1.0                 # a height record this near a track point gives its height (issue #148)
+DISTANCE_ULPS = 1.5                 # rounding of one distance between two times, in units in the last place
+DISTANCE_PAIR_ULPS = 3.0            # rounding between the distances from one time to a time before and one after
 NO_RECORD, SEVERAL_STREAMS, TIE = "no_record", "several_streams", "tie"
 EARTH_RADIUS_M = 6_371_000.0
 M_PER_DEG = math.pi * EARTH_RADIUS_M / 180.0    # metres of one degree of latitude
@@ -235,6 +250,26 @@ def _compare_key(rec: Rec, line: str) -> tuple | None:
     return None if clock is None else (rec.run_ref, clock)
 
 
+def _ulp(*times: float) -> float:
+    """The unit in the last place of the largest of some times: the step between the doubles of that size."""
+    return math.ulp(max(abs(time) for time in times))
+
+
+def _nearest(at: float, near: list[Rec]) -> list[Rec]:
+    """Of height records in time order, those nearest to a time: the last ones at or before it, the first ones
+    after it, or both when the two distances are equal as far as the doubles can say (issue #157)."""
+    before = [other for other in near if other.at <= at]
+    after = near[len(before):]
+    last = [other for other in before if other.at == before[-1].at]
+    first = [other for other in after if other.at == after[0].at]
+    if not last or not first:
+        return last or first
+    back, ahead = at - last[0].at, first[0].at - at
+    if abs(back - ahead) <= DISTANCE_PAIR_ULPS * _ulp(at, last[0].at, first[0].at):
+        return last + first
+    return last if back < ahead else first
+
+
 def join_heights(points: list[TrackPoint], members: list[Rec], line: str) -> tuple[list[TrackPoint], dict | None]:
     """The track points, each without a height of its own with the height record it takes one from (issue #148),
     and bounds.height_join; None when no point lacks a height or no height record is on the timeline."""
@@ -264,22 +299,23 @@ def join_heights(points: list[TrackPoint], members: list[Rec], line: str) -> tup
             continue
         key = _compare_key(rec, line)
         records = streams.get(key, [])
-        low = bisect.bisect_left(times.get(key, []), rec.at - HEIGHT_JOIN_S)
-        high = bisect.bisect_right(times.get(key, []), rec.at + HEIGHT_JOIN_S)
-        near = records[low:high]
+        edge = HEIGHT_JOIN_S + DISTANCE_ULPS * _ulp(rec.at, HEIGHT_JOIN_S) * 2      # wide enough for every record
+        low = bisect.bisect_left(times.get(key, []), rec.at - edge)
+        high = bisect.bisect_right(times.get(key, []), rec.at + edge)
+        near = [other for other in records[low:high]
+                if abs(other.at - rec.at) <= HEIGHT_JOIN_S + DISTANCE_ULPS * _ulp(rec.at, other.at)]
         reason = None
         if not near:
             reason = NO_RECORD
         elif len({(other.position.observation_role, height_origin(other)) for other in near}) > 1:
             reason = SEVERAL_STREAMS
         else:
-            least = min(abs(other.at - rec.at) for other in near)
-            nearest = [other for other in near if abs(other.at - rec.at) == least]     # in time, file, source order
+            nearest = _nearest(rec.at, near)                # in time, file and source order
             if len({other.position.alt_m for other in nearest}) > 1:
                 reason = TIE
             else:
                 joined.append(TrackPoint(rec, point.segment_no, point.break_before, nearest[0]))
-                apart = max(apart, least)
+                apart = max(apart, abs(nearest[0].at - rec.at))
                 continue
         refused[reason] += 1
         joined.append(point)

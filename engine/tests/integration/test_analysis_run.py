@@ -1651,6 +1651,41 @@ class TrackTest(EngineCase):
         self.assertEqual(self.rows("SELECT count(*), count(alt_record_id), count(segment_no) FROM norm_record "
                                    "WHERE pos_kind IS NULL AND alt_m IS NOT NULL"), [(13, 0, 0)])
 
+    def test_height_records_equally_near_in_milliseconds_are_a_tie_whatever_the_doubles_compute(self):
+        # issue #157: the times of the source are whole milliseconds. 1428.169 - 1428.109 computes
+        # 0.060000000000172804 and 1428.229 - 1428.169 computes 0.05999999999994543: both are 60 ms
+        c = self.common
+        run = c.run("run-android")
+        new = lambda name: c.record(run, name, "android")  # noqa: E731
+        fix = lambda name, utc_s: c.sample(run, new(name), utc_s, role="Gps", lat=37.0, lon=127.0, key="F")  # noqa: E731
+        alt = lambda name, utc_s, value: c.sample(run, new(name), utc_s, role="Alt", height=value,  # noqa: E731
+                                                   height_ref="takeoff_relative", key="F")
+        self.assertNotEqual(1428.169 - 1428.109, 1428.229 - 1428.169)
+        alt("t1", 1428.109, 0.01739501953125)
+        fix("tie", 1428.169)                        # the record of the issue: 60 ms after t1, 60 ms before t2
+        alt("t2", 1428.229, 0.021728515625)
+        alt("n1", 1438.109, 1.0)
+        fix("nearer", 1438.169)                     # 60 ms after n1, 61 ms before n2: n1 is nearer
+        alt("n2", 1438.230, 2.0)
+        alt("e1", 1448.109, 3.0)
+        fix("same", 1448.169)                       # 60 ms on each side, one height: the earlier record is named
+        alt("e2", 1448.229, 3.0)
+        alt("w1", 2047.001, 4.0)                    # 1 s before, across a power of two: 2048.001 - 2047.001
+        fix("edge", 2048.001)                       # computes 1.0000000000002274, and is within the window
+        alt("x1", 2057.0, 5.0)                      # 1.001 s before: outside the window
+        fix("out", 2058.001)
+        self.assertGreater(2048.001 - 2047.001, 1.0)
+
+        self.analyse()
+
+        ids = self.record_ids()
+        self.assertEqual(self.rows("SELECT source_record_id, alt_m, alt_record_id FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY utc_s"), [
+            ("tie", None, None), ("nearer", 1.0, ids["n1"]), ("same", 3.0, ids["e1"]), ("edge", 4.0, ids["w1"]),
+            ("out", None, None)])
+        join = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["height_join"]
+        self.assertEqual((join["joined"], join["not_joined"]), (3, {"no_record": 1, "tie": 1}))
+
     def test_no_point_when_no_track_record_is_near_the_transition(self):
         c = self.common
         run = c.run("run-android")
