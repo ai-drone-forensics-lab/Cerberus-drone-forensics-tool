@@ -6,8 +6,8 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from ..contracts import NeoParsedField, NeoParsedRecord
-from .rules import BOX_ITEM, RULES
+from ..contracts import NeoLocator, NeoParsedField, NeoParsedRecord
+from .rules import BOX_ITEM, RULES, SOURCE_METADATA
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +16,7 @@ class NeoMappedObservation:
     source_field: NeoParsedField
     rule_id: str
     role: str | None = None
+    quality: str = "preserved"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -23,13 +24,18 @@ class NeoMappedObservation:
             "source_field": self.source_field.to_dict(),
             "rule_id": self.rule_id,
             "role": self.role,
+            "quality": self.quality,
         }
 
 
 @dataclass(frozen=True, slots=True)
 class NeoUnmappedField:
     field_path: str
-    reason_code: str = "NO_MAPPING_RULE"
+    reason_code: str
+    locator: NeoLocator
+    field_status: str
+    presence: str
+    error_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,14 +67,11 @@ class NeoMappedRecord:
 def map_aircraft_record(record: NeoParsedRecord) -> NeoMappedRecord:
     """Map one parsed source record without changing its values or snapshot."""
 
-    if record.parsed_snapshot.parse_status in {"error", "unsupported"}:
-        return NeoMappedRecord(record, (), (), (), "not_applicable")
+    record_mappable = record.parsed_snapshot.parse_status not in {"error", "unsupported"}
     rules = RULES.get(record.record_ref.record_kind, {})
     observations: list[NeoMappedObservation] = []
     unmapped: list[NeoUnmappedField] = []
     for field in record.parsed_snapshot.fields + record.parsed_snapshot.captures:
-        if field.field_status != "ok" or field.presence != "present":
-            continue
         rule = rules.get(field.field_path)
         role: str | None = None
         if record.record_ref.record_kind == "target_manager.boxes":
@@ -77,14 +80,34 @@ def map_aircraft_record(record: NeoParsedRecord) -> NeoMappedRecord:
                 rule = ("target_bbox", f"item[{box.group(1)}].{box.group(2)}")
             elif field.field_path == "boxes.items" and field.value == ():
                 rule = ("target_bbox", "empty_array")
-        if rule is None:
-            unmapped.append(NeoUnmappedField(field.field_path))
+        if field.field_status == "error":
+            reason = "SOURCE_READ_ERROR"
+        elif field.presence == "missing":
+            reason = "SOURCE_MISSING"
+        elif not record_mappable:
+            reason = "RECORD_NOT_MAPPABLE"
+        elif rule is None:
+            reason = "SOURCE_METADATA" if field.field_path in SOURCE_METADATA else "NO_MAPPING_RULE"
+        else:
+            reason = None
+        if reason is not None:
+            unmapped.append(NeoUnmappedField(
+                field_path=field.field_path, reason_code=reason,
+                locator=field.locator, field_status=field.field_status,
+                presence=field.presence, error_refs=field.error_refs,
+            ))
             continue
+        assert rule is not None
         common_field, role = rule
         rule_key = re.sub(r"\[\d+\]", "[]", field.field_path)
         observations.append(NeoMappedObservation(
             common_field=common_field, source_field=field,
-            rule_id=f"dji.neo.aircraft.{rule_key}.v1", role=role,
+            rule_id=f"dji.neo.aircraft.{rule_key}.to.{common_field}.v1", role=role,
         ))
-    status = ("partial" if record.parsed_snapshot.parse_status == "partial" else "ok") if observations else "not_applicable"
+    if not record_mappable:
+        status = "not_applicable"
+    elif record.parsed_snapshot.parse_status == "partial":
+        status = "partial"
+    else:
+        status = "ok" if observations else "not_applicable"
     return NeoMappedRecord(record, tuple(observations), (), tuple(unmapped), status)

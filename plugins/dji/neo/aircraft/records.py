@@ -10,6 +10,8 @@ from typing import Any, Iterator
 from plugins.dji._shared.errors import ParseError
 from plugins.dji.models import EvidenceFileRef
 
+PARSER_VERSION = "1.2.0"
+
 
 @dataclass(frozen=True, slots=True)
 class AircraftSessionTarget:
@@ -26,6 +28,7 @@ class AircraftSessionTarget:
     system_log: EvidenceFileRef | None = None
     focus_track_log: EvidenceFileRef | None = None
     target_manager_log: EvidenceFileRef | None = None
+    export_list_json: EvidenceFileRef | None = None
 
     def __post_init__(self) -> None:
         if not self.session_id or not self.dat_files:
@@ -37,6 +40,7 @@ class AircraftSessionTarget:
                 self.system_log,
                 self.focus_track_log,
                 self.target_manager_log,
+                self.export_list_json,
             ) if ref is not None
         )
         if len({ref.file_id for ref in refs}) != len(refs):
@@ -94,10 +98,12 @@ class AircraftRecord:
     raw_time: str | None = None
     log_level: str | None = None
     raw_text: str | None = None
-    parser_version: str = "1.0.0"
+    parser_version: str = PARSER_VERSION
     profile_id: str = "dji.neo.aircraft.flylog"
     profile_revision: str = "1"
     manufacturer: str = "DJI"
+    continuation_key: str | None = None
+    full_frame_size: int | None = None
     model: str = "NEO"
     platform: str = "aircraft"
 
@@ -131,6 +137,7 @@ def companion_refs(target: AircraftSessionTarget) -> Iterator[tuple[str, Evidenc
         ("system", target.system_log),
         ("focus_track", target.focus_track_log),
         ("target_manager", target.target_manager_log),
+        ("export_list", target.export_list_json),
     ):
         if ref is not None:
             yield name, ref

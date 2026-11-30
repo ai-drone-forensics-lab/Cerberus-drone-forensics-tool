@@ -7,16 +7,39 @@ import re
 
 # (record kind, original field name) -> (common field, role)
 RULES: dict[str, dict[str, tuple[str, str | None]]] = {
+    "dat.l_api_command": {
+        "l_api.cmd": ("command_state", "api_command"),
+        "l_api.index": ("request_parameters", "index"),
+    },
+    "export_list.product_info": {
+        "product_info.sn": ("aircraft_sn", "export_product_sn"),
+        "product_info.type": ("aircraft_model", "product_type"),
+        "product_info.drone_type": ("aircraft_model", "drone_type"),
+    },
+    "dat.tz_fs_input_record_data": {
+        "tz_fs_input_record_data.drone_on_ground": ("flight_state", "on_ground_flag"),
+    },
+    "dat.osd_home_data": {
+        "osd_home_data.longtitude": ("raw_longitude", "home_point"),
+        "osd_home_data.latitude": ("raw_latitude", "home_point"),
+    },
+    "dat.tz_dronectrl_info_record_data": {
+        "tz_dronectrl_info_record_data.on_ground": ("flight_state", "on_ground_flag"),
+    },
     "dat.osd_general_data": {
         "osd_general_data.longtitude": ("raw_longitude", None),
         "osd_general_data.latitude": ("raw_latitude", None),
+        "osd_general_data.relative_height": ("raw_altitude", "osd_relative_height"),
+        "osd_general_data.vgx": ("raw_speed_x", None),
+        "osd_general_data.vgy": ("raw_speed_y", None),
+        "osd_general_data.vgz": ("raw_speed_z", None),
         "osd_general_data.mode1": ("flight_mode", None),
         "osd_general_data.roll": ("roll", None),
         "osd_general_data.pitch": ("pitch", None),
         "osd_general_data.yaw": ("yaw", None),
     },
     "dat.gnss_general_data_0": {
-        "gnss_general_data_0.height_0": ("raw_altitude", None),
+        "gnss_general_data_0.height_0": ("raw_altitude", "gnss_height"),
         "gnss_general_data_0.total_svs_num_0": ("raw_satellite_count", None),
     },
     "dat.fmu_fly_core": {
@@ -37,7 +60,10 @@ RULES: dict[str, dict[str, tuple[str, str | None]]] = {
         "focus_track.phase": ("tracking_state", "phase"),
         "focus_track.role": ("tracking_state", "transition_role"),
     },
-    "focus_track.warning": {"focus_track.warning": ("warning_event", None)},
+    "focus_track.warning": {
+        "focus_track.warning": ("warning_event", "warning"),
+        "focus_track.warning_time": ("warning_event", "raw_time"),
+    },
     "target_manager.sot_index": {
         "sot.command_name": ("request_command", None),
         "sot.index": ("request_parameters", "index"),
@@ -64,3 +90,9 @@ RULES: dict[str, dict[str, tuple[str, str | None]]] = {
 }
 
 BOX_ITEM = re.compile(r"^boxes\.items\[(\d+)\]\.(id|center\.x|center\.y|size\.w|size\.h)$")
+
+# These values describe a parent message or the source representation. They
+# stay in parsed_snapshot but do not become separate common observations.
+SOURCE_METADATA = frozenset({
+    "config.name", "config.type", "boxes.count", "sot.raw_code", "dcf.index_raw",
+})

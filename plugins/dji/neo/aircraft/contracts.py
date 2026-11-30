@@ -49,6 +49,8 @@ class NeoRecordRef:
     record_type: int | None = None
     raw_header: int | None = None
     ticket: int | None = None
+    continuation_key: str | None = None
+    full_frame_size: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +150,11 @@ class NeoParsedRecord:
 
 _BOX_FIELD = re.compile(r"^boxes\.items\[(\d+)\]\.")
 _IDENTIFIERS = frozenset({"get_product_sn", "production_sn"})
+_GNSS_CLOCK_FIELDS = frozenset({
+    "gnss_general_data_0.utc_date_0",
+    "gnss_general_data_0.utc_time_0",
+    "gnss_general_data_0.timestamp_0",
+})
 _ISSUE_RULES = {
     "DAT_RESYNC_GAP": "dji.neo.dat.frame.resync.v1",
     "DAT_TRUNCATED_FRAME": "dji.neo.dat.frame.boundary.v1",
@@ -191,7 +198,9 @@ def _convert_field(raw: AircraftRecord, field: AircraftField) -> NeoParsedField:
 def from_aircraft_record(raw: AircraftRecord) -> NeoParsedRecord:
     """Freeze one source record's original parse before the mapper sees it."""
 
-    is_dat_frame = raw.record_kind.startswith("dat.") and raw.record_kind != "dat.invalid_span"
+    is_dat_frame = (raw.record_kind.startswith("dat.")
+                    and raw.record_kind not in {"dat.invalid_span", "dat.padding",
+                                                "dat.segment_fragment"})
     source = NeoSourceRef(
         evidence_id=raw.evidence_id,
         source_file_id=raw.source_file_id,
@@ -220,7 +229,14 @@ def from_aircraft_record(raw: AircraftRecord) -> NeoParsedRecord:
         )
         for index, issue in enumerate(raw.issues)
     )
-    parsed_fields = [_convert_field(raw, field) for field in raw.fields]
+    parsed_fields = []
+    context_inputs = []
+    for field in raw.fields:
+        converted = _convert_field(raw, field)
+        if raw.record_kind == "dat.gnss_general_data_0" and field.field_path in _GNSS_CLOCK_FIELDS:
+            context_inputs.append(converted)
+        else:
+            parsed_fields.append(converted)
     for issue, parsed_issue in zip(raw.issues, issues):
         if issue.field_path is not None:
             parsed_fields.append(NeoParsedField(
@@ -270,7 +286,7 @@ def from_aircraft_record(raw: AircraftRecord) -> NeoParsedRecord:
     snapshot = NeoParsedSnapshot(
         fields=tuple(parsed_fields),
         captures=tuple(parsed_captures),
-        auxiliary=tuple(auxiliary), context_inputs=(),
+        auxiliary=tuple(auxiliary), context_inputs=tuple(context_inputs),
         parse_status=raw.parse_status, errors=issues,
     )
     return NeoParsedRecord(
@@ -286,6 +302,8 @@ def from_aircraft_record(raw: AircraftRecord) -> NeoParsedRecord:
                                frame_byte_offset=raw.byte_offset if is_dat_frame else None),
             parent_record_id=raw.parent_record_id,
             record_type=raw.record_type, raw_header=raw.raw_header, ticket=raw.ticket,
+            continuation_key=raw.continuation_key,
+            full_frame_size=raw.full_frame_size,
         ),
         parsed_snapshot=snapshot,
     )

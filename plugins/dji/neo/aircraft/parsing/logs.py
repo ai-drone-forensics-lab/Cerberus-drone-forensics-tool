@@ -35,6 +35,10 @@ _NUMBER = r"([-+]?\d+(?:\.\d+)?)"
 _PARTIAL_CENTER = re.compile(r"\bcenter\s+" + _NUMBER + r"(?:\s+" + _NUMBER + r")?")
 _PARTIAL_SIZE = re.compile(r"\bsize\s+" + _NUMBER + r"(?:\s+" + _NUMBER + r")?")
 _SOT = re.compile(r"\[TM\] CMD: \[(?P<code>\d+)\] (?P<command>SOT_INDEX)\b")
+_STOP = re.compile(r"^\[TM\] CMD: \[\d+\] STOP\s*$")
+_MOT_SUCCESS = re.compile(
+    r"\[ML\] ml_status=MOT\(\d+(?:\.\d+)?\) ml_ret=TM_SUCCESS\b"
+)
 _MARK = re.compile(r"\bmark\s+(\d+)(?:\s+\((.*)\)(?=,\s*cost\b|$))?")
 _PARAM = re.compile(r"\b(index|mission_type|start_timeout|result_timeout)=([-+]?\d+(?:\.\d+)?)")
 
@@ -71,7 +75,10 @@ def _record(ref: EvidenceFileRef, session_id: str, digest: str,
             captures: tuple[AircraftField, ...], *, status: str = "ok",
             issues: tuple[AircraftIssue, ...] = ()) -> AircraftRecord:
     text = _decode(raw)
-    prefix = _LOGCAT.match(text) or _SIMPLE.match(text)
+    # A boxes record spans several source lines. Its timestamp belongs to the
+    # first line; matching against the whole block loses the prefix at '$'.
+    first_line = text.splitlines()[0] if text else ""
+    prefix = _LOGCAT.match(first_line) or _SIMPLE.match(first_line)
     return AircraftRecord(
         record_id=record_id(digest, ref.logical_name or ref.path.name, offset),
         record_kind=kind, session_id=session_id, evidence_id=ref.evidence_id,
@@ -269,6 +276,11 @@ def iter_log_records(ref: EvidenceFileRef, session_id: str, role: str,
                                 captures.append(_capture("sot.result_text", "Success to start ML SOT", "string", text,
                                                          body_start + result_start,
                                                          body_start + result_start + len("Success to start ML SOT")))
+                elif _STOP.fullmatch(body):
+                    # Kept as a source event for the normalization clock prepass.
+                    kind = "target_manager.stop_command"
+                elif _MOT_SUCCESS.search(body):
+                    kind = "target_manager.mot_success"
 
             if kind is not None:
                 yield _record(ref, session_id, digest, offset, raw, sequence, kind,

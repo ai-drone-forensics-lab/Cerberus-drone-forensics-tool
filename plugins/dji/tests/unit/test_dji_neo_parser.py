@@ -654,6 +654,10 @@ class DjiNeoParserTests(unittest.TestCase):
             self.root, [{"record_type": 1, "payload": self._osd_payload()}]
         )
         fixture.edit_index(lambda data: data.update(outputFile="../outside.txt"))
+        # Match the bundle entry so the filename validator is exercised.
+        bundle = json.loads(fixture.manifest_path.read_text(encoding="utf-8"))
+        bundle["files"][0]["file"] = "../outside.txt"
+        fixture.manifest_path.write_text(json.dumps(bundle), encoding="utf-8")
 
         with self.assertRaises(ParseError) as caught:
             list(
@@ -688,6 +692,10 @@ class DjiNeoParserTests(unittest.TestCase):
         fixture.edit_index(
             lambda data: data.update(outputFile="FlightRecord_fixture.txt:payload")
         )
+        # Match the bundle entry so the filename validator is exercised.
+        bundle = json.loads(fixture.manifest_path.read_text(encoding="utf-8"))
+        bundle["files"][0]["file"] = "FlightRecord_fixture.txt:payload"
+        fixture.manifest_path.write_text(json.dumps(bundle), encoding="utf-8")
 
         with self.assertRaises(ParseError) as caught:
             list(
@@ -814,6 +822,11 @@ class DjiNeoParserTests(unittest.TestCase):
         binary[terminator_offset] = 0
         fixture.binary_path.write_bytes(binary)
         fixture.edit_index(lambda manifest: manifest.update(outputSha256=_sha256(binary)))
+        # Keep the container internally consistent so this test reaches the
+        # framing validator, rather than failing the earlier bundle hash gate.
+        bundle = json.loads(fixture.manifest_path.read_text(encoding="utf-8"))
+        bundle["files"][0]["sha256"] = _sha256(binary)
+        fixture.manifest_path.write_text(json.dumps(bundle), encoding="utf-8")
 
         with self.assertRaises(ParseError) as caught:
             list(
