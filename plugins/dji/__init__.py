@@ -10,7 +10,7 @@ from ._shared.decoder import (
     DecoderRegistry,
     FieldDecodeError,
 )
-from ._shared.prepared_flightrecord import DecryptedV1FlightRecordParser
+from .app.dji_fly.flightrecord.reader import DecryptedV1FlightRecordParser
 from ._shared.errors import ParseError
 from .models import (
     EvidenceFileRef,
