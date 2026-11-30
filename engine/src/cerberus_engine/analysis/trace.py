@@ -22,11 +22,13 @@ from pathlib import Path
 from .common_db import CommonDb
 from .errors import AnalysisError
 
-ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5)   # 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions
+# 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions, 6: state intervals and flows
+ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5, 6)
 EVIDENCE_SCHEMA_VERSIONS = (1,)
 ROW_KEYS = {"norm_record": "record_id", "identity": "identity_id", "event": "event_id", "action": "action_id",
             "flight_session": "session_id", "session_link": "link_id", "time_basis": "basis_id",
-            "warning_interval": "interval_id", "warning_condition": "condition_id"}
+            "warning_interval": "interval_id", "warning_condition": "condition_id",
+            "state_interval": "event_id", "session_flow": "flow_id"}
 
 
 def _read_only(path: Path, label: str, versions: tuple[int, ...]) -> sqlite3.Connection:
@@ -172,6 +174,15 @@ class Tracer:
             return [("warning_start", found["record_id"]), ("warning_until", found["until_record_id"])]
         if table == "warning_condition":    # the first and the last record of a condition stretch (issue #140)
             return [("condition_start", found["record_id"]), ("condition_until", found["until_record_id"])]
+        if table == "state_interval":       # the first and the last record of the value, and the next one (#167)
+            rows = dict(self._analysis.execute("SELECT event_id, record_id FROM event WHERE event_id IN (?, ?)",
+                                               (found["event_id"], found["next_event_id"])))
+            roles = [("state_first", rows[found["event_id"]]), ("state_last", found["until_record_id"])]
+            if found["next_event_id"] is not None:
+                roles.append(("state_next", rows[found["next_event_id"]]))
+            return roles
+        if table == "session_flow":         # the first and the last record of a flow item (issue #167)
+            return [("flow_first", found["record_id"]), ("flow_last", found["until_record_id"])]
         return [("basis", record_id) for record_id in _json(found["basis_records"]) or []]    # time_basis
 
     def trace(self, record_id: int) -> dict:
