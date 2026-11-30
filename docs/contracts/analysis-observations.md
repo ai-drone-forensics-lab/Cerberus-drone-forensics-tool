@@ -81,7 +81,9 @@ clock are two flows.
 The flow orders rows the other steps made. It adds no event, and an item that
 follows another was recorded after it; no cause is read. The last record of a
 session is the boundary with `detail.session` = `end`; a session without a
-landing has no `landing` item before it.
+landing has no `landing` item before it. A boundary whose record has neither a
+UTC time nor relative seconds lies on no timeline and is not an item;
+`flight_session.boundary` keeps it, so such a session may have no end item.
 
 An event without a session (step 4) is in no flow. A warning observation whose
 `warning_bits` were read is not an item: the intervals of its active codes are.

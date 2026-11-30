@@ -28,7 +28,9 @@ Items.
     boundary          a boundary of the session (step 3): takeoff, landing, motor_start, motor_stop,
                       first_observed, last_observed, key_start, key_end. detail.session is start or end for the
                       two the session's span rests on, so the last record the session has is the item with
-                      detail.session end; a session without a landing has no landing item before it
+                      detail.session end; a session without a landing has no landing item before it. A boundary
+                      whose record has neither a UTC time nor relative seconds lies on no timeline and is no item;
+                      flight_session.boundary keeps it, so such a session may have no end item
 
 reading says what the item rests on, as event.meaning does:
 
