@@ -137,9 +137,14 @@ def _source_metadata(case, prepared_inputs, output_dir):
 
 
 def _nonempty_scope(value):
+    from .acquisition import AUTO_SCOPE_PREFIX
+
     if not isinstance(value, str) or not value.strip():
         raise ValueError("An app evidence scope must be a nonempty string.")
-    return value.strip()
+    value = value.strip()
+    if value.startswith(AUTO_SCOPE_PREFIX):
+        raise ValueError("Automatic app evidence scopes must be derived from their registration.")
+    return value
 
 
 def _app_scopes(metadata, supplied):
@@ -172,6 +177,19 @@ def _android_package_root(path):
     return PurePosixPath(*parts[:end]).as_posix()
 
 
+def _resolve_app_scopes(metadata, supplied, prepared_inputs, diagnostics=None):
+    from .acquisition import automatic_app_scopes
+
+    scopes = _app_scopes(metadata, supplied)
+    contexts = _app_scope_contexts(prepared_inputs, scopes)
+    if supplied is None:
+        automatic, verified = automatic_app_scopes(prepared_inputs, metadata, excluded=scopes,
+                                                 diagnostics=diagnostics)
+        scopes.update(automatic)
+        contexts.update(verified)
+    return scopes, contexts
+
+
 def _app_scope_contexts(prepared_inputs, scopes):
     """Keep independently registered Android representations in separate matching scopes."""
     contexts = {}
@@ -191,9 +209,13 @@ def _app_scope_contexts(prepared_inputs, scopes):
 
 
 def _attach_app_scope(row, record, member, input_id, input_role, external, scope, context=None):
+    from .acquisition import AUTO_SCOPE_PREFIX
+
     reference = row["record_ref"]
     prior = reference["structure"].pop("app_evidence_scope", None)
     reference["structure"].pop("app_evidence_scope_basis", None)
+    if isinstance(scope, str) and scope.startswith(AUTO_SCOPE_PREFIX) and not isinstance(context, dict):
+        return
     if scope is None and prior is None:
         return
     original = reference["locator"]
@@ -210,7 +232,11 @@ def _attach_app_scope(row, record, member, input_id, input_role, external, scope
         if scope is not None and scope != prior:
             raise ValueError("The supplied and parsed app evidence scopes conflict.")
     scope = scope or prior
-    if context is not None and row["platform"] == "android":
+    if isinstance(context, dict):
+        reference["structure"]["app_evidence_scope_basis"] = {**context, "acquisition_scope": scope}
+        digest = sha256(_json(context).encode("utf-8")).hexdigest()
+        scope = f"{scope}/fimi-root:{digest}"
+    elif context is not None and row["platform"] == "android":
         digest = sha256(_json([str(input_id), context]).encode("utf-8")).hexdigest()
         reference["structure"]["app_evidence_scope_basis"] = {
             "rule": "fimi.android_registered_package_root.v1", "acquisition_scope": scope,
@@ -248,8 +274,7 @@ def map_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,
         raise FileExistsError(output_dir)
     output_dir = output_dir.resolve()
     metadata = _source_metadata(case, prepared_inputs, output_dir)
-    app_scopes = _app_scopes(metadata, app_evidence_scopes)
-    scope_contexts = _app_scope_contexts(prepared_inputs, app_scopes)
+    app_scopes, scope_contexts = _resolve_app_scopes(metadata, app_evidence_scopes, prepared_inputs)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     mapping_run = str(uuid4())
     with case.temporary_directory(output_dir.parent) as temp:
