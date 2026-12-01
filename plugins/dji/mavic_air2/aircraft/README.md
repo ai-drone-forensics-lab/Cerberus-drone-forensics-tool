@@ -1,5 +1,65 @@
 # Mavic Air 2 aircraft profile
 
+## Automatic terminal UTC association
+
+The standard aircraft Evidence batch, DJI Fly native batch and prepared-bundle
+batch now call `normalization/auto_terminal_utc.py` after their commits. Either
+input order is supported. When both sources exist in the same COMMON DB, the
+plugin discovers current-case anchors from matching case/serial identities and
+unique decoded coordinates, crosschecks heights, and verifies each terminal
+UTC against its actual same-file CUSTOM update cycle. No previous report IDs,
+filenames, acquisition dates or nearest-timestamp pairing are used.
+
+Accepted anchors must span at least 60 seconds with early/middle/late support,
+stable rate and offset, and unique monotone correspondence. A small isolated
+order anomaly may quarantine both adjacent anchors; excess anomalies, ambiguous
+aircraft matches and overlapping terminal proposals are refused. Exclusions and
+all accepted source references are preserved in the time basis. The estimate
+retains a 0.5-second association-uncertainty floor; sensor sampling offset and
+external UTC accuracy remain unverified.
+
+Raw COMMON runs and processing-job outputs are preserved. Each changed aircraft
+attempt receives a separate immutable derived run, selected as the latest
+projection by the existing engine. Only supported DAT intervals receive UTC;
+elapsed values, off-interval records and companion clocks remain unchanged.
+Repeated calls reuse the same derived runs. Superseded or no-longer-verified
+automatic projections are cancelled so that stale UTC is not silently reused.
+The case-scoped sidecar `<common filename>.mavic_utc.json` records created/reused
+runs and refusal reasons. No UI or engine product-code change is needed for
+this plugin-side automatic processing. Existing cases require reprocessing.
+
+## Explicit reviewed export
+
+An explicit post-normalization command can publish a separate combined COMMON
+DB from reviewed DAT/terminal clock anchors:
+
+```powershell
+python -m plugins.dji.mavic_air2.aircraft.normalization.terminal_utc `
+  --aircraft-common "C:\case\common.sqlite3" `
+  --terminal-common "C:\verified-terminal\common.db" `
+  --review-dir "C:\reviewed-anchors" `
+  --output "C:\results\connected_common.db"
+```
+
+The review directory contains `report.json` with `review_summary` and the
+referenced anchor files. Every referenced record is checked again against both
+DBs for matching positions, height crosschecks, serial identity, case identity,
+one DAT clock stretch, and the validated terminal OSD/CUSTOM cycle. At least
+20 unique anchors over 60 seconds and early/middle/late coverage are required;
+unstable offsets, drift, order changes and overlapping plans are rejected.
+Explicit reviewed order-anomaly exclusions are retained in the output basis.
+
+Only records on that DAT clock inside the supported interval receive estimated
+app-clock UTC. Their original elapsed values, original time bases and source
+references remain available. The association uncertainty has a 0.5-second floor;
+external UTC accuracy and sensor sampling offset remain unverified. A scoped
+session key keeps the interval together without identifying separate flights
+or companion clocks. The stage preserves other canonical artifact runs, replaces
+old FlightRecord projections with the supplied verified terminal projections,
+and records its own version/config provenance. It never overwrites either input
+DB, accepts an existing output path, or automatically runs during raw parsing.
+No engine, Contracts API or canonical DDL changes are required.
+
 This profile accepts an Evidence-selected, decrypted **FLY DAT** session. The caller supplies the DAT and any verified companions as `MavicAircraftTarget`; paths are not inferred from folder names. Every file requires an Evidence ID, file ID, logical path, and SHA-256 snapshot. `DFLY` is a separate format and is not an input to this FLY profile.
 
 ## Processing order

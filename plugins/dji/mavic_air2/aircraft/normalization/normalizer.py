@@ -8,9 +8,10 @@ from typing import Any
 from ..records import stable_id
 from .physical import RULE as PHYSICAL_RULE, VERIFICATION as PHYSICAL_VERIFICATION
 from .clock_alignment import source_elapsed
+from .flight_mode import mode_context, state_context
 
 
-VERSION = "dji.mavic_air2.aircraft.normalization.v11"
+VERSION = "dji.mavic_air2.aircraft.normalization.v12"
 
 
 def normalize_document(data: dict, *, input_id: str, file_id: str,
@@ -367,8 +368,13 @@ def normalize_document(data: dict, *, input_id: str, file_id: str,
                     issue_for(item, "ON_GROUND_CODE_UNSUPPORTED")
                 continue
             behavior_values[column] = str(raw)
+            context = {"raw_code": raw}
+            if column == "flight_mode" and ref["record_kind"] == "dat.mr_controller":
+                context = mode_context(raw, "mr_controller.ctrl_mode")
+            elif column == "flight_state" and ref["record_kind"] == "dat.text" and item.get("role") == "fsm_state":
+                context = state_context(raw)
             behavior_quality[column] = quality(item, "preserved",
-                                               context={"raw_code": raw})
+                                               context=context)
     tracking = observation("tracking_state")
     if tracking:
         raw = tracking["raw_value"]
