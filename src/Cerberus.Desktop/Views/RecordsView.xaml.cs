@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -39,7 +39,7 @@ public partial class RecordsView : UserControl
     public void Reset()
     {
         if (workspace.Presentation is not null) { ResetEngine(); return; }
-        ClockDomain.Visibility = ActionPicker.Visibility = PageControls.Visibility = Visibility.Collapsed; Filters.IsEnabled = true;
+        Observations.Visibility = ClockDomain.Visibility = ActionPicker.Visibility = PageControls.Visibility = Visibility.Collapsed; Filters.IsEnabled = true;
         Scope.Visibility = graph ? Visibility.Visible : Visibility.Collapsed;
         if (Scope.Items.Count > 0 && Scope.Items[0] is ComboBoxItem)
         {

@@ -16,7 +16,7 @@ public sealed class FlightView : Grid, IDisposable
     private Task? initialization;
     private bool disposed;
     private int requestVersion;
-    private const string Url = "https://cerberus-flight.example/Flight/flight.html?ui=glass-engine-20261130-4";
+    private const string Url = "https://cerberus-flight.example/Flight/flight.html?ui=glass-engine-20261201-origins";
     private readonly TaskCompletionSource<bool> loaded = new();
     private readonly HashSet<string> ids;
     private CasePresentation? presentation;
@@ -81,10 +81,12 @@ public sealed class FlightView : Grid, IDisposable
             if (selected is null) { await browser.CoreWebView2.ExecuteScriptAsync("window.openFlight('',false)"); return; }
             var rows = await Task.Run(() => data.Events(selected.SessionId, selected.Utc ? null : data.Session(selected.SessionId)?.Clock, size: 500).Records);
             if (disposed || version != requestVersion) return;
-            originalPaths = rows.Where(r => r.Path.Length > 0 && r.CanOpenOriginal).Select(r => r.Path).ToHashSet();
+            var pointOrigins = await Task.Run(() => selected.Samples.SelectMany(g => g).Where(p => p.SourceRecordId is not null).DistinctBy(p=>p.RecordId).ToDictionary(p => p.RecordId.ToString(), p => { var o = data.Origin(p.SourceRecordId!); return new { Path = o.Available ? o.Path : "", o.Locator }; }));
+            if (disposed || version != requestVersion) return;
+            originalPaths = rows.Where(r => r.Path.Length > 0 && r.CanOpenOriginal).Select(r => r.Path).Concat(pointOrigins.Values.Where(o=>o.Path.Length>0).Select(o=>o.Path)).ToHashSet();
             var events = rows.Select(r => new { r.Id, r.Title, r.Source, Path = r.CanOpenOriginal ? r.Path : "", r.Locator, r.RecordId, r.Time, Sec = (selected.Utc ? r.UtcSeconds : r.RelativeSeconds) - selected.BaseTime });
             var bySession = new Dictionary<string, object> { [selected.Id] = events };
-            await browser.CoreWebView2.ExecuteScriptAsync("window.openEngineFlight(" + JsonSerializer.Serialize(data.Flights, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(selected.Id) + "," + JsonSerializer.Serialize(bySession, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(data.Result.AnalysisSha256) + ")");
+            await browser.CoreWebView2.ExecuteScriptAsync("window.openEngineFlight(" + JsonSerializer.Serialize(data.Flights, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(selected.Id) + "," + JsonSerializer.Serialize(bySession, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(data.Result.AnalysisSha256) + "," + JsonSerializer.Serialize(pointOrigins, CasePresentation.WebJson) + ")");
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or System.Runtime.InteropServices.COMException)
         { status.Text = "궤적 기록을 불러오지 못했습니다: " + ex.Message; browser.Visibility = Visibility.Collapsed; }

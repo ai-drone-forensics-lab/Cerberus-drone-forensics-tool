@@ -57,6 +57,8 @@ internal static partial class Program
             Reject(()=>ExternalAnalysisReader.Open(analysis),"Incomplete analyses cannot open as completed results");
             Sql(analysis,"UPDATE analysis_run SET status='done'; PRAGMA user_version=999;");
             Reject(()=>ExternalAnalysisReader.Open(analysis),"Unsupported Analysis schemas fail with a compatibility error");
+            Sql(analysis,"PRAGMA user_version=8");
+            Reject(()=>ExternalAnalysisReader.Open(analysis),"A schema-8 header without the observation/assessment tables is rejected");
             Sql(analysis,"PRAGMA user_version=5");
             File.Move(common,common+".unavailable");
             Reject(()=>ExternalAnalysisReader.Open(analysis),"Analysis-only input explains that Common is required");

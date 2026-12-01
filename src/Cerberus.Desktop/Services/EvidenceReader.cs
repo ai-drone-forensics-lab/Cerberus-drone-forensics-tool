@@ -7,10 +7,10 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace Cerberus.Desktop.Services;
 
-public sealed record FilePreview(string Text, DataTable? Table = null, string[]? Tables = null, bool HasNext = false, int PageIndex = -1, long FirstLine = 1);
+public sealed record FilePreview(string Text, DataTable? Table = null, string[]? Tables = null, bool HasNext = false, int PageIndex = -1, long FirstLine = 1, int SelectionStart = -1, int SelectionLength = 0);
 public static class EvidenceReader
 {
-    public static FilePreview Read(EvidenceWorkspace workspace, EvidenceNode node, string mode, int page, string? tableName = null, long? rowId = null, long? lineNumber = null)
+    public static FilePreview Read(EvidenceWorkspace workspace, EvidenceNode node, string mode, int page, string? tableName = null, long? rowId = null, long? lineNumber = null, long? byteOffset = null)
     {
         using var stream = workspace.Open(node);
         if (mode == "HEX")
@@ -56,7 +56,7 @@ public static class EvidenceReader
                     position.Parameters.AddWithValue("$target", target); page = (int)(Convert.ToInt64(position.ExecuteScalar()) / 100);
                 }
                 using var command = connection.CreateCommand();
-                command.CommandText = "SELECT " + (hasRowId ? "rowid, *" : "*") + " FROM " + quoted + (hasRowId ? " ORDER BY rowid" : "") + " LIMIT 101 OFFSET $offset";
+                command.CommandText = "SELECT " + (hasRowId ? "rowid AS __cerberus_rowid, *" : "*") + " FROM " + quoted + (hasRowId ? " ORDER BY rowid" : "") + " LIMIT 101 OFFSET $offset";
                 command.Parameters.AddWithValue("$offset", page * 100L);
                 using var rows = command.ExecuteReader(); var table = new DataTable();
                 for (var i = 0; i < rows.FieldCount; i++) { var name = rows.GetName(i); while (table.Columns.Contains(name)) name += "_"; table.Columns.Add(name, typeof(string)); }
@@ -84,19 +84,44 @@ public static class EvidenceReader
             }
             return new("", table, HasNext: !parser.EndOfData);
         }
-        if (mode == "원문 보기" && lineNumber is > 0)
+        if (mode == "원문 보기")
         {
-            using var reader = new StreamReader(stream, Encoding.UTF8, true);
-            for (long current = 1; current < lineNumber; current++)
-                if (reader.ReadLine() is null) return new("지정한 줄이 원문 범위를 벗어났습니다.");
-            var window = new char[65536]; var length = reader.ReadBlock(window,0,window.Length);
-            return new(new string(window,0,length), FirstLine:lineNumber.Value);
+            long? target = byteOffset;
+            if (target is null && lineNumber is > 0)
+            {
+                long line = 1;
+                while (line < lineNumber && stream.Position < stream.Length) if (stream.ReadByte() == 10) line++;
+                if (line < lineNumber) return new("지정한 줄이 원문 범위를 벗어났습니다.");
+                target = stream.Position;
+            }
+            if (target is < 0 || target > stream.Length) return new("지정한 바이트가 원문 범위를 벗어났습니다.");
+            if (target is long anchor) page = checked((int)(anchor / 65536));
+            var start = (long)page * 65536;
+            stream.Position = 0; long first = 1;
+            var scan = new byte[8192];
+            while (stream.Position < start)
+            {
+                var n = stream.Read(scan,0,(int)Math.Min(scan.Length,start-stream.Position)); if(n==0)break;
+                for(var i=0;i<n;i++)if(scan[i]==10)first++;
+            }
+            stream.Position = start;
+            var bytes = new byte[65536]; var count = stream.ReadAtLeast(bytes,bytes.Length,false);
+            var raw = Encoding.UTF8.GetString(bytes,0,count);
+            var selection = -1; var length = 0;
+            if(target is long position)
+            {
+                var index=(int)Math.Min(count,position-start);var begin=index;var end=index;
+                while(begin>0 && bytes[begin-1]!=10)begin--;
+                while(end<count && bytes[end]!=10)end++;
+                selection=Encoding.UTF8.GetCharCount(bytes,0,begin);length=Encoding.UTF8.GetCharCount(bytes,begin,end-begin);
+            }
+            return new(raw,HasNext:stream.Position<stream.Length,PageIndex:page,FirstLine:first,SelectionStart:selection,SelectionLength:length);
         }
         stream.Seek((long)page * 65536, SeekOrigin.Begin);
-        var bytes = new byte[65536]; var read = stream.ReadAtLeast(bytes, bytes.Length, false);
-        var raw = Encoding.UTF8.GetString(bytes, 0, read);
-        if (node.Type == "JSON" && page == 0 && stream.Length <= bytes.Length)
-            try { using var json = JsonDocument.Parse(raw); raw = JsonSerializer.Serialize(json.RootElement, new JsonSerializerOptions { WriteIndented = true }); } catch (JsonException) { }
-        return new(raw, HasNext: stream.Position < stream.Length);
+        var remainingBytes = new byte[65536]; var read = stream.ReadAtLeast(remainingBytes, remainingBytes.Length, false);
+        var remainingText = Encoding.UTF8.GetString(remainingBytes, 0, read);
+        if (node.Type == "JSON" && page == 0 && stream.Length <= remainingBytes.Length)
+            try { using var json = JsonDocument.Parse(remainingText); remainingText = JsonSerializer.Serialize(json.RootElement, new JsonSerializerOptions { WriteIndented = true }); } catch (JsonException) { }
+        return new(remainingText, HasNext: stream.Position < stream.Length);
     }
 }

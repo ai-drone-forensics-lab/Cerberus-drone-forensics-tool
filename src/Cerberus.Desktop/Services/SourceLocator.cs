@@ -17,9 +17,9 @@ public static class SourceLocator
             if (start is not null) parts.Add("line " + start + (end is not null && end != start ? "–"+end : ""));
             var table = Get("table") ?? Get("table_name");
             if (Get("rowid") is { } row) parts.Add((table is null ? "" : table+" · ") + "rowid " + row);
-            var offset = Get("file_byte_start") ?? Get("file_byte_offset") ?? Get("byte_offset");
-            if (offset is not null) parts.Add("byte "+offset+(Get("file_byte_end") is {} last ? "–"+last : ""));
-            foreach (var key in new[] { "frame_index", "length", "json_pointer", "plist_key", "match_index", "object_byte_start", "object_byte_end", "hex_byte_start", "hex_byte_end" })
+            var offset = Get("file_byte_start") ?? Get("file_byte_offset") ?? Get("byte_offset") ?? Get("record_byte_start");
+            if (offset is not null) parts.Add("byte "+offset+((Get("file_byte_end") ?? Get("record_byte_end")) is {} last ? "–"+last : ""));
+            foreach (var key in new[] { "frame_index", "length", "json_pointer", "plist_key", "plist_key_path", "array_index", "match_index", "object_byte_start", "object_byte_end", "hex_byte_start", "hex_byte_end" })
                 if (Get(key) is {} value) parts.Add(key+" "+value);
             return parts.Count > 0 ? string.Join(" · ", parts) : "원문 위치 정보는 기록 발췌에서 확인";
         }

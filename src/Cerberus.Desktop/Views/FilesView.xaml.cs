@@ -22,7 +22,7 @@ public partial class FilesView : UserControl
     private bool hasNext, updating;
     private string locator = "";
     private string? requestedTable;
-    private long? requestedRow;
+    private long? requestedRow, requestedLine, requestedByte;
     private CancellationTokenSource? searchCancellation;
     private sealed record ViewState(string Mode, int Page, string? Table, string Locator);
     private readonly Dictionary<string, ViewState> states = [];
@@ -99,17 +99,21 @@ public partial class FilesView : UserControl
         var existing = tabs.FirstOrDefault(n => n.Path == node.Path);
         if (existing is null) tabs.Add(node); else node = existing;
         updating = true; FileTabs.SelectedItem = node; updating = false;
-        selected = node; page = 0; Raw.Clear(); Rows.ItemsSource = null; Picture.Source = null; Media.Stop(); Media.Source = null;
+        selected = node; page = 0; hasNext = false; Raw.Clear(); Rows.ItemsSource = null; Picture.Source = null; Media.Stop(); Media.Source = null;
         capabilities = EvidencePreviewCapabilities.None; UpdateModes();
         var probe = ++generation;
         try { var supported = await Task.Run(() => EvidencePreviewCapabilities.Inspect(workspace,node)); if (probe != generation) return; capabilities = supported; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { if (probe != generation) return; Notice.Text = error.Message; UpdateModes(); return; }
         mode = capabilities.DefaultMode;
-        locator = location; requestedRow = null; requestedTable = null;
+        locator = location; requestedRow = requestedLine = requestedByte = null; requestedTable = null;
         if (location.Length == 0 && states.TryGetValue(node.Path, out var saved)) { mode = saved.Mode; page = saved.Page; requestedTable = saved.Table; locator = saved.Locator; }
         var dbLocation = Regex.Match(location, "^(.+) · rowid ([0-9]+)(?: ·|$)");
         if (dbLocation.Success) { requestedTable = dbLocation.Groups[1].Value; requestedRow = long.Parse(dbLocation.Groups[2].Value); }
-        if (location.StartsWith("line ") && capabilities.Raw) mode = "원문 보기";
+        if (location.StartsWith("line ") && capabilities.Raw)
+        {
+            mode = "원문 보기"; requestedLine = long.Parse(Regex.Match(location,"^line ([0-9]+)").Groups[1].Value);
+            var rawByte=Regex.Match(location,"(?:^| · )byte ([0-9]+)");if(rawByte.Success)requestedByte=long.Parse(rawByte.Groups[1].Value);
+        }
         else if (Regex.Match(location, "(?:^| · )byte ([0-9]+)") is { Success:true } offset) { mode="HEX"; page=checked((int)(long.Parse(offset.Groups[1].Value)/512)); }
         if (!capabilities.Supports(mode)) { mode = capabilities.DefaultMode; page = 0; }
         UpdateModes();
@@ -134,7 +138,7 @@ public partial class FilesView : UserControl
         foreach (var button in ViewModes.Children.OfType<RadioButton>())
         {
             var requested = Convert.ToString(button.Tag)!;
-            button.IsEnabled = selected is not null && capabilities.Supports(requested);
+            button.IsEnabled = selected is not null && capabilities.Bytes && capabilities.Supports(requested);
             button.IsChecked = button.IsEnabled && requested == mode;
             button.ToolTip = button.IsEnabled ? null : selected is null ? "파일을 선택하세요." : "이 파일에서 지원하지 않는 보기입니다.";
         }
@@ -142,7 +146,7 @@ public partial class FilesView : UserControl
     private async void PreviousPage(object sender, RoutedEventArgs e) { if (page > 0) { page--; await RefreshPreview(); } }
     private async void NextPage(object sender, RoutedEventArgs e) { if (hasNext) { page++; await RefreshPreview(); } }
     private async void TableChanged(object sender, SelectionChangedEventArgs e) { if (!updating) { page = 0; await RefreshPreview(); } }
-    private void PreviewColumn(object? sender, DataGridAutoGeneratingColumnEventArgs e) { e.Column.Width = new DataGridLength(110); }
+    private void PreviewColumn(object? sender, DataGridAutoGeneratingColumnEventArgs e) { if(e.PropertyName=="__cerberus_rowid")e.Column.Header="rowid"; e.Column.Width = new DataGridLength(110); }
     private async Task RefreshPreview()
     {
         if (selected is not { } node) return;
@@ -163,9 +167,8 @@ public partial class FilesView : UserControl
             if (capabilities.Media && mode == "미리보기" && node.Type is "MP4" or "MOV" or "MP3" or "WAV" or "M4A" && node.FullPath is not null)
             { Media.Source = new Uri(node.FullPath); Media.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed; Notice.Text = "미디어: 더블 클릭으로 재생·일시정지"; Media.MouseLeftButtonDown -= MediaClick; Media.MouseLeftButtonDown += MediaClick; return; }
             var requestedPage = page; var requestedMode = mode;
-            var lineLocation = Regex.Match(locator, "^line ([0-9]+)(?:[^0-9]|$)");
-            long? targetLine = requestedPage == 0 && lineLocation.Success ? long.Parse(lineLocation.Groups[1].Value) : null;
-            var result = await Task.Run(() => EvidenceReader.Read(workspace, node, requestedMode, requestedPage, selectedTable, rowId, targetLine));
+            var targetLine = requestedLine; var targetByte = requestedByte; requestedLine = requestedByte = null;
+            var result = await Task.Run(() => EvidenceReader.Read(workspace, node, requestedMode, requestedPage, selectedTable, rowId, targetLine, targetByte));
             if (token != generation) return;
             if (requestedMode == "표 보기" && (result.Table is null || result.Table.Columns.Count == 0))
             { capabilities = capabilities with { Table = false }; mode = capabilities.DefaultMode; await RefreshPreview(); return; }
@@ -180,16 +183,16 @@ public partial class FilesView : UserControl
             if (result.Table is not null)
             {
                 Rows.ItemsSource = result.Table.DefaultView; Rows.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed;
-                if (rowId is long target && result.Table.Columns.Contains("rowid"))
+                if (rowId is long target && result.Table.Columns.Contains("__cerberus_rowid"))
                 {
-                    var match = result.Table.DefaultView.Cast<DataRowView>().FirstOrDefault(r => Convert.ToString(r["rowid"]) == target.ToString());
+                    var match = result.Table.DefaultView.Cast<DataRowView>().FirstOrDefault(r => Convert.ToString(r["__cerberus_rowid"]) == target.ToString());
                     if (match is not null) { Rows.SelectedItem = match; Rows.ScrollIntoView(match); }
                 }
             }
-            else if (Regex.Match(locator, "^line ([0-9]+)(?:[^0-9]|$)") is { Success: true } line && requestedPage == 0)
+            else if (result.SelectionStart >= 0)
             {
-                var index = 0; for (long i = result.FirstLine; i < long.Parse(line.Groups[1].Value); i++) { var next = Raw.Text.IndexOf('\n', index); if (next < 0) break; index = next + 1; }
-                var end = Raw.Text.IndexOf('\n', index); Raw.Select(index, (end < 0 ? Raw.Text.Length : end) - index); Raw.ScrollToLine(Raw.GetLineIndexFromCharacterIndex(index));
+                Raw.Select(result.SelectionStart, result.SelectionLength);
+                Raw.ScrollToLine(Raw.GetLineIndexFromCharacterIndex(result.SelectionStart));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or System.NotSupportedException or System.FormatException or Microsoft.VisualBasic.FileIO.MalformedLineException)

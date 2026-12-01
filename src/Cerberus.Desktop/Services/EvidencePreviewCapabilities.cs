@@ -28,6 +28,6 @@ public sealed record EvidencePreviewCapabilities(bool Table, bool Raw, bool Byte
         }
         var table = database ? sqlite && stream.Length <= 64L*1024*1024 : text && read>0 && node.Type is "CSV" or "TSV";
         var media = read > 0 && node.FullPath is not null && !text && node.Type is "PNG" or "JPG" or "JPEG" or "BMP" or "GIF" or "MP4" or "MOV" or "MP3" or "WAV" or "M4A";
-        return new(table, text && !media, true, media);
+        return new(table, text && !media && node.Type != "BIN", true, media);
     }
 }

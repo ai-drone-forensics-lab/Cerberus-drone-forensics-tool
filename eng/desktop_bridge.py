@@ -117,7 +117,9 @@ def run(request, config):
         if source == case_dir or source in case_dir.parents or case_dir in source.parents:
             raise ValueError("Case storage must not overlap an evidence input")
     registry = PluginRegistry()
-    registry.load_directory(root / "plugins")
+    # The plugins package may have an __init__.py that is not a runtime aggregate.
+    # Load the selected workflow only; unrelated manufacturers cannot block HOVER.
+    registry.load_directory(root / "plugins" / "hover_x1_pro")
     profiles = available_profiles(registry)
     case_dir.mkdir(parents=True)
     provenance = {"engine_root": str(root), "analysis_root": str(analysis_root), "analysis_version": version,

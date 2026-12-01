@@ -76,7 +76,7 @@ internal static partial class Program
             var path=Path.Combine(temp,"long.log");File.WriteAllLines(path,Enumerable.Range(1,15000).Select(n=>"row"+n));
             var workspace=new EvidenceWorkspace();workspace.Configure(false,new("HOVERAir","X1 Pro",new Dictionary<string,string>{{"aircraft",temp}},[],temp+"-out"));
             var preview=EvidenceReader.Read(workspace,EvidenceWorkspace.LocalNode(path,"aircraft/long.log"),"원문 보기",0,lineNumber:14271);
-            Check(preview.Text.StartsWith("row14271")&&preview.FirstLine==14271,"Long-log origin opens the requested line rather than highlighting the first page");
+            Check(preview.SelectionStart>=0 && preview.Text.Substring(preview.SelectionStart,preview.SelectionLength).TrimEnd()=="row14271" && preview.PageIndex>0,"Long-log origin opens the requested line rather than highlighting the first page");
         }
         finally{Directory.Delete(temp,true);}
         Console.WriteLine("PASS: Cross-model display regressions verified.");

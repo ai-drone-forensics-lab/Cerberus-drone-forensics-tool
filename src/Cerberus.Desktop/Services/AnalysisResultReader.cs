@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.IO;
 using System.Security.Cryptography;
 using Cerberus.EngineClient;
@@ -17,14 +17,45 @@ public static class AnalysisResultReader
     {
         using var db = Open(path); using var query = db.CreateCommand();
         query.CommandText = "PRAGMA user_version";
-        if (Convert.ToInt64(query.ExecuteScalar()) != 5)
-            throw new InvalidDataException("지원하지 않는 Analysis DB입니다. 현재 UI는 Analysis 스키마 5를 지원합니다.");
+        var version = Convert.ToInt64(query.ExecuteScalar());
+        if (version is < 5 or > 8)
+            throw new InvalidDataException("지원하지 않는 Analysis DB입니다. 현재 UI는 Analysis 스키마 5~8을 지원합니다.");
+        var extensions = new Dictionary<string,string[]>();
+        if(version>=6)
+        {
+            extensions["state_interval"]=["event_id","until_record_id","from_at","to_at","next_at","clock","records","ended_by"];
+            extensions["control_input_axis"]=["event_id","axis","records","activity","min_value","max_value"];
+            extensions["session_flow"]=["flow_id","session_id","record_id","until_record_id","from_at","to_at","kind","item","reading","placed_by","time_error_s","clock"];
+        }
+        if(version>=7)
+        {
+            extensions["measurement_series"]=["series_id","analysis_run_id","first_record_id","session_id","quantity","unit","value_kind","reference_kind","reference_status","first_value","last_value","min_value","max_value","samples","timeline","clock"];
+            extensions["control_input_part"]=["part_id","event_id","record_id","neutral","non_neutral","unknown","unknown_reasons"];
+            extensions["control_axis_definition"]=["definition_ref","analysis_run_id","axis","basis"];
+            extensions["measurement_value"]=["series_id","record_id","value","at"];
+            extensions["observation_diagnostic"]=["diagnostic_id","analysis_run_id"];
+        }
+        if(version>=8)
+        {
+            extensions["assessment"]=["assessment_id","analysis_run_id","session_id","rule_id","rule_version","status","record_id","until_record_id","from_at","to_at","timeline","clock","missing_requirements","limits","detail","parameters"];
+            extensions["assessment_evidence"]=["assessment_id","seq","role","kind","record_id","until_record_id","from_at","to_at","detail"];
+        }
+        foreach(var (table,required) in extensions)
+        {
+            query.CommandText="PRAGMA table_info(\""+table+"\")";
+            var columns=new HashSet<string>();using(var rows=query.ExecuteReader())while(rows.Read())columns.Add(rows.GetString(1));
+            if(required.Any(c=>!columns.Contains(c)))throw new InvalidDataException($"Analysis 스키마 {version}의 필수 테이블/열이 없습니다: {table}");
+        }
         foreach (var table in new[] { "analysis_run", "norm_record", "flight_session", "event", "action", "session_link" })
         {
             query.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=$table";
             query.Parameters.Clear(); query.Parameters.AddWithValue("$table", table);
             if (Convert.ToInt64(query.ExecuteScalar()) != 1) throw new InvalidDataException($"필수 Analysis 테이블이 없습니다: {table}");
         }
+    }
+    public static int SchemaVersion(string path)
+    {
+        using var db=Open(path);using var query=db.CreateCommand();query.CommandText="PRAGMA user_version";return Convert.ToInt32(query.ExecuteScalar());
     }
     public static void Validate(DesktopRunResult result)
     {

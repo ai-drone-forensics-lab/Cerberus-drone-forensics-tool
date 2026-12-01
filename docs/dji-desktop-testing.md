@@ -6,7 +6,7 @@ The WPF intake supports DJI Neo, Neo 2, Mavic Air 2 aircraft and DJI Fly Android
 
 Use an engine checkout containing the compatible Common/Analysis engine and PR #168 (`e11fbd56d536d4d98d5729b6b844aabbb2ec8784`) DJI plugin. Configure `.local/desktop-engine.json` using the existing desktop configuration format (`python`, `engineRoot`, `analysisRoot`). Install the DJI plugin's Python dependencies, including cryptography, into that runtime. Plugin source and local evidence are not bundled into this UI change.
 
-Select DJI and the aircraft model for aircraft evidence, optionally with Android/iOS folders. Select DJI Fly for app-only evidence. Raw encrypted FlightRecord inputs require a local key/IV notes file for each platform; key bytes are not included in desktop request/result JSON. Loose analytics.db and Documents/DJIPlaybackDatabase.sqlite can be processed without FlightRecord keys. Prepared decrypted-v1 `.bin` bundles require their original/index/manifest sidecars and an explicit Android/iOS selection. Do not register both a folder and prepared bundles for the same platform.
+Select DJI and the aircraft model for aircraft evidence, optionally with Android/iOS folders. Select DJI Fly for app-only evidence. Raw encrypted FlightRecord inputs require a local key/IV notes file for each platform; key bytes are not included in desktop request/result JSON. Loose analytics.db and Documents/DJIPlaybackDatabase.sqlite can be processed without FlightRecord keys. Prepared decrypted-v1 `.bin` bundles require their original/index/manifest sidecars ; use the Android/iOS file buttons to bind the platform without a separate selector. Do not register both a folder and prepared bundles for the same platform.
 
 ## Execution and limitations
 

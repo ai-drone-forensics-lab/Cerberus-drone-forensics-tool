@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -18,7 +18,7 @@ public partial class RecordsView
     private long? SelectedSession => (Scope.SelectedItem as ComboBoxItem)?.Tag is SessionChoice session ? session.Id : null;
     private void ResetEngine()
     {
-        var data = workspace.Presentation!; ready = false; zoom = 1; Source.SelectedIndex = 0; Scope.Items.Clear();
+        var data = workspace.Presentation!; Observations.Visibility = AnalysisResultReader.SchemaVersion(data.Result.AnalysisDatabase)>=6 ? Visibility.Visible : Visibility.Collapsed; ready = false; zoom = 1; Source.SelectedIndex = 0; Scope.Items.Clear();
         Scope.Items.Add(new ComboBoxItem { Content = graph ? "식별 · 출처 연결" : "사건 전체 · UTC" });
         if (graph) Scope.Items.Add(new ComboBoxItem { Content = "사건 행동 연결", Tag = "behavior" });
         var choices = graph ? data.Sessions : data.TimelineSessions;

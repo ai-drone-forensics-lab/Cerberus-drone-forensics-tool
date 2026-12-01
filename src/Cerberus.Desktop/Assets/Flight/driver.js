@@ -6,4 +6,4 @@ window.openFlight=(id,demo=true)=>{FlightMap.cleanup();App.state.mode=demo?'demo
 window.pauseFlight=()=>FlightMap.cleanup();
 renderFlight();
 window.addEventListener('beforeunload',()=>FlightMap.cleanup());
-window.openEngineFlight=(cards,id,events,caseKey="")=>{FlightMap.cleanup();App.state.mode='engine';FlightMap.registerEngineSessions(cards,events,caseKey);const url=new URL(location.href);url.searchParams.set('flight',id);history.replaceState(null,'',url);renderFlight();};
+window.openEngineFlight=(cards,id,events,caseKey="",pointOrigins={})=>{window.enginePointOrigins=pointOrigins;FlightMap.cleanup();App.state.mode='engine';FlightMap.registerEngineSessions(cards,events,caseKey);const url=new URL(location.href);url.searchParams.set('flight',id);history.replaceState(null,'',url);renderFlight();};

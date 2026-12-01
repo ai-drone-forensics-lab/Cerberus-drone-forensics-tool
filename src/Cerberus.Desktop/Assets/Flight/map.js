@@ -485,7 +485,8 @@
     function detail(){
       const event=flightEvents.find(e=>e.id===selected),point=at(second),exact=session.actual?event?.recordId===point?.recordId:session.preview||event?.path===telemetryPath;
       const line=point?samples.indexOf(point)+4:null;
-      const path=session.actual?(event?.path||''):event?.path||telemetryPath,locator=session.actual?(event?.locator||(point?'분석 기록':'')):event?.locator||(line?'line '+line:'');
+      const origin=session.actual&&point&&!event?window.enginePointOrigins?.[point.recordId]:null;
+      const path=session.actual?(event?.path||origin?.path||''):event?.path||telemetryPath,locator=session.actual?(event?.locator||origin?.locator||(point?'분석 기록':'')):event?.locator||(line?'line '+line:'');
       root.querySelector('.flight-detail').innerHTML=tab==='events'?`<div class="flight-event-list">${flightEvents.map(e=>`<button data-event="${e.id}" aria-pressed="${selected===e.id}"><time>${e.time}</time><span>${App.esc(e.title)}</span></button>`).join('')}</div>`:
         `<div class="selected-heading"><h3>${App.esc(event?.title||(point?'위치 표본':'위치 기록 없음'))}</h3><span>${App.esc(event?.source||(session.actual?session.source:'기체'))}</span></div><dl class="compact-fields"><div><dt>기록 시각</dt><dd>${event?.time||(point?clock(point.sec):clock(second))}</dd></div><div><dt>${session.actual?App.esc(session.heightBasis):'고도'}</dt><dd>${point&&(!event||exact)?point.alt==null?'—':Number(point.alt.toFixed(2))+' m':'—'}</dd></div><div><dt>${session.actual?'경도 / 위도':'동 / 북'}</dt><dd>${point&&(!event||exact)?session.actual?point.longitude.toFixed(7)+' / '+point.latitude.toFixed(7):localGrid(point).east+' / '+localGrid(point).north+' m':'—'}</dd></div></dl>
         ${event&&!exact&&point?'<p class="subtle-note">이 이벤트에는 위치값이 없습니다. 지도 표시는 가까운 시각의 기체 표본입니다.</p>':''}

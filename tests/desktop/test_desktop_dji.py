@@ -16,7 +16,7 @@ class DjiDesktopTests(unittest.TestCase):
         request={"manufacturer":"DJI","model":model,"sourceFolders":{k:str(v) for k,v in folders.items()},"flightRecords":[],"caseDirectory":str(self.root/"case"),"djiKeys":{k:str(v) for k,v in (keys or {}).items()}}
         before={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for folder in folders.values() for p in folder.rglob("*") if p.is_file()}
         request_path=self.root/"request.json";request_path.write_text(json.dumps(request),encoding="utf-8")
-        result=subprocess.run([self.config["python"],str(ROOT/"eng/desktop_bridge.py"),"--request",str(request_path),"--config",CONFIG],capture_output=True,text=True,encoding="utf-8",timeout=120)
+        result=subprocess.run([self.config["python"],str(ROOT/"eng/desktop_bridge.py"),"--request",str(request_path),"--config",CONFIG],capture_output=True,text=True,encoding="utf-8",env={**os.environ,"PYTHONUTF8":"1"},timeout=120)
         messages=[json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(result.returncode,0,result.stderr)
         summary=messages[-1]["result"];self.assertGreater(summary["recordCount"],0)

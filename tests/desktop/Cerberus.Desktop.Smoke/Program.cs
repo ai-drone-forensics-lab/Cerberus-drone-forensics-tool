@@ -18,6 +18,10 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length>1 && args[0]=="--verify-point-origins") { VerifyPointOrigins(args[1]); return; }
+        if (args.Length>1 && args[0]=="--verify-process-cancel") { VerifyProcessCancellation(args[1]); return; }
+        if (args.Length>1 && args[0]=="--verify-result-schema") { VerifyResultSchema(args[1]); return; }
+        if (args.Contains("--verify-origin-navigation")) { VerifyOriginNavigation(); return; }
         if (args.Length > 0 && args[0] == "--verify-workflow-ui") { VerifyWorkflowUi(args.Length > 1 ? args[1] : null); return; }
         if (args.Length > 0 && args[0] == "--verify-evidence-modes") { VerifyEvidenceModes(args.Length > 1 ? args[1] : null); return; }
         if (args.Length == 2 && args[0] == "--verify-atom164") { VerifyAtom164(args[1]); return; }
@@ -101,7 +105,7 @@ internal static partial class Program
             Check(csvPreview.Table?.Columns.Contains("relative_alt_m") == true && Convert.ToString(csvPreview.Table.Rows[0]["state"]) == "airborne", "CSV preview preserves fields and original values");
             var db = workspace.Find("android/databases/account.db")!;
             var sqlite = EvidenceReader.Read(workspace, db, "표 보기", 0, "session", 31);
-            Check(sqlite.Tables?.Contains("session") == true && sqlite.Table!.Rows.Cast<System.Data.DataRow>().Any(r => Convert.ToString(r["rowid"]) == "31"), "SQLite locator retains source rowid");
+            Check(sqlite.Tables?.Contains("session") == true && sqlite.Table!.Rows.Cast<System.Data.DataRow>().Any(r => Convert.ToString(r["__cerberus_rowid"]) == "31"), "SQLite locator retains source rowid");
             var hex = EvidenceReader.Read(workspace, csv, "HEX", 0);
             Check(hex.Text.StartsWith("Offset (h)") && hex.Text.Contains("00000000") && hex.HasNext, "HEX preview uses original bytes and paging");
             File.WriteAllText(Path.Combine(source, "quoted.csv"), "name,value\r\n\"a,b\",\"quoted \"\"x\"\"\"\r\n");

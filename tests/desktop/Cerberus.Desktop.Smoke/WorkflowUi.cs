@@ -65,6 +65,26 @@ internal static partial class Program
                     var dashboard=(FrameworkElement)shell.FindName("Dashboard");
                     Check(dashboard.Visibility==Visibility.Visible&&((DashboardViewModel)dashboard.DataContext).HasResults,"Result opening loads the real completed analysis into the dashboard");
                     Capture(shell,"opened-real-analysis");
+                    var resultData=((DashboardViewModel)dashboard.DataContext).Presentation!;
+                    if(AnalysisResultReader.SchemaVersion(resultData.Result.AnalysisDatabase)>=6)
+                    {
+                        foreach(var category in new[]{"상태 구간","RC 관측","보고 측정값","관측 흐름","사건 평가"})
+                        {
+                            var slice=ObservationPresentation.Read(resultData,category);
+                            Check(slice.Total>=slice.Records.Length&&slice.Records.All(r=>r.Raw.Length>0),"Stored observation/assessment query: "+category);
+                        }
+                        var timeline=new Cerberus.Desktop.Views.RecordsView(new EvidenceWorkspace {Presentation=resultData},false);
+                        Check(((Button)timeline.FindName("Observations")).Visibility==Visibility.Visible,"Schema 6+ exposes stored observations without redesigning the timeline");
+                        ((ComboBox)timeline.FindName("Scope")).SelectedIndex=0;
+                        var timer=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
+                        timer.Tick+=(_,_)=>
+                        {
+                            var popup=app.Windows.OfType<Window>().FirstOrDefault(w=>w.Title=="관측·사건 근거");
+                            if(popup is null)return;
+                            Capture(popup,"stored-observations");timer.Stop();popup.Close();
+                        };
+                        timer.Start();((Button)timeline.FindName("Observations")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));timer.Stop();
+                    }
                     await shell.OpenResultAsync(Path.GetDirectoryName(Path.GetFullPath(manifest))!);
                     Check(dashboard.Visibility==Visibility.Visible&&!progress.HasError,"Result folders use the existing manifest discovery");
                     var saved=Path.Combine(shots,"saved-result-fixture");var casePath=Path.Combine(saved,"case");Directory.CreateDirectory(casePath);

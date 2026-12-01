@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory)][string]$Python,
     [Parameter(Mandatory)][string]$EngineRoot,
     [string]$AnalysisRoot,
@@ -22,4 +22,4 @@ New-Item -ItemType Directory -Force -Path (Split-Path $destination) | Out-Null
 if (Test-Path -LiteralPath $destination) { Copy-Item -LiteralPath $destination -Destination ($destination + '.' + [guid]::NewGuid().ToString('N') + '.bak') }
 $configuration | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $destination -Encoding utf8
 Write-Output "Saved engine configuration: $destination"
-Write-Output 'Published HOVER layout (PRs 159/160) and progress-enabled local pipelines are supported. Other models currently support compatible DB review only.'
+Write-Output 'Published HOVER layout (PRs 159/160) and progress-enabled local pipelines are supported. DJI PR168 workflows are supported when installed. Other models support schema 5-8 DB review only. Include the PR175 Windows folder identity fix in the configured engine.'

@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Cerberus.Desktop.Services;
 
-public sealed record FlightPoint(double Sec, double Longitude, double Latitude, double? Alt, long RecordId, long Segment, string? HeightRef, string? BreakBefore = null);
+public sealed record FlightPoint(double Sec, double Longitude, double Latitude, double? Alt, long RecordId, long Segment, string? HeightRef, string? BreakBefore = null, string? SourceRecordId = null);
 public sealed record FlightCard(string Id, string Date, string StartTime, string EndTime, string Duration, string Altitude,
     string Distance, string Model, string Source, double[] Center, double[][][] Coordinates, FlightPoint[][] Samples,
     double BaseTime, bool Utc, double DurationSeconds, string HeightBasis, long SessionId);
@@ -55,7 +55,7 @@ public static class FlightPresentation
                 var usableHeight = !reader.IsDBNull(5) && !reader.IsDBNull(7) && reader.GetString(7) == selectedHeight
                     && selectedBasis is not null && !reader.IsDBNull(9) && reader.GetString(9) == selectedBasis
                     && selectedRun is not null && originRuns.TryGetValue(reader.GetString(10), out var commonRun) && commonRun == selectedRun;
-                groups[^1].Add(new((reader.GetDouble(utc ? 1 : 2) - origin), reader.GetDouble(3), reader.GetDouble(4), usableHeight ? reader.GetDouble(5) : null, reader.GetInt64(0), current, reader.IsDBNull(7) ? null : reader.GetString(7), reader.IsDBNull(8) ? null : reader.GetString(8)));
+                groups[^1].Add(new((reader.GetDouble(utc ? 1 : 2) - origin), reader.GetDouble(3), reader.GetDouble(4), usableHeight ? reader.GetDouble(5) : null, reader.GetInt64(0), current, reader.IsDBNull(7) ? null : reader.GetString(7), reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetString(10)));
             }
             var points = groups.SelectMany(g => g).ToArray(); if (points.Length == 0) continue;
             var height = Property(session.Bounds, "height_ref")?.GetString();
