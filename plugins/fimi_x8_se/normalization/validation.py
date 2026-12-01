@@ -43,6 +43,15 @@ def _same_json_value(left, right):
             return left == right
         if type(left) is float and math.isfinite(left) and math.isfinite(right):
             return left == right and (left != 0 or math.copysign(1, left) == math.copysign(1, right))
+        if type(left) is list:
+            return len(left) == len(right) and all(
+                _same_json_value(a, b) for a, b in zip(left, right)
+            )
+        if (type(left) is dict and all(type(key) is str for key in left)
+                and all(type(key) is str for key in right)):
+            return left.keys() == right.keys() and all(
+                _same_json_value(value, right[key]) for key, value in left.items()
+            )
     return _json(left) == _json(right)
 
 
@@ -447,8 +456,7 @@ def _check_observation(observation, snapshots):
         name = source.get("field_path")
         if not isinstance(name, str) or not isinstance(source.get("value_type"), str):
             return "FIMI_INVALID_SOURCE_FIELD"
-        signature = _json(source)
-        if not any(signature == _json(candidate) for candidate in snapshots.get(name, ())):
+        if not any(_same_json_value(source, candidate) for candidate in snapshots.get(name, ())):
             return "FIMI_OBSERVATION_SNAPSHOT_MISMATCH"
     if (not isinstance(observation.get("source_semantics", {}), dict)
             or any(not isinstance(source.get("source_semantics", {}), dict)

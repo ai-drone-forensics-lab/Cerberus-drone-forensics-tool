@@ -41,23 +41,58 @@ def _number(value):
     return type(value) in (int, float) and isfinite(value)
 
 
-def _time(db, attrs):
+class _RecordTimes:
+    """Time bases inserted after a new source record's SAVEPOINT.
+
+    Never reuse across source records or after rollback. Keeping these receipts
+    avoids repeatedly scanning time_position for the record being inserted.
+    """
+
+    def __init__(self, run_id, record_id):
+        self.owner = run_id, record_id
+        self.utc = set()
+        self.relative = set()
+        self.roles = {}
+
+    def check_owner(self, attrs):
+        if (attrs["common_run_id"], attrs["source_record_id"]) != self.owner:
+            raise ValueError("FIMI time receipts belong to another source record.")
+
+    def observe(self, attrs):
+        self.check_owner(attrs)
+        basis = attrs.get("time_basis_id")
+        if attrs.get("sample_time_utc_s") is not None:
+            self.utc.add(basis)
+        if sum(attrs.get(key) is not None for key in (
+                "boot_elapsed_s", "flight_elapsed_s", "log_elapsed_s")) == 1:
+            self.relative.add(basis)
+
+
+def _time(db, attrs, record_times=None):
+    if record_times is not None:
+        record_times.check_owner(attrs)
     basis = attrs.get("time_basis_id")
     status, reason = "available", None
     if attrs.get("sample_time_utc_s") is None or basis is None:
-        candidates = db.execute(
-            """SELECT DISTINCT time_basis_id FROM time_position
-            WHERE common_run_id=? AND source_record_id=? AND sample_time_utc_s IS NOT NULL""",
-            (attrs["common_run_id"], attrs["source_record_id"]),
-        ).fetchall()
-        if not candidates:
+        if record_times is not None:
+            # Preserve SQL semantics: an existing UTC row with a NULL basis
+            # prevents fallback to a relative row, even though NULL is filtered.
+            candidates = record_times.utc or record_times.relative
+            candidates = {basis for basis in candidates if basis is not None}
+        else:
             candidates = db.execute(
                 """SELECT DISTINCT time_basis_id FROM time_position
-                WHERE common_run_id=? AND source_record_id=? AND
-                ((boot_elapsed_s IS NOT NULL)+(flight_elapsed_s IS NOT NULL)+(log_elapsed_s IS NOT NULL))=1""",
+                WHERE common_run_id=? AND source_record_id=? AND sample_time_utc_s IS NOT NULL""",
                 (attrs["common_run_id"], attrs["source_record_id"]),
             ).fetchall()
-        candidates = {v[0] for v in candidates if v[0] is not None}
+            if not candidates:
+                candidates = db.execute(
+                    """SELECT DISTINCT time_basis_id FROM time_position
+                    WHERE common_run_id=? AND source_record_id=? AND
+                    ((boot_elapsed_s IS NOT NULL)+(flight_elapsed_s IS NOT NULL)+(log_elapsed_s IS NOT NULL))=1""",
+                    (attrs["common_run_id"], attrs["source_record_id"]),
+                ).fetchall()
+            candidates = {v[0] for v in candidates if v[0] is not None}
         if len(candidates) == 1:
             basis = candidates.pop()
         elif len(candidates) > 1:
@@ -66,11 +101,16 @@ def _time(db, attrs):
             basis, status, reason = None, "unavailable", "no_common_time"
     kind = "unknown"
     if basis is not None:
-        (definition,) = db.execute(
-            "SELECT definition_json FROM value_basis WHERE common_run_id=? AND basis_id=?",
-            (attrs["common_run_id"], basis),
-        ).fetchone()
-        role = json.loads(definition).get("clock_role")
+        if record_times is not None and basis in record_times.roles:
+            role = record_times.roles[basis]
+        else:
+            (definition,) = db.execute(
+                "SELECT definition_json FROM value_basis WHERE common_run_id=? AND basis_id=?",
+                (attrs["common_run_id"], basis),
+            ).fetchone()
+            role = json.loads(definition).get("clock_role")
+            if record_times is not None:
+                record_times.roles[basis] = role
         if role in ("sensor_sample", "app_record", "app_receipt_alignment"):
             kind = role
     return {
@@ -83,7 +123,7 @@ def _time(db, attrs):
     }
 
 
-def augment_quality(db, row, attrs, quality, *, primary_time=False, frame_height=None):
+def augment_quality(db, row, attrs, quality, *, primary_time=False, frame_height=None, record_times=None):
     """Leave normalized column/quality validation intact; enrich only stored Common JSON."""
     if (
         row["profile_revision"] != "1"
@@ -173,7 +213,7 @@ def augment_quality(db, row, attrs, quality, *, primary_time=False, frame_height
                     parser_version=row["parser_version"],
                 ),
                 "source_refs": [ref],
-                "time_ref": _time(db, attrs),
+                "time_ref": _time(db, attrs, record_times),
             }
         )
 
@@ -225,7 +265,7 @@ def augment_quality(db, row, attrs, quality, *, primary_time=False, frame_height
                             parser_version=row["parser_version"],
                         ),
                         "source_refs": [source(f) for f in components],
-                        "time_ref": _time(db, attrs),
+                        "time_ref": _time(db, attrs, record_times),
                         "derivation": {
                             "algorithm": "euclidean_norm.v1",
                             "parameters": {"components": [f["field_path"] for f in components]},

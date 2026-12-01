@@ -5,6 +5,7 @@ import json
 import sqlite3
 from pathlib import Path
 from types import MappingProxyType
+from time import perf_counter
 from uuid import uuid4
 
 from cerberus_engine.cases.session import CaseSession
@@ -29,6 +30,7 @@ class FimiEngineFlowResult:
     diagnostics: tuple[dict, ...] = ()
     reused: bool = False
     job_key: str | None = None
+    timings: dict[str, float] | None = None
     scenario_observations: Path | None = None
 
 
@@ -143,27 +145,34 @@ def _execute(case, prepared_inputs, output_dir, registry, app_evidence_scopes, p
              session_tolerance_ms, tolerance, cancel, job, settings, diagnostics):
     from cerberus_engine.jobs import processing as jobs
     from .processing import attempt_failure_state
+    started = perf_counter()
     mapping = map_prepared_inputs(case, prepared_inputs, output_dir / 'mapped', registry=registry,
                                   app_evidence_scopes=app_evidence_scopes, cancel=cancel)
+    timings = {"parsing_mapping_seconds": perf_counter() - started}
     if mapping.status not in {"completed", "partial"} or not mapping.mapped_count:
         jobs.finish_attempt(case, job, attempt_failure_state(cancel, mapping_status=mapping.status))
         return _publish_result(output_dir, FimiEngineFlowResult(mapping, clock_settings=settings,
-                                                               diagnostics=tuple(diagnostics), job_key=job['job_key']))
+                                                               diagnostics=tuple(diagnostics), job_key=job['job_key'],
+                                                               timings=timings))
+    started = perf_counter()
     normalization = normalize_mapped_handoff(
         mapping.mapped_manifest, output_dir / "final", physical_evidence=physical_evidence,
         session_tolerance_ms=session_tolerance_ms, anchor_tolerance_ms=tolerance,
         cancel=cancel, case=case,
     )
+    timings["normalization_seconds"] = perf_counter() - started
+    started = perf_counter()
     common = ingest_fimi_results(case, normalization.normalized_manifest, cancel=cancel, job=job)
+    timings["common_loading_seconds"] = perf_counter() - started
     jobs.finish_attempt(case, job, 'REUSED' if common.reused else 'COMPLETE')
     if common.reused:
         from plugins.fimi_x8_se.processing import lookup
         prior = lookup(case, job)
         if prior is None:
             raise ValueError('The reused completion no longer exists.')
-        return _reused(prior, job, settings, diagnostics)
+        return replace(_reused(prior, job, settings, diagnostics), timings=timings)
     return _publish_result(output_dir, FimiEngineFlowResult(mapping, normalization, common,
-        settings, tuple(diagnostics) + common.diagnostics, common.reused, job['job_key']))
+        settings, tuple(diagnostics) + common.diagnostics, common.reused, job['job_key'], timings))
 
 
 def process_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,

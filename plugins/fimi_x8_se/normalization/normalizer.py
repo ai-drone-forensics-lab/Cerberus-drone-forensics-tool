@@ -6,12 +6,13 @@ import base64
 import binascii
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import closing
+from contextlib import ExitStack, closing
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -88,13 +89,15 @@ def _source_version(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _rows(paths, versions):
+def _rows(paths, versions, digest=None):
     next_record_sequence = defaultdict(int)
     for path in paths:
         with path.open(encoding="utf-8") as source:
             if _source_version(os.fstat(source.fileno())) != versions[path]:
                 raise ValueError(f"{path}: Mapped source changed before reading")
             for number, line in enumerate(source, 1):
+                if digest is not None:
+                    digest.update(line.encode("utf-8"))
                 try:
                     document = _load_json(line)
                     row = _validate(document)
@@ -107,6 +110,26 @@ def _rows(paths, versions):
                     raise ValueError(f"{path}:{number}: {error}") from error
             if _source_version(os.fstat(source.fileno())) != versions[path]:
                 raise ValueError(f"{path}: Mapped source changed while reading")
+
+
+def _replay_rows(paths, versions, expected_digest):
+    """Replay validated file bytes without writing another full JSONL spool.
+
+    Keep the fast second-pass decoder, but verify the complete replay against
+    the first pass before any output can be published by normalize_jsonl.
+    """
+    digest = hashlib.sha256()
+    for path in paths:
+        with path.open(encoding="utf-8") as source:
+            if _source_version(os.fstat(source.fileno())) != versions[path]:
+                raise ValueError(f"{path}: Mapped source changed before replay")
+            for line in source:
+                digest.update(line.encode("utf-8"))
+                yield json.loads(line)
+            if _source_version(os.fstat(source.fileno())) != versions[path]:
+                raise ValueError(f"{path}: Mapped source changed during replay")
+    if digest.digest() != expected_digest:
+        raise ValueError("Mapped source content changed between normalization passes")
 
 
 def _validate(row):
@@ -316,16 +339,29 @@ def _unavailable(column, reason, **kwargs):
     return _Value(column, status="unavailable", reason=reason, **kwargs)
 
 
-def _format_value(row, observation, value, basis_kind, formula, params, *, height_ref=None):
-    sources = observation["source_fields"]
-    basis = {
+def _format_basis(basis_kind, formula, params, height_ref, platform, profile_id, profile_revision, formats):
+    return {
         "basis_kind": basis_kind, "formula": formula, "params": params, "height_ref": height_ref,
-        "status": "confirmed", "platform": row["platform"], "profile_id": row["profile_id"],
-        "profile_revision": row["profile_revision"],
-        "source_format": [{"field_path": source["field_path"], "value_type": source["value_type"]}
-                          for source in sources],
+        "status": "confirmed", "platform": platform, "profile_id": profile_id,
+        "profile_revision": profile_revision,
+        "source_format": [{"field_path": path, "value_type": kind} for path, kind in formats],
     }
-    return {"value": value, "norm_status": "confirmed", "basis_id": f"fimi.format.{_key(basis)}",
+
+
+@lru_cache(maxsize=256)
+def _format_basis_id(basis_kind, formula, params_json, height_ref, platform, profile_id, profile_revision, formats):
+    # Only format metadata is retained. Each output receives its own mutable basis.
+    basis = _format_basis(basis_kind, formula, json.loads(params_json), height_ref,
+                          platform, profile_id, profile_revision, formats)
+    return f"fimi.format.{_key(basis)}"
+
+
+def _format_value(row, observation, value, basis_kind, formula, params, *, height_ref=None):
+    formats = tuple((source["field_path"], source["value_type"]) for source in observation["source_fields"])
+    metadata = height_ref, row["platform"], row["profile_id"], row["profile_revision"], formats
+    basis = _format_basis(basis_kind, formula, params, *metadata)
+    return {"value": value, "norm_status": "confirmed",
+            "basis_id": _format_basis_id(basis_kind, formula, _json(params), *metadata),
             "value_basis": basis}
 
 
@@ -677,7 +713,7 @@ def _still_capture_time(row):
                   rule=rule, context=context, extra_refs=evidence)
 
 
-def _app_time(row, result, observation, anchors):
+def _app_time(row, result, observation, anchors, *, publish_evidence=True):
     elapsed = observation["source_fields"][0].get("value")
     evidence, reason = anchors.get(row)
     definition = evidence["definition"] if evidence else {}
@@ -706,7 +742,7 @@ def _app_time(row, result, observation, anchors):
             "app_record_time_status": "confirmed",
             "app_record_time_utc_s": (definition["A_ms"] + elapsed) / 1000,
             "app_record_time_basis": "app_record",
-            "app_record_time_evidence": anchors.publish(row, evidence),
+            "app_record_time_evidence": anchors.publish(row, evidence) if publish_evidence else evidence,
         }
         projected = {
             "value": context["app_record_time_utc_s"], "norm_status": "confirmed",
@@ -1201,7 +1237,7 @@ def _anchor_tolerances(value):
 
 
 def _normalize_records(records, run_id, anchor_tolerance_ms, physical_evidence, *, compact_clocks=False,
-                       handoff=None, cancel=None):
+                       handoff=None, cancel=None, replay=None):
     if run_id is None:
         run_id = str(uuid4())
     if not isinstance(run_id, str) or not run_id:
@@ -1242,21 +1278,27 @@ def _normalize_records(records, run_id, anchor_tolerance_ms, physical_evidence, 
             yield _normalize(row, ordinal, run_id, config_hash, anchors, sources)
         return
 
-    with TemporaryFile(mode="w+t", encoding="utf-8", newline="\n") as spool:
+    with ExitStack() as stack:
+        spool = (stack.enter_context(TemporaryFile(mode="w+t", encoding="utf-8", newline="\n"))
+                 if replay is None else None)
         for row, line in input_rows():
-            if line is None:
-                spool.write(_json(row) + "\n")
-            else:
-                spool.write(line)
-                if not line.endswith("\n"):
-                    spool.write("\n")
+            if spool is not None:
+                if line is None:
+                    spool.write(_json(row) + "\n")
+                else:
+                    spool.write(line)
+                    if not line.endswith("\n"):
+                        spool.write("\n")
             anchors.observe(row)
             flights.observe(row)
         flights.confirm(anchors)
-        spool.seek(0)
-        for ordinal, line in enumerate(spool):
+        if spool is not None:
+            spool.seek(0)
+            output_rows = (json.loads(line) for line in spool)
+        else:
+            output_rows = stack.enter_context(closing(replay()))
+        for ordinal, row in enumerate(output_rows):
             _cancel_if_requested(cancel)
-            row = json.loads(line)
             output = _normalize(row, ordinal, run_id, config_hash, anchors, sources)
             if handoff is not None and (link := handoff.session_link(row)) is not None:
                 output["normalization"]["session_link"] = link
@@ -1290,15 +1332,17 @@ def normalize_jsonl(sources: Sequence[Path] | Path, destination: Path, *,
     temporary = None
     count = 0
     versions = {path: _source_version(path.stat()) for path in paths}
+    input_digest = hashlib.sha256()
     try:
         with (
             NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=destination.parent,
                                prefix=".fimi-normalization-", suffix=".jsonl.part", delete=False) as output,
-            closing(_rows(paths, versions)) as records,
+            closing(_rows(paths, versions, input_digest)) as records,
         ):
             temporary = Path(output.name)
             for row in _normalize_records(records, run_id, anchor_tolerance_ms,
-                                          physical_evidence, compact_clocks=True, handoff=_handoff, cancel=cancel):
+                                          physical_evidence, compact_clocks=True, handoff=_handoff, cancel=cancel,
+                                          replay=lambda: _replay_rows(paths, versions, input_digest.digest())):
                 output.write(_json(row) + "\n")
                 count += 1
             output.flush()
