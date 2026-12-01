@@ -1,5 +1,17 @@
 # DJI Fly app artifacts
 
+Mavic Air 2 terminal UTC association (normalization profile 9): only OSD records
+accepted by the existing bounded OSD/CUSTOM cycle assessment receive
+`time_position.sample_time_utc_s`. This is the closing CUSTOM app-update UTC,
+not a verified sensor sampling instant. The original `flight_elapsed_s`, source
+record references, cycle interval, offset validation and unverified sensor
+offset remain in the row and its `quality_json.clock_link`. Ambiguous cycles
+and rejected files receive no inferred UTC; no extrapolation is performed.
+Validated monotone FlightRecords use an input/file-scoped `session_key` so
+UTC and relative observations remain in one source-local flight-log group.
+This does not link different files, devices, or aircraft DAT clocks. NEO,
+NEO 2, RC timing and aircraft normalization behavior remain unchanged.
+
 Mavic Air 2 mobile decrypted-v1 bundles are also accepted. Select each existing
 binary with `--prepared-file` (repeat for several files), alongside its existing
 `.index.json` and `format-manifest.json` in the same directory:
@@ -125,11 +137,19 @@ active warning emits only its first observation/activation until cleared or its
 code changes. Missing OSD parsing resets the known warning boundary. Reserved
 voltage-warning codes are retained without assigning an unverified meaning.
 
-The normalization v6 bounded-cycle rule associates an OSD with the following CUSTOM clock sample
+The bounded-cycle rule associates an OSD with the following CUSTOM clock sample
 only when exactly one decoded OSD occurs between two valid CUSTOM updates,
 the cycle spans at most 0.5 seconds, and at least ten cycles in that source file
 have UTC-minus-flyTime spread at most 0.5 seconds. Clock reversal or elapsed-time
 reset refuses the file relation; missing/duplicate samples are not extrapolated.
+Normalization v8 additionally evaluates NEO/NEO2 source files whose complete OSD
+span is at most two seconds. With fewer than ten eligible cycles, these need at
+least five unambiguous cycles covering at least 0.5 seconds and offset spread at
+most 0.15 seconds. This is a bounded association policy, not a claim that the
+sensor sampling clock is exact. Only those eligible CUSTOM records gain elapsed
+anchors; ambiguous cycles and uncovered OSD records receive no fabricated UTC.
+The assessment records the selected policy, source span and anchor span.
+Existing Common/analysis databases must be regenerated to use these anchors.
 The UTC is an update-cycle association, not an independently established sensor
 sampling instant. JSONL `normalization.clock_link` and COMMON `quality_json`
 retain source indices, offsets, record IDs, cycle span and validation statistics.

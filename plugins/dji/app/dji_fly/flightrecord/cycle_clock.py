@@ -10,8 +10,8 @@ from .identity import PRODUCT_NAMES
 
 CLOCK_RULES = {
     'DJI Mavic Air 2': 'dji.mavic_air2.osd_custom_cycle.v1',
-    'DJI NEO': 'dji.neo.osd_custom_cycle.v1',
-    'DJI NEO 2': 'dji.neo2.osd_custom_cycle.v1',
+    'DJI NEO': 'dji.neo.osd_custom_cycle.v2',
+    'DJI NEO 2': 'dji.neo2.osd_custom_cycle.v2',
 }
 
 
@@ -89,9 +89,24 @@ def assess_osd_clock(records: tuple[ParsedBinaryRecord, ...], model: str) -> Clo
     offsets = [link['sample_time_utc_s'] - link['flight_elapsed_s']
                for link in candidates.values()]
     statistics['eligible_cycles'] = len(offsets)
+    # A brief source cannot supply ten cycles. Require several independent,
+    # bounded cycles spanning time, with tighter consistency; never pair the
+    # ambiguous cycles or borrow anchors from another file.
+    elapsed = [r.fields for r in records if r.structure == 'osd' and r.parse_status == 'ok']
+    elapsed = [next(f.value / 10 for f in fields if f.path == 'osd.fly_time') for fields in elapsed]
+    duration = max(elapsed) - min(elapsed) if elapsed else 0
+    anchored = [link['flight_elapsed_s'] for link in candidates.values()]
+    anchor_span = max(anchored) - min(anchored) if anchored else 0
+    short = (len(offsets) < 10 and model in {'DJI NEO', 'DJI NEO 2'} and 0 < duration <= 2
+             and len(offsets) >= 5 and anchor_span >= .5
+             and max(offsets) - min(offsets) <= .15)
+    statistics.update(osd_span_s=duration, anchor_span_s=anchor_span,
+                      assessment_policy='bounded_short_source' if short else 'standard')
+    if short:
+        statistics.update(minimum_pairs=5, maximum_offset_spread_s=.15)
     if offsets:
         statistics.update(offset_spread_s=max(offsets)-min(offsets), median_offset_s=median(offsets))
-    if len(offsets) < 10:
+    if len(offsets) < statistics['minimum_pairs']:
         return refused('INSUFFICIENT_UNAMBIGUOUS_CYCLES')
     if max(offsets) - min(offsets) > .5:
         return refused('CLOCK_OFFSET_UNSTABLE')

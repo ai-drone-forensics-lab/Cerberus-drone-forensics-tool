@@ -10,7 +10,7 @@ from .binary_v14 import ParsedBinaryRecord
 
 
 MAPPING_VERSION = "dji_fly.binary_v14.mapping.6"
-NORMALIZATION_VERSION = "dji_fly.binary_v14.normalization.6"
+NORMALIZATION_VERSION = "dji_fly.binary_v14.normalization.10"
 
 FIELD_RULES = {
     "component_serial.serial": "aircraft_sn",

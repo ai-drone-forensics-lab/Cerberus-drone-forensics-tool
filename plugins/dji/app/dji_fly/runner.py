@@ -228,4 +228,6 @@ def run_dji_fly(
             analytics_target.target_id,analytics_run,None,analytics_count,'analytics',analytics_status))
         batch['completed'].append({'file':artifact.name,'kind':'analytics','records':analytics_count,'status':analytics_status})
         report()
+    from plugins.dji.mavic_air2.aircraft.normalization.auto_terminal_utc import align_common_db
+    align_common_db(common_path)
     return tuple(results)

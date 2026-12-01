@@ -44,4 +44,6 @@ def run_prepared_files(files, case_dir: Path, *, platform: str):
         status=('PARTIAL' if any(r.parse_status in {'missing_key','unsupported_type','unsupported_layout','invalid_value'} for r in records) else 'SUCCEEDED')
         results.append(DjiFlyRunResult(evidence,case/'common.db',target.original_path,
             target.prepared_path,output,target.target_id,run,model,count,'flightrecord',status))
+    from plugins.dji.mavic_air2.aircraft.normalization.auto_terminal_utc import align_common_db
+    align_common_db(case/'common.db')
     return tuple(results)

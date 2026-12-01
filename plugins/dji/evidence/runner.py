@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -235,9 +235,18 @@ def run_aircraft_evidence_input(
         workspace_root=workspace_root)
     output_dir = Path(jsonl_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    return tuple(run_registered_aircraft_target(
-        evidence_db_path, target_id,
-        jsonl_path=output_dir / f"{target_id}.jsonl",
-        common_db_path=common_db_path, workspace_root=workspace_root,
-        case_session=case_session, parser_settings=parser_settings)
-        for target_id in target_ids)
+    from plugins.dji.common_loading import common_load_batch
+    context = (common_load_batch(common_db_path,
+               report_path=output_dir/'common-load-batch-timing.json')
+               if model == 'neo' else nullcontext())
+    with context:
+        results = tuple(run_registered_aircraft_target(
+            evidence_db_path, target_id,
+            jsonl_path=output_dir / f"{target_id}.jsonl",
+            common_db_path=common_db_path, workspace_root=workspace_root,
+            case_session=case_session, parser_settings=parser_settings)
+            for target_id in target_ids)
+    if model == 'mavic_air2':
+        from plugins.dji.mavic_air2.aircraft.normalization.auto_terminal_utc import align_common_db
+        align_common_db(common_db_path)
+    return results

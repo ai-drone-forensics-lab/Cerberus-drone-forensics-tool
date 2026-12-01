@@ -1,0 +1,2 @@
+-r app/dji_fly/requirements.txt
+filelock>=3.13,<5

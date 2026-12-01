@@ -46,6 +46,11 @@ def publish_jsonl(path: Path, target: AppTarget, prepared: PreparedFile,
     assessment = assess_osd_clock(parsed_records,target.model)
     clock_links = {link["custom_record_index"]: link for link in assessment.links.values()}
     clock_links.update(control_cycle_links(parsed_records,assessment.links))
+    if target.model == 'DJI Mavic Air 2':
+        # Only bounded, unambiguous OSD cycles receive an associated app UTC.
+        # RC and other models keep their existing time semantics.
+        clock_links.update({index: {**link, 'association_role': 'osd_custom_cycle'}
+                            for index, link in assessment.links.items()})
     serial_sources = aircraft_serial_sources(parsed_records, target.model)
     archive_origin = None
     archive_manifest = target.original_path.parent.parent / 'archive_sources.json'
@@ -120,6 +125,10 @@ def publish_jsonl(path: Path, target: AppTarget, prepared: PreparedFile,
                         prepared.source_sha256, link["previous_custom_record_index"], parse_run_id)
                     link["osd_record_id"] = _record_id(
                         prepared.source_sha256, link["osd_record_index"], parse_run_id)
+                    if parsed.structure == 'osd':
+                        link['utc_semantics'] = 'app_update_cycle; sensor_sample_time_unverified'
+                        link['utc_interval_s'] = [link['sample_time_utc_s'] - link['cycle_span_s'],
+                                                  link['sample_time_utc_s']]
                 if archive_origin:
                     row['source']['archive_origin'] = archive_origin
                 stream.write(_json(row) + "\n")

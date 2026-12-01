@@ -12,6 +12,7 @@ from uuid import UUID
 from collections import Counter
 
 from plugins.dji.common_db_schema import migrate_common_db
+from plugins.dji.mavic_air2.aircraft.normalization.flight_mode import mode_context
 
 from ..evidence.registrar import AppTarget
 from ..flightrecord.binary_v14 import PARSER_VERSION
@@ -34,6 +35,10 @@ def _basis(db: sqlite3.Connection, run_id: str) -> dict[str, str]:
     definitions = {
         "utc": ("time", "s", "UTC", None, {"clock": "Unix epoch milliseconds", "profile": SCHEMA_VERSION}),
         "elapsed": ("time", "s", "relative", None, {"clock": "motor start", "profile": SCHEMA_VERSION}),
+        "cycle_utc": ("time", "s", "UTC", None, {
+            "clock": "CUSTOM Unix epoch milliseconds", "profile": SCHEMA_VERSION,
+            "method": "bounded OSD/CUSTOM update cycle", "scope": "one_source_file",
+            "sensor_sampling_offset": "unverified", "extrapolation": False}),
         "position": ("position", "deg", None, "WGS84", {"source": "OSD radian", "method": "degrees", "profile": SCHEMA_VERSION}),
         "height": ("height", "m", None, None, {"source": "OSD decimeter", "reference": "takeoff_relative", "profile": SCHEMA_VERSION}),
     }
@@ -179,6 +184,7 @@ def load_common_db(path: Path, jsonl_path: Path, target: AppTarget,
                 row = json.loads(line)
                 source = row["source"]
                 if (row["schema_version"] != SCHEMA_VERSION or row["record_seq"] != count
+                        or row['normalization_version'] != NORMALIZATION_VERSION
                         or row["run_id"] != run_id
                         or source["sha256"] != target.original_sha256
                         or row["prepared"]["sha256"] != target.prepared_sha256
@@ -199,13 +205,30 @@ def load_common_db(path: Path, jsonl_path: Path, target: AppTarget,
                 ))
                 record_observations(db, row, run_id)
                 grouped = _values(row)
+                if count == 0:
+                    clock_assessment = row['normalization'].get('clock_assessment')
+                # A validated monotone FlightRecord is a source-local flight log.
+                # Keep its UTC and relative observations in that same group;
+                # this key asserts no identity across files, devices, or DAT.
+                session_key = (f'dji_fly.flightrecord:{target.input_id}:{target.original_sha256}'
+                               if target.model == 'DJI Mavic Air 2'
+                               and clock_assessment is not None
+                               and clock_assessment.get('reason') is None
+                               and clock_assessment.get('statistics', {}).get('eligible_cycles', 0) >= 10
+                               else None)
                 base = (run_id, record_id, 0, target.original_file_id.bytes,
                         _json(location), _json({"parsed_snapshot": row["parsed_snapshot"],
                                                 "observations": row["normalization"]["observations"],
-                                                "clock_link": row["normalization"].get("clock_link")}))
+                                                "clock_link": row["normalization"].get("clock_link"),
+                                                "session_grouping": 'validated_file_local_flightrecord' if session_key else None}))
                 common_cols = ("common_run_id", "source_record_id", "occurrence",
                                "evidence_file_id", "source_location", "quality_json")
                 structure = row["parsed_snapshot"]["structure"]
+                if structure == "osd" and target.model == "DJI Mavic Air 2":
+                    quality = json.loads(base[5])
+                    quality["flight_mode"] = {"status": "preserved", "context":
+                        mode_context(_value(grouped, "flight_mode"), "osd.flight_mode")}
+                    base = (*base[:5], _json(quality))
                 conversions[str(row['prepared']['conversion_status'])] += 1
                 if source['record_type'] == 1 and row['parsed_snapshot']['parse_status'] != 'ok':
                     previous_warnings = None
@@ -250,14 +273,20 @@ def load_common_db(path: Path, jsonl_path: Path, target: AppTarget,
                         lat = lon = None
                     altitude = _value(grouped, "raw_altitude")
                     elapsed = _value(grouped, "raw_flight_elapsed")
+                    link = row['normalization'].get('clock_link')
+                    cycle_utc = (link['sample_time_utc_s']
+                                 if target.model == 'DJI Mavic Air 2' and link is not None
+                                 and link.get('association_role') == 'osd_custom_cycle'
+                                 and link.get('osd_record_id') == record_id
+                                 else None)
                     _common(db, "time_position", common_cols +
                             ("observation_role", "time_basis_id", "pos_basis_id", "height_basis_id",
-                             "flight_elapsed_s", "latitude_deg", "longitude_deg", "height_m",
+                             "sample_time_utc_s", "flight_elapsed_s", "latitude_deg", "longitude_deg", "height_m",
                              "height_ref", "satellite_count"),
-                            base + ("osd", basis["elapsed"] if elapsed is not None else None,
+                            base + ("osd", basis['cycle_utc'] if cycle_utc is not None else basis["elapsed"] if elapsed is not None else None,
                                     basis["position"] if lat is not None else None,
                                     basis["height"] if altitude is not None else None,
-                                    elapsed, lat, lon, altitude,
+                                    cycle_utc, elapsed, lat, lon, altitude,
                                     "takeoff_relative" if altitude is not None else None,
                                     _value(grouped, "raw_satellite_count")))
                     _common(db, "behavior", common_cols +
@@ -292,6 +321,10 @@ def load_common_db(path: Path, jsonl_path: Path, target: AppTarget,
         if count != expected_count:
             raise ValueError("COMMON DB input record count differs from parse output")
         coverage = dict(db.execute("SELECT reason_code,COUNT(*) FROM dji_fly_diagnostic WHERE common_run_id=? AND stage='parse' GROUP BY reason_code", (run_id,)))
+        if count and session_key is not None:
+            for table in ('time_position', 'behavior', 'control'):
+                db.execute(f'UPDATE {table} SET session_key=? WHERE common_run_id=?',
+                           (session_key, run_id))
         coverage['ok'] = parsed_count
         db.execute("INSERT INTO dji_fly_diagnostic(common_run_id,stage,reason_code,detail_json) VALUES (?,?,?,?)",
                    (run_id, 'summary', 'RECORD_COVERAGE', _json({
