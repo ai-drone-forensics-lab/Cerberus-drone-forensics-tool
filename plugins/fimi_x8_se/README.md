@@ -74,3 +74,27 @@ separate. BOX UTC requires the Common loader's admitted file/hash/range proof.
 Confirmed playback receipt UTC is also stored for mode and RC observations.
 Common clock IDs are stable across uncertainty bases of one admitted recording;
 different recordings and unconfirmed clocks remain separate.
+
+### Common observations and engine consumption
+
+The loader publishes [common.observations.v1](../../docs/contracts/common-observations-v1.md)
+for reported home distance and height, separate IMU acceleration norms, raw
+control-axis definitions and verified mode/phase meanings. PR #176 consumes this
+contract into Analysis schema 7, on top of #170. Common remains at schema 5.
+The plugin's scenario report and the engine's computed coordinate path are
+separate outputs. No verified FIMI cumulative-distance field is published as
+`travelled_distance`; `distance_from_home` must not be compared with path length
+as if it were cumulative distance.
+
+FIMI requires all four control axes but has no verified hardware range or neutral
+band, so the engine retains unknown samples with `unconfirmed` calibration.
+Tracking codes retain their raw values and producer diagnostics. They establish
+neither physical target loss nor a crash.
+
+The consumer integration tests in `test_fimi_observation_consumer.py` run when
+the #176 engine is present; earlier engines skip them explicitly. They exercise
+BOX and protected Android/iOS playback through the producer and the actual
+analysis consumer. The engine's deployed tree also needs `contracts/common/`.
+
+See the [schema-7 consumer verification](../../docs/validation/fimi-observation-consumer.md)
+for test commands, selected-original counts and remaining limits.
