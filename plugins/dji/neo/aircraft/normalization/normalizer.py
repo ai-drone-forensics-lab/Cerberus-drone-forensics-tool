@@ -42,11 +42,18 @@ class NeoNormalizedRecord:
     clock_alignment_uncertainty_s: float | None = None
     clock_alignment_verified_range_s: tuple[float, float] | None = None
 
+    clock_id: str | None = None
+    clock_follows: str | None = None
+    clock_relation_uncertainty_s: float | None = None
+
     def to_dict(self) -> dict[str, Any]:
         output = self.mapped_record.to_dict()
         output["normalization"] = {
             "status": self.normalization_status,
             "fields": [asdict(field) for field in self.fields],
+            "clock_id": self.clock_id,
+            "clock_follows": self.clock_follows,
+            "clock_relation_uncertainty_s": self.clock_relation_uncertainty_s,
             "clock_anchor_record_id": self.clock_anchor_record_id,
             "clock_uncertainty_s": self.clock_uncertainty_s,
             "height_origin_record_id": self.height_origin_record_id,
@@ -163,6 +170,7 @@ def normalize_aircraft_record(mapped: NeoMappedRecord,
             ))
     anchor_id = None
     uncertainty = None
+    resolved = None
     if kind in _TIMED_KINDS:
         resolved = clock.resolve(record) if clock is not None else None
         if resolved is None:
@@ -189,7 +197,8 @@ def normalize_aircraft_record(mapped: NeoMappedRecord,
     status = ("partial" if any(field.quality == "unavailable" for field in fields)
               else "ok" if fields else "not_applicable")
     return NeoNormalizedRecord(mapped, tuple(fields), status, anchor_id,
-                               uncertainty, height_origin_id)
+                               uncertainty, height_origin_id,
+                               clock_id=resolved.clock_id if resolved else None)
 
 
 def _normalize_companion(mapped: NeoMappedRecord, clock: DatClock | None,
@@ -225,6 +234,10 @@ def _normalize_companion(mapped: NeoMappedRecord, clock: DatClock | None,
     ))
     return NeoNormalizedRecord(
         mapped, tuple(fields), "partial" if resolved is None else "ok",
+        clock_id=(f"dji.neo.log.utc:{record.record_ref.source.source_file_id}:"
+                  f"{resolved.dat_clock_id}" if resolved and resolved.dat_clock_id else None),
+        clock_follows=resolved.dat_clock_id if resolved else None,
+        clock_relation_uncertainty_s=resolved.clock_bound_s if resolved else None,
         clock_anchor_record_id=resolved.dat_anchor_record_id if resolved else None,
         clock_uncertainty_s=resolved.uncertainty_s if resolved else None,
         clock_alignment_record_ids=resolved.alignment_record_ids if resolved else (),

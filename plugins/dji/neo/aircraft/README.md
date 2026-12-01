@@ -461,3 +461,57 @@ UI, database schema or other model's parsing rules are changed.
 The final NEO/shared regression suite passes 76 tests, including raw-byte
 preservation, real-reset separation, holdout rejection, optional-file routing
 and a public pipeline run with an unanchored Motion log.
+
+
+### Clock identity in the existing COMMON contract (normalization v8)
+
+Time bases remain record-local so their raw references, nearest GNSS anchor,
+and per-record uncertainty are preserved. They now publish
+`uncertainty_json.clock` through the existing v4 JSONL basis `uncertainty`:
+
+- DAT UTC readings share `clock.id` only within one fitted continuous segment.
+  The ID includes the source file and the first anchor record, not the changing
+  nearest anchor. File changes and fitted discontinuities retain separate IDs.
+- Verified companion UTC readings have their own clock ID per source file and
+  followed DAT segment. `clock.follows` names that DAT clock. Residual bounds
+  include DAT uncertainty, alignment uncertainty and the existing early-range
+  penalty for the whole verified range, so all readings of that clock publish
+  a consistent conservative relation. Per-record uncertainty is still retained.
+- Elapsed-to-DAT offsets have already been applied to UTC values: they are
+  NOT applied again in `offset_min_s` / `offset_max_s`. The bounds are symmetric
+  residual uncertainty estimates from the checked alignment, not a guarantee
+  of a physical device's maximum clock error outside the observed range.
+- Unanchored records, out-of-range logs and relative elapsed readings do not
+  acquire a DAT UTC clock identity. No UTC values or source snapshots are
+  changed by this metadata update. New normalization version v8 prevents
+  processing jobs from reusing v7 completion.
+
+This allows the current engine to compare proven clock domains using its
+existing rules. It does not force action links, convert diagnostic states to
+commands, or establish physical execution success. No UI, engine or schema
+change is included. Existing Common/Analysis databases require reprocessing;
+they are not modified automatically.
+
+Regression validation for this change: 104 NEO unit tests pass, including
+clock-ID stability, segment/file separation, verified/unverified log ranges,
+consistent conservative relation bounds and prevention of offset reapplication.
+The separate engine crash-recovery suite is not included in that count; the
+available dependency/engine combination could not run it (unrelated setup/API
+errors). No engine or dependency source was changed to bypass those errors.
+
+Actual flight0152 snapshot replay: 29,188 existing parsed/mapped source
+records were re-normalized, loaded into a fresh Common DB and analyzed with
+the UI-configured engine 0.10.0. All source snapshots and Common row values
+(including UTC) match v7; only clock metadata/version identities changed.
+There are six DAT clock IDs and eight bounded companion clock IDs, with no
+conflicting definitions. Both databases pass quick_check and foreign_key_check.
+The engine accepts two state grounds for each of three SOT actions (one shared
+clock and one bounded DAT relation). Those actions no longer have execute /
+time_only as a missing link: one is linked, two remain pending because other
+state candidates still lack an accepted direct clock relation. The fourth
+request has no execution record. Aircraft-only acquisition still leaves all
+request/execute verdicts undetermined due to device_not_acquired. Four requests
+and four responses remain four each; no diagnostic state becomes an extra
+request or execute event. A real track gap remains; no time_reverse is emitted.
+This is a focused snapshot replay, not a fresh whole-case Evidence intake or a
+mobile/UI rerun. Artifact: .local/neo-limit-resolution/clock-56489eaa/summary.json.

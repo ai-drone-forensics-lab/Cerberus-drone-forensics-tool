@@ -17,7 +17,7 @@ from .normalization.flight_mode import mode_context, mode_code
 
 SCHEMA_VERSION = "cerberus.mapped.v4"
 MAPPING_VERSION = "dji.neo.aircraft.mapping.v4"
-NORMALIZATION_VERSION = "dji.neo.aircraft.normalization.v7"
+NORMALIZATION_VERSION = "dji.neo.aircraft.normalization.v8"
 _GNSS_CONTEXT_FIELDS = frozenset({
     "gnss_general_data_0.utc_date_0", "gnss_general_data_0.utc_time_0",
     "gnss_general_data_0.timestamp_0",
@@ -48,6 +48,27 @@ def _basis_key(kind: str, base_key: str, ref: dict,
     if kind == "height" and normalized.height_origin_record_id:
         return f"{base_key}:{ref['session_id']}:{normalized.height_origin_record_id}"
     return f"{base_key}:{ref['record_id']}"
+
+
+def _time_uncertainty(normalized: NeoNormalizedRecord, field_name: str) -> dict:
+    result = ({"seconds": normalized.clock_uncertainty_s}
+              if normalized.clock_uncertainty_s is not None else {})
+    # Relative elapsed values must never inherit the identity of UTC readings.
+    if field_name != "sample_time_utc_s" or not normalized.clock_id:
+        return result
+    clock = {"id": normalized.clock_id}
+    if normalized.clock_follows:
+        # UTC conversion already applied the calibrated elapsed offset. These
+        # are residual error bounds, not the elapsed-to-DAT offset a second time.
+        bound = (normalized.clock_relation_uncertainty_s
+                 if normalized.clock_relation_uncertainty_s is not None
+                 else normalized.clock_uncertainty_s)
+        if bound is None or bound < 0:
+            return result
+        clock.update(follows=normalized.clock_follows,
+                     offset_min_s=-bound, offset_max_s=bound)
+    result["clock"] = clock
+    return result
 
 
 def field_document(field: NeoParsedField) -> dict[str, Any]:
@@ -335,9 +356,7 @@ def normalization_document(data: dict, normalized: NeoNormalizedRecord,
                            **({"origin_kind": "takeoff",
                                "origin_record_id": normalized.height_origin_record_id}
                               if kind == "height" else {})},
-            "uncertainty": ({"seconds": normalized.clock_uncertainty_s}
-                            if kind == "time" and normalized.clock_uncertainty_s is not None
-                            else {}),
+            "uncertainty": _time_uncertainty(normalized, name) if kind == "time" else {},
         }
 
         if kind == "height" and normalized.height_origin_record_id:

@@ -70,6 +70,8 @@ class CompanionClockResolution:
     alignment_uncertainty_s: float
     verified_start_s: float
     verified_end_s: float
+    dat_clock_id: str | None = None
+    clock_bound_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +106,10 @@ class CompanionClock:
             dat_time.utc_s, uncertainty, dat_time.anchor_record_id,
             alignment.evidence_record_ids, alignment.offset_s,
             alignment.uncertainty_s, alignment.verified_start_s,
-            alignment.verified_end_s,
+            alignment.verified_end_s, dat_time.clock_id,
+            # One conservative relation for the complete verified range,
+            # including its earlier interval; per-record uncertainty stays intact.
+            dat_time.uncertainty_s + alignment.uncertainty_s + _EARLY_RANGE_PENALTY_S,
         ), None
 
 
