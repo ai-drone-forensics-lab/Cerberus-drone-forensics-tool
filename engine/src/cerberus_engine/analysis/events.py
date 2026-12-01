@@ -71,11 +71,13 @@ clock). A confirmed reset of a clock between two records starts a new stretch, a
 
 Control axes (issue #167). COMMON holds the four axes as numbers (control_aileron, control_elevator, control_throttle,
 control_rudder) and names neither a neutral position, a unit nor a direction for them: they are the source's own
-scale. So the engine reads no deflection and gives no verdict on whether a stick was moved (activity undetermined).
-control_input_axis keeps the raw values of each axis over a stretch, as COMMON holds them: the rows that hold a
-value, the lowest, the highest, the first and the last value, how many different values there are, and how often
-the value differs from the one before. A value that never changes is a constant, not a neutral stick. Rows with the
-time of the row before are counted (repeated_times), a copy of one sample as much as two samples of one instant.
+scale. So the engine reads no deflection from the numbers alone and gives no verdict on whether a stick was moved
+(activity undetermined). control_input_axis keeps the raw values of each axis over a stretch, as COMMON holds them:
+the rows that hold a value, the lowest, the highest, the first and the last value, how many different values there
+are, and how often the value differs from the one before. A value that never changes is a constant, not a neutral
+stick. Rows with the time of the row before are counted (repeated_times), a copy of one sample as much as two samples
+of one instant. Where a plugin gives the definition of an axis under the common observation contract (issue #171),
+observations.py reads each sample against it; a stretch and its event are made as before either way.
 
 Code meanings (issue #134, spec 9.6). A plugin may name the meaning of a reported code in a codebook, under the
 common key code_meaning of the column's quality_json context: codebook, scope, code, label and basis, with enum and
@@ -86,6 +88,16 @@ the event has none. Two readings of one record and column with different entries
 reference is the meaning of the code in that codebook: meaning keeps its reading (confirmed only where COMMON
 itself fixes it), and no request, execution, actor or event is made of a label. A candidate a plugin has not
 confirmed does not belong under code_meaning, and the engine reads nothing else.
+
+State semantics (issue #171). A label is a codebook's own word, and the engine reads no meaning from it. Under the
+contract common.observations.v1 an entry may name the meaning of its code in a vocabulary that is the same for every
+aircraft: semantic_version 1 and semantic_key, a mode (flight.mode.*), a phase (flight.phase.*) or a tracking state
+(tracking.*). The key is taken only from an entry that is taken as the reference and that the contract's
+validate_semantic accepts (the code equal to the stored value, a ground of spec 9.6, evidence, scope and codebook).
+Any other entry gives none, with the reason (semantic_refused); the reference is kept either way. A key says what
+the source reported. It fills no on_ground, makes no boundary of a session and no event, and tracking.target_absent
+is what a tracker reported, not a target that was physically lost. meaning and reading stay as they were: a key is
+the reading of a codebook.
 
 Warnings. A warning observation is one record that holds behavior.warning_events_json: an observation of the field,
 not an occurrence of a warning (all of a stream's records are observations, the zero ones too). When the column's
@@ -128,10 +140,12 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass, field
 
+from . import contract
 from .common_db import EventRows
 from .records import UTC, Rec, order_key, reset_between, source_key, utc_clock
 
-RULE_VERSION = "0.8.0"       # 0.8.0: state intervals, control axes, streams by clock (#167)
+# 0.9.0: state semantics, the samples of a control input stretch (#171); 0.8.0: state intervals, control axes (#167)
+RULE_VERSION = "0.9.0"
 NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 STATE_GAP_S = 5.0
 INPUT_GAP_S = 5.0
@@ -188,6 +202,11 @@ class Event:
     ended_by: str | None = None             # changed, asked_again, gap, reset or stream_end
     next: "Event | None" = None             # the event the next record of the stream opens
     axes: dict | None = None                # input: the raw values of each control axis over the stretch
+    # issue #171
+    semantic_key: str | None = None         # state: the common meaning of the value, from its reference
+    semantic_refused: str | None = None     # state: why the entry's semantic members were not taken
+    samples: list | None = None             # input: (record, the four axes, occurrence of the control row), in order
+    parts: list | None = None               # input: the samples under one definition of each axis (observations.py)
     event_id: int | None = None
 
     @property
@@ -269,6 +288,20 @@ def code_reference(entry: object, value: str) -> tuple[dict | None, str | None]:
     if isinstance(entry.get("enum"), str):
         reference["enum"] = entry["enum"]
     return reference, None
+
+
+def semantic(entry: dict, value: str) -> tuple[str | None, str | None]:
+    """The common meaning a code_meaning entry gives its code (see State semantics above): (semantic_key, None), or
+    why its semantic members are not taken. An entry without them gives nothing and no reason."""
+    if "semantic_version" not in entry and "semantic_key" not in entry:
+        return None, None
+    if type(entry.get("semantic_version")) is not int or entry["semantic_version"] != 1:
+        return None, "unsupported_version"
+    try:
+        contract.v1.validate_semantic(entry, value)
+    except (ValueError, TypeError):
+        return None, "invalid"
+    return entry["semantic_key"], None
 
 
 def warning_bits(entry: object, stored: str) -> tuple[dict | None, str | None]:
@@ -403,7 +436,7 @@ def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tupl
     once every run is read (a stream may span runs of one source)."""
     events: list[Event] = []
     states: list[tuple] = []       # (rec, column, role, value, defined, link_key, rule_id, code_meaning entry)
-    inputs: list[tuple] = []       # (rec, role, rule_id, the four axes of the row)
+    inputs: list[tuple] = []       # (rec, role, rule_id, the four axes of the row, the occurrence of the row)
     for row in rows.control:
         rec = by_source[row.source_record_id]
         for role in row.roles:
@@ -421,7 +454,7 @@ def run_events(rows: EventRows, by_source: dict[str, Rec], rule_id: str) -> tupl
                 events.append(Event(rec, EXECUTE, "start", rule_id, row.flight_action, link_key=row.link_key,
                                     stream=(*source_key(rec), "flight_action", row.observation_role)))
             elif role == "control_input":
-                inputs.append((rec, row.observation_role, rule_id, row.axes))
+                inputs.append((rec, row.observation_role, rule_id, row.axes, row.occurrence))
     for row in rows.states:
         states.append((by_source[row.source_record_id], row.column, row.observation_role, row.value, row.defined,
                        row.link_key, rule_id, row.meaning))
@@ -513,6 +546,8 @@ def state_events(readings: list[tuple], requests: list[Event] = ()) -> list[Even
                 current.refused = "conflict"
             elif found:
                 current.reference, current.refused = code_reference(found[0], value)
+                if current.reference is not None:
+                    current.semantic_key, current.semantic_refused = semantic(found[0], value)
             events.append(current)
             last = rec
         if current is not None:
@@ -623,26 +658,25 @@ def overlaps(events: list[Event], intervals: list[WarningInterval]) -> list[Over
 def input_events(readings: list[tuple]) -> list[Event]:
     """One event per stretch of control input, with the raw values of its axes (see Control axes above)."""
     streams: dict[tuple, list[tuple]] = {}
-    for rec, role, rule_id, axes in readings:
+    for rec, role, rule_id, axes, occurrence in readings:
         if rec.line is not None:
-            streams.setdefault(_stream(rec, "control_input", role), []).append((rec, rule_id, axes))
+            streams.setdefault(_stream(rec, "control_input", role), []).append((rec, rule_id, axes, occurrence))
     events = []
     for stream, group in streams.items():
         group.sort(key=lambda item: _time_order(item[0]))
         current: Event | None = None
-        rows: list[tuple] = []
-        for rec, rule_id, axes in group:
+        for rec, rule_id, axes, occurrence in group:
             if (current is not None and rec.at - current.until.at <= INPUT_GAP_S
                     and not reset_between(current.until, rec)):
                 current.until = rec
-                rows.append((rec.at, axes))
+                current.samples.append((rec, axes, occurrence))
                 continue
-            if current is not None:
-                current.value, current.axes = _stretch(current, len(rows)), axis_values(rows)
-            current, rows = Event(rec, INPUT, "control_input", rule_id, stream=stream, until=rec), [(rec.at, axes)]
+            current = Event(rec, INPUT, "control_input", rule_id, stream=stream, until=rec,
+                            samples=[(rec, axes, occurrence)])
             events.append(current)
-        if current is not None:
-            current.value, current.axes = _stretch(current, len(rows)), axis_values(rows)
+    for event in events:
+        event.value = _stretch(event, len(event.samples))
+        event.axes = axis_values([(rec.at, axes) for rec, axes, _ in event.samples])
     return events
 
 

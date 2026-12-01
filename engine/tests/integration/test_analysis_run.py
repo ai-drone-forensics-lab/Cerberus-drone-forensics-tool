@@ -2,7 +2,8 @@
 
 Run row and base records, step 0 (acquisition), step 1 (record time, clock offset), step 2 (position check),
 step 3 (sessions, session links, identifiers), step 6 (tracks), step 4 (events, event chains), step 5 (verdicts),
-step 7 (the course of an action), step 8 (the flow of a session) and the trace back to the evidence.
+step 7 (the course of an action), step 8 (the flow of a session), step 9 (the common observation contract) and the
+trace back to the evidence.
 """
 
 import hashlib
@@ -12,6 +13,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -89,8 +91,19 @@ class CommonFixture:
         )
         return record_id
 
+    @staticmethod
+    def basis_id(run_id, kind="time", variant="UTC"):
+        """The id of a basis of a run: readable for a readable run id, a UUID for a run whose id is one, as the stored
+        ids are and as the contract of issue #171 names a basis."""
+        name = f"{run_id}.{kind}.{variant}"
+        try:
+            uuid.UUID(run_id)
+        except ValueError:
+            return name
+        return str(uuid.uuid5(uuid.NAMESPACE_OID, name))
+
     def _basis(self, run_id, kind="time", variant="UTC"):
-        basis_id = f"{run_id}.{kind}.{variant}"
+        basis_id = self.basis_id(run_id, kind, variant)
         unit, time_basis, frame = BASES[(kind, variant)]
         uncertainty = UNCERTAINTY.get((kind, variant), "{}")
         self.db.execute(
@@ -102,7 +115,8 @@ class CommonFixture:
         return basis_id
 
     def sample(self, run_id, record_id, utc_s=None, occurrence=0, *, role=None, lat=None, lon=None, x=None, y=None,
-               height=None, height_ref=None, status=None, key=None, elapsed=None, frame=None, clock=None, origin="takeoff"):
+               height=None, height_ref=None, status=None, key=None, elapsed=None, frame=None, clock=None, origin="takeoff",
+               quality=None):
         """One time_position row. elapsed is (column, seconds); frame names the position basis; clock names the
         time basis variant of the row (UTC for a UTC time and relative for one without, by default)."""
         columns = {"boot_elapsed_s": None, "log_elapsed_s": None, "flight_elapsed_s": None}
@@ -120,8 +134,9 @@ class CommonFixture:
                    evidence_file_id, source_location, quality_json, session_key, time_basis_id, pos_basis_id,
                    height_basis_id, sample_time_utc_s, boot_elapsed_s, log_elapsed_s, flight_elapsed_s, latitude_deg,
                    longitude_deg, height_m, height_ref, position_x_m, position_y_m, position_status)
-               VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (run_id, record_id, occurrence, role, self._file[record_id], LOCATION, key, time_basis, pos_basis,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, record_id, occurrence, role, self._file[record_id], LOCATION, json.dumps(quality or {}), key,
+             time_basis, pos_basis,
              height_basis, utc_s, columns["boot_elapsed_s"], columns["log_elapsed_s"], columns["flight_elapsed_s"],
              lat, lon, height, height_ref, x, y, status),
         )
@@ -141,16 +156,18 @@ class CommonFixture:
         )
 
     def control(self, run_id, record_id, utc_s=None, *, occurrence=0, key=None, command=None, event_role=None,
-                role=None, link_key=None, params=None, result=None, state=None, action=None, stick=None, clock="UTC"):
-        """One control row. stick gives the four control axes; clock names the time basis."""
+                role=None, link_key=None, params=None, result=None, state=None, action=None, stick=None, clock="UTC",
+                quality=None):
+        """One control row. stick gives the four control axes; clock names the time basis; quality is the
+        quality_json object of the row."""
         axes = stick or (None, None, None, None)
         self.db.execute(
             """INSERT INTO control (common_run_id, source_record_id, occurrence, observation_role, evidence_file_id,
                    source_location, quality_json, session_key, time_basis_id, event_time_utc_s, link_key, event_role,
                    request_command, request_parameters_json, request_result, command_state, flight_action,
                    control_aileron, control_elevator, control_throttle, control_rudder)
-               VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (run_id, record_id, occurrence, role, self._file[record_id], LOCATION, key,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, record_id, occurrence, role, self._file[record_id], LOCATION, json.dumps(quality or {}), key,
              self._basis(run_id, "time", clock) if utc_s is not None else None, utc_s, link_key, event_role, command,
              params, result, state, action, *axes),
         )
@@ -326,11 +343,12 @@ class AnalysisRunTest(EngineCase):
                         "length(common_db_sha256), previous_analysis_run_id FROM analysis_run")
         self.assertEqual(len(run), 1)
         status, finished, scope, acquisition, version, rules, sha_length, previous = run[0]
-        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.8.0", 64, None))
+        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.9.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
         self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
-                                                  "identity", "track", "event", "action", "flow"})
+                                                  "identity", "track", "event", "action", "flow", "observation",
+                                                  "observation_contract"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -478,7 +496,7 @@ class AnalysisRunTest(EngineCase):
 
         second = self.analyse(previous_run_id=1)
 
-        self.assertEqual(self.rows("PRAGMA user_version"), [(6,)])
+        self.assertEqual(self.rows("PRAGMA user_version"), [(7,)])
         self.assertEqual(self.rows("SELECT analysis_run_id, source_record_id, utc_s, rel_s, rel_clock FROM norm_record "
                                    "ORDER BY record_id"),
                          [(1, "old", 5.0, None, None),
@@ -3929,6 +3947,412 @@ class ObservationTest(EngineCase):
                              WHERE s.source_type = 'aircraft' AND f.kind = 'event' AND f.item = 'state_change'
                              ORDER BY f.seq""")
         self.assertEqual([name for (name,) in order], ["p0", "a0", "p1", "a1", "pm", "a2", "p2", "a3", "p3"])
+
+
+def uid(name):
+    """A COMMON id as the stored ones are: a UUID. The contract of issue #171 names runs, records and bases by them."""
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, name))
+
+
+class ContractTest(EngineCase):
+    """What the engine reads under the contract common.observations.v1 (issue #171)."""
+
+    COLUMNS = ("control_aileron", "control_elevator", "control_throttle", "control_rudder")
+
+    def setUp(self):
+        super().setUp()
+        self.names = {}
+
+    def rec(self, run, name, platform, **options):
+        """A source record whose id is a UUID; results are read back by its name (named)."""
+        self.names[uid(name)] = name
+        return self.common.record(run, uid(name), platform, **options)
+
+    def named(self, rows):
+        return [tuple(self.names.get(value, value) if isinstance(value, str) else value for value in row)
+                for row in rows]
+
+    @staticmethod
+    def ref(run, name, field, file_ref=FILE_1):
+        return {"common_run_id": run, "source_record_id": uid(name), "source_file_ref": str(uuid.UUID(bytes=file_ref)),
+                "field_path": field, "locator_space": "source_bytes", "field_locator": {"offset": 0, "length": 4}}
+
+    def item(self, run, name, quantity, value, *, clock="UTC", reference=("unknown", None, "unconfirmed"),
+             file_ref=FILE_1, **members):
+        """One measurement of a row of record name, whose time is on the time basis variant clock."""
+        found = {"measurement_id": quantity, "quantity": quantity, "value": value, "unit": "m",
+                 "value_kind": "reported", "reference": dict(zip(("kind", "key", "status"), reference)),
+                 "basis": {"kind": "source_layout_verified", "evidence": {"layout": "test"}},
+                 "source_refs": [self.ref(run, name, quantity, file_ref)],
+                 "time_ref": {"common_run_id": run, "source_record_id": uid(name),
+                              "time_basis_id": self.common.basis_id(run, "time", clock), "kind": "sensor_sample",
+                              "status": "available", "reason": None}}
+        found.update(members)
+        return found
+
+    @staticmethod
+    def envelope(measurements=(), required=(), definitions=None, diagnostics=(), version="common.observations.v1"):
+        """The quality_json of a row that carries an envelope beside its columns."""
+        return {"common_observations": {
+            "schema_version": version, "measurements": list(measurements),
+            "control_axes": {"required_axes": list(required), "definitions": definitions or {}},
+            "diagnostics": list(diagnostics)}}
+
+    def definition(self, run, name, column, *, band=(500, 524), limits=(0, 1023), configuration="mode2",
+                   sequence=(0, None)):
+        ground = {"kind": "reference_sdk_verified", "evidence": {"sdk": "test"}}
+        unconfirmed = {"kind": "unconfirmed", "evidence": {"reason": "not verified"}}
+        return {"definition_id": "rc.v1", "unit": "raw", "minimum": limits[0], "maximum": limits[1],
+                "neutral_band": None if band is None else list(band), "direction": None,
+                "basis": {"unit": ground, "range": ground, "neutral_band": unconfirmed if band is None else ground,
+                          "direction": unconfirmed},
+                "scope": {"source_input_ref": str(uuid.UUID(bytes=INPUT_A)),
+                          "source_file_ref": str(uuid.UUID(bytes=FILE_1)), "profile_id": "test.profile",
+                          "profile_revision": "1", "configuration_key": configuration,
+                          "from_sequence": sequence[0], "until_sequence": sequence[1]},
+                "source_refs": [self.ref(run, name, column)]}
+
+    def rc(self, run, name, utc_s, stick, definitions="all", required=None, **options):
+        """A control input row. definitions: 'all' for one definition per axis, None for a row without an envelope,
+        or the definitions object itself; required names the axes the row requires (all four by default)."""
+        self.rec(run, name, "android")
+        if definitions == "all":
+            definitions = {column: self.definition(run, name, column, **options) for column in self.COLUMNS}
+        quality = None if definitions is None else self.envelope(
+            required=self.COLUMNS if required is None else required, definitions=definitions)
+        self.common.control(run, uid(name), utc_s, event_role="control_input", role="Rc", stick=stick, quality=quality)
+
+    def diagnostics(self):
+        return set(self.named(self.rows(
+            """SELECT d.origin, d.part, d.subject, d.code, d.reason, d.records, n.source_record_id
+               FROM observation_diagnostic d JOIN norm_record n ON n.record_id = d.first_record_id""")))
+
+    def test_measurements_are_kept_in_series_of_values_that_may_be_compared(self):
+        from cerberus_engine.analysis.trace import Tracer
+        c = self.common
+        air = c.run(uid("run-air"), plugin="fimi_x8_se")
+        distances = (0.0, 10.0, 148.16, 148.16, 0.0)
+        home = ("home", None, "unconfirmed")
+        for number, (utc_s, ground) in enumerate(((100.0, 1), (101.0, 0), (102.0, 0), (102.0, 0), (104.0, 1))):
+            name = f"a{number}"
+            self.rec(air, name, "aircraft")
+            items = [self.item(air, name, "distance_from_home", distances[number], reference=home),
+                     self.item(air, name, "height", float(number))]
+            if number == 2:     # the same field read against a reference the plugin supports: another series
+                items.append(self.item(air, name, "height", 2.0, measurement_id="height_takeoff",
+                                       reference=("takeoff", "takeoff-1", "supported")))
+                # and against another reference on the same grounds: the reference alone parts two series
+                items.append(self.item(air, name, "height", 50.0, measurement_id="height_msl",
+                                       reference=("msl", None, "unconfirmed")))
+                # and a height another field reports: the field alone parts two series
+                items.append(self.item(air, name, "height", 7.0, measurement_id="height_baro",
+                                       source_refs=[self.ref(air, name, "baro_alt")]))
+            if number == 4:     # a value whose time the plugin could not resolve
+                items.append(self.item(air, name, "travelled_distance", 300.0, time_ref={
+                    "common_run_id": air, "source_record_id": uid(name), "time_basis_id": None, "kind": "unknown",
+                    "status": "unavailable", "reason": "no_common_time"}))
+            c.sample(air, uid(name), utc_s, role="State", key="F", quality=self.envelope(items))
+            c.behavior(air, uid(name), on_ground=ground)
+        fields = ("acc1_x", "acc1_y", "acc1_z")
+        norm = self.item(air, "a1", "acceleration_norm", 1.02, unit="g", value_kind="derived",
+                         measurement_id="imu1.norm", reference=("sensor", "imu1", "supported"),
+                         source_refs=[self.ref(air, "a1", field) for field in fields],
+                         derivation={"algorithm": "euclidean_norm.v1", "parameters": {"components": list(fields)}})
+        c.behavior(air, uid("a1"), occurrence=1, utc_s=101.0, tracking_state="T", role="Imu",
+                   quality=self.envelope([norm]))
+        app = c.run(uid("run-app"), input_ref=INPUT_B, parse_run=2)     # another plugin and input: never one series
+        for name, utc_s, clock, value in (("p0", 100.0, "UTC", 5.0), ("p1", 101.0, "UTC", 6.0), ("k0", 101.0, "CAM", 7.0)):
+            # p1 is in another file: a home that has no key is not the home of two files
+            file_ref = FILE_2 if name == "p1" else FILE_1
+            self.rec(app, name, "android", input_ref=INPUT_B, file_ref=file_ref)
+            item = self.item(app, name, "distance_from_home", value, clock=clock, reference=home, file_ref=file_ref)
+            c.behavior(app, uid(name), utc_s=utc_s, clock=clock, flight_mode="M", role="App",
+                       quality=self.envelope([item]))
+
+        summary = self.analyse()
+
+        rows = self.named(self.rows(
+            """SELECT s.quantity, s.value_kind, s.reference_kind, s.reference_key, s.reference_status, s.time_status,
+                      s.timeline, s.clock, s.samples, s.repeated_times, s.first_value, s.last_value, s.min_value,
+                      s.max_value, x.source_record_id, f.source_type, s.source_fields
+               FROM measurement_series s JOIN norm_record x ON x.record_id = s.max_record_id
+               LEFT JOIN flight_session f ON f.session_id = s.session_id ORDER BY 1, 3, 8, 9, 11"""))
+        a_clock, b_clock, cam = f"{INPUT_A.hex()}:UTC", f"{INPUT_B.hex()}:UTC", f"{INPUT_B.hex()}:CAM"
+        self.assertEqual(rows, [
+            ("acceleration_norm", "derived", "sensor", "imu1", "supported", "available", "utc", a_clock, 1, 0, 1.02,
+             1.02, 1.02, 1.02, "a1", "aircraft", '["acc1_x","acc1_y","acc1_z"]'),
+            # the aircraft's reported distance: both 148.16 at 102.0 are kept, the first of them is the highest
+            ("distance_from_home", "reported", "home", None, "unconfirmed", "available", "utc", a_clock, 5, 1, 0.0,
+             0.0, 0.0, 148.16, "a2", "aircraft", '["distance_from_home"]'),
+            ("distance_from_home", "reported", "home", None, "unconfirmed", "available", "utc", cam, 1, 0, 7.0, 7.0,
+             7.0, 7.0, "k0", None, '["distance_from_home"]'),
+            ("distance_from_home", "reported", "home", None, "unconfirmed", "available", "utc", b_clock, 1, 0, 5.0,
+             5.0, 5.0, 5.0, "p0", None, '["distance_from_home"]'),
+            ("distance_from_home", "reported", "home", None, "unconfirmed", "available", "utc", b_clock, 1, 0, 6.0,
+             6.0, 6.0, 6.0, "p1", None, '["distance_from_home"]'),
+            ("height", "reported", "msl", None, "unconfirmed", "available", "utc", a_clock, 1, 0, 50.0, 50.0, 50.0,
+             50.0, "a2", "aircraft", '["height"]'),
+            ("height", "reported", "takeoff", "takeoff-1", "supported", "available", "utc", a_clock, 1, 0, 2.0, 2.0,
+             2.0, 2.0, "a2", "aircraft", '["height"]'),
+            ("height", "reported", "unknown", None, "unconfirmed", "available", "utc", a_clock, 1, 0, 7.0, 7.0, 7.0,
+             7.0, "a2", "aircraft", '["baro_alt"]'),
+            ("height", "reported", "unknown", None, "unconfirmed", "available", "utc", a_clock, 5, 1, 0.0, 4.0, 0.0,
+             4.0, "a4", "aircraft", '["height"]'),
+            ("travelled_distance", "reported", "unknown", None, "unconfirmed", "unavailable", None, None, 1, 0, 300.0,
+             300.0, 300.0, 300.0, "a4", "aircraft", '["travelled_distance"]')])
+        self.assertEqual(summary.measurements, {"distance_from_home": 4, "height": 4, "acceleration_norm": 1,
+                                                "travelled_distance": 1})
+        values = self.named(self.rows(
+            """SELECT n.source_record_id, v.source_table, v.occurrence, v.item, v.value, v.at
+               FROM measurement_value v JOIN norm_record n ON n.record_id = v.record_id
+               JOIN measurement_series s ON s.series_id = v.series_id
+               WHERE s.quantity = 'height' OR s.time_status <> 'available' ORDER BY 4, v.record_id"""))
+        self.assertEqual(values, [("a0", "time_position", 0, "height", 0.0, 100.0),
+                                  ("a1", "time_position", 0, "height", 1.0, 101.0),
+                                  ("a2", "time_position", 0, "height", 2.0, 102.0),
+                                  ("a3", "time_position", 0, "height", 3.0, 102.0),
+                                  ("a4", "time_position", 0, "height", 4.0, 104.0),
+                                  ("a2", "time_position", 0, "height_baro", 7.0, 102.0),
+                                  ("a2", "time_position", 0, "height_msl", 50.0, 102.0),
+                                  ("a2", "time_position", 0, "height_takeoff", 2.0, 102.0),
+                                  ("a4", "time_position", 0, "travelled_distance", 300.0, None)])
+        self.assertEqual(summary.measurement_values, 18)
+        # a reported height is no height of the record, and a value makes no event, no action and no diagnostic
+        self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE alt_m IS NOT NULL"), [(0,)])
+        self.assertEqual((summary.actions, summary.observation_diagnostics,
+                          sorted(self.rows("SELECT DISTINCT event_type FROM event"))),
+                         ({}, {}, [("state_change",)]))
+        rules = json.loads(self.rows("SELECT rule_versions FROM analysis_run")[0][0])
+        self.assertEqual((rules["observation"], rules["observation_contract"]), ("0.1.0", "common.observations.v1"))
+        ids = self.record_ids()
+        (series,) = self.rows("SELECT series_id FROM measurement_series WHERE samples = 5 AND quantity = 'height'")[0]
+        with Tracer(self.analysis, c.path, []) as tracer:
+            self.assertEqual(tracer.records_of("measurement_series", series),
+                             [("series_first", ids[uid("a0")]), ("series_last", ids[uid("a4")]),
+                              ("series_min", ids[uid("a0")]), ("series_max", ids[uid("a4")])])
+
+    def test_an_envelope_that_does_not_hold_is_not_used_in_any_part_and_is_noted(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        for name in ("r0", "r1", "r2", "r3", "r4", "r5", "r6"):
+            self.rec(run, name, "android")
+        notes = [{"code": "measurement_unavailable", "message": "Missing source measurement.", "source_refs": [],
+                  "quantity": "height"},
+                 {"code": "rc_calibration_unconfirmed", "message": "No verified calibration.",
+                  "source_refs": [self.ref(run, "r0", "rc0")], "axis": "control_aileron"},
+                 {"code": "state_semantics_unconfirmed", "message": "No verified common semantic.", "source_refs": [],
+                  "column": "tracking_state"}]
+        good = self.item(run, "r0", "distance_from_home", 12.0, reference=("home", None, "unconfirmed"))
+        c.sample(run, uid("r0"), 100.0, quality=self.envelope([good], diagnostics=notes))
+        c.sample(run, uid("r1"), 101.0, quality=self.envelope([self.item(run, "r1", "height", 1.0)],
+                                                              version="common.observations.v2"))
+        # one item that does not hold beside one that does: the envelope is not read, in no part
+        c.sample(run, uid("r2"), 102.0, quality=self.envelope([
+            self.item(run, "r2", "height", 1.0),
+            self.item(run, "r2", "distance_from_home", -1.0, reference=("home", None, "unconfirmed"))]))
+        c.sample(run, uid("r3"), 103.0, quality=self.envelope([          # the field of another record
+            self.item(run, "r3", "height", 1.0, source_refs=[self.ref(run, "r0", "height")])]))
+        missing = self.item(run, "r4", "height", 1.0)
+        missing["time_ref"]["time_basis_id"] = uid("no such basis")
+        c.sample(run, uid("r4"), 104.0, quality=self.envelope([missing]))
+        c.sample(run, uid("r5"), 105.0, quality={"common_observations": ["not", "an", "object"]})
+        # axes on a row that holds none: the measurement beside them is read
+        c.sample(run, uid("r6"), 106.0, quality=self.envelope([self.item(run, "r6", "height", 6.0)],
+                                                              required=self.COLUMNS[:1]))
+        c.behavior(run, uid("r6"), flight_mode="M", role="App")
+
+        summary = self.analyse()
+
+        self.assertEqual(self.named(self.rows("""SELECT n.source_record_id, v.item, v.value FROM measurement_value v
+                                                 JOIN norm_record n ON n.record_id = v.record_id ORDER BY v.value""")),
+                         [("r6", "height", 6.0), ("r0", "distance_from_home", 12.0)])
+        self.assertEqual(self.diagnostics(), {
+            ("producer", "measurement", "height", "measurement_unavailable", "Missing source measurement.", 1, "r0"),
+            ("producer", "control_axis", "control_aileron", "rc_calibration_unconfirmed", "No verified calibration.",
+             1, "r0"),
+            ("producer", "state_semantic", "tracking_state", "state_semantics_unconfirmed",
+             "No verified common semantic.", 1, "r0"),
+            ("engine", "envelope", None, "unsupported_version", "common.observations.v2", 1, "r1"),
+            ("engine", "envelope", None, "invalid", "Distance and acceleration norms cannot be negative", 1, "r2"),
+            ("engine", "envelope", None, "invalid", "Source reference is outside its owner", 1, "r3"),
+            ("engine", "envelope", None, "invalid", "Measurement names a missing time basis", 1, "r4"),
+            ("engine", "envelope", None, "unsupported_version", None, 1, "r5"),
+            ("engine", "control_axis", None, "misplaced", None, 1, "r6")})
+        self.assertEqual(summary.observation_diagnostics["engine/envelope/invalid"], 3)
+        # what was refused changes nothing else: the one state of the run is the one event
+        self.assertEqual((summary.events, summary.actions), ({"state_change": 1}, {}))
+
+    def test_control_input_is_read_against_the_definition_each_row_gives_for_its_axes(self):
+        from cerberus_engine.analysis.trace import Tracer
+        c = self.common
+        run = c.run(uid("run-a"))
+        self.rc(run, "rc0", 100.0, (512.0, 512.0, 512.0, 512.0))
+        self.rc(run, "rc1", 101.0, (500.0, 524.0, 512.0, 512.0))        # both ends of the band are neutral
+        self.rc(run, "rc2", 102.0, (499.0, 512.0, 512.0, 512.0))
+        self.rc(run, "rc3", 103.0, (512.0, 512.0, 2000.0, 512.0))       # outside the range the definition gives
+        self.rc(run, "rc4", 104.0, (512.0, 512.0, 512.0, None))
+        self.rc(run, "rc5", 105.0, (512.0, 512.0, 512.0, 512.0), None)  # a row without an envelope
+        self.rc(run, "rc6", 106.0, (512.0, 600.0, 512.0, 512.0), configuration="mode1")
+        open_band = {column: self.definition(run, "rc7", column, configuration="mode1") for column in self.COLUMNS}
+        open_band["control_rudder"] = self.definition(run, "rc7", "control_rudder", configuration="mode1", band=None)
+        self.rc(run, "rc7", 107.0, (512.0, 512.0, 512.0, 512.0), open_band)
+        wrong = {column: self.definition(run, "rc8", column, configuration="mode1") for column in self.COLUMNS}
+        wrong["control_aileron"] = self.definition(run, "rc8", "control_aileron", configuration="mode1", band=(0, 2000))
+        self.rc(run, "rc8", 108.0, (512.0, 512.0, 512.0, 512.0), wrong)     # a band outside its range: no envelope
+        self.rc(run, "rc9", 109.0, (512.0, 512.0, 512.0, 512.0), configuration="mode1", sequence=(0, 9))  # end excluded
+        two = {column: self.definition(run, "rcx", column) for column in self.COLUMNS[:2]}
+        self.rc(run, "rcx", 110.0, (512.0, 512.0, 900.0, 900.0), two, required=self.COLUMNS[:2])   # two axes required
+        self.rc(run, "rcy", 111.0, (512.0, 512.0, 512.0, 512.0),
+                {"control_aileron": self.definition(run, "rcy", "control_aileron")})    # four required, one defined
+        self.rc(run, "rcz", 112.0, (512.0, 512.0, 512.0, 512.0), sequence=(13, None))   # row 12 is before the start
+        self.rc(run, "rcA", 200.0, (512.0, 512.0, 512.0, 512.0))        # a second stretch, all of it neutral
+        self.rc(run, "rcB", 201.0, (510.0, 512.0, 512.0, 512.0))
+
+        summary = self.analyse()
+
+        parts = self.named(self.rows(
+            """SELECT e.source_record_id, p.part_no, f.source_record_id, u.source_record_id, p.records, p.neutral,
+                      p.non_neutral, p.unknown, p.unknown_reasons
+               FROM control_input_part p JOIN event v ON v.event_id = p.event_id
+               JOIN norm_record e ON e.record_id = v.record_id JOIN norm_record f ON f.record_id = p.record_id
+               JOIN norm_record u ON u.record_id = p.until_record_id ORDER BY v.event_id, 2"""))
+        self.assertEqual(parts, [
+            ("rc0", 0, "rc0", "rc4", 5, 2, 1, 2, '{"no_value":1,"out_of_range":1}'),
+            ("rc0", 1, "rc5", "rc5", 1, 0, 0, 1, '{"no_definition":1}'),
+            ("rc0", 2, "rc6", "rc6", 1, 0, 1, 0, "{}"),                     # another configuration: another definition
+            ("rc0", 3, "rc7", "rc7", 1, 0, 0, 1, '{"unconfirmed":1}'),     # the rudder's band is not confirmed
+            ("rc0", 4, "rc8", "rc9", 2, 0, 0, 2, '{"refused":2}'),
+            ("rc0", 5, "rcx", "rcx", 1, 1, 0, 0, "{}"),                     # read from the two axes it requires
+            ("rc0", 6, "rcy", "rcy", 1, 0, 0, 1, '{"no_definition":1}'),
+            ("rc0", 7, "rcz", "rcz", 1, 0, 0, 1, '{"refused":1}'),
+            ("rcA", 0, "rcA", "rcB", 2, 2, 0, 0, "{}")])
+        by_axis = """SELECT a.axis, d.definition_id, d.neutral_low, d.neutral_high, a.neutral, a.non_neutral, a.unknown,
+                            a.unknown_reasons
+                     FROM control_input_part_axis a JOIN control_input_part p ON p.part_id = a.part_id
+                     JOIN norm_record n ON n.record_id = p.record_id
+                     LEFT JOIN control_axis_definition d ON d.definition_ref = a.definition_ref
+                     WHERE n.source_record_id = ? ORDER BY 1"""
+        self.assertEqual(self.rows(by_axis, uid("rc0")), [
+            ("aileron", "rc.v1", 500.0, 524.0, 4, 1, 0, "{}"), ("elevator", "rc.v1", 500.0, 524.0, 5, 0, 0, "{}"),
+            ("rudder", "rc.v1", 500.0, 524.0, 4, 0, 1, '{"no_value":1}'),
+            ("throttle", "rc.v1", 500.0, 524.0, 4, 0, 1, '{"out_of_range":1}')])
+        self.assertEqual(self.rows(by_axis, uid("rcx")), [
+            ("aileron", "rc.v1", 500.0, 524.0, 1, 0, 0, "{}"), ("elevator", "rc.v1", 500.0, 524.0, 1, 0, 0, "{}"),
+            ("rudder", None, None, None, 0, 0, 1, '{"not_required":1}'),
+            ("throttle", None, None, None, 0, 0, 1, '{"not_required":1}')])
+        axes = self.named(self.rows(
+            """SELECT n.source_record_id, a.axis, a.records, a.neutral, a.non_neutral, a.unknown, a.activity
+               FROM control_input_axis a JOIN event e ON e.event_id = a.event_id
+               JOIN norm_record n ON n.record_id = e.record_id ORDER BY e.event_id, 2"""))
+        self.assertEqual(axes, [
+            ("rc0", "aileron", 13, 8, 1, 4, "non_neutral"), ("rc0", "elevator", 13, 7, 1, 5, "non_neutral"),
+            ("rc0", "rudder", 12, 5, 0, 7, "undetermined"), ("rc0", "throttle", 13, 6, 0, 7, "undetermined"),
+            ("rcA", "aileron", 2, 2, 0, 0, "neutral"), ("rcA", "elevator", 2, 2, 0, 0, "neutral"),
+            ("rcA", "rudder", 2, 2, 0, 0, "neutral"), ("rcA", "throttle", 2, 2, 0, 0, "neutral")])
+        definitions = self.rows("""SELECT axis, json_extract(scope, '$.configuration_key'), neutral_low, records
+                                   FROM control_axis_definition ORDER BY 1, 2, 3""")
+        self.assertEqual(definitions, [
+            ("aileron", "mode1", 500.0, 2), ("aileron", "mode2", 500.0, 9), ("elevator", "mode1", 500.0, 2),
+            ("elevator", "mode2", 500.0, 8), ("rudder", "mode1", None, 1), ("rudder", "mode1", 500.0, 1),
+            ("rudder", "mode2", 500.0, 7), ("throttle", "mode1", 500.0, 2), ("throttle", "mode2", 500.0, 7)])
+        self.assertEqual(self.diagnostics(), {
+            ("engine", "envelope", None, "invalid", "Neutral band is outside the control range", 1, "rc8"),
+            *(("engine", "control_axis", column, "out_of_scope", None, 2, "rc9") for column in self.COLUMNS)})
+        # the samples add up, and the stretches, their events and the missing actions are those of a run without
+        # definitions
+        self.assertEqual((summary.control_samples, summary.events, summary.actions, summary.axis_definitions),
+                         ({"neutral": 5, "non_neutral": 2, "unknown": 8}, {"control_input": 2}, {}, 9))
+        ids = self.record_ids()
+        (part,) = self.rows("SELECT part_id FROM control_input_part WHERE records = 5")[0]
+        with Tracer(self.analysis, c.path, []) as tracer:
+            self.assertEqual(tracer.records_of("control_input_part", part),
+                             [("part_first", ids[uid("rc0")]), ("part_last", ids[uid("rc4")])])
+
+    def test_a_semantic_key_is_the_common_meaning_of_a_code_and_changes_no_other_reading(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        self.flight(run, "android", ("p0", "p1", "p2", "p3"), (100.0, 101.0, 103.0, 104.0), input_ref=INPUT_A, key="F")
+
+        def stated(name, utc_s, column, code, **members):
+            entry = EventActionTest.meaning(code, **members)
+            c.record(run, name, "android")
+            c.behavior(run, name, utc_s=utc_s, role="App", quality={column: {"context": {"code_meaning": entry}}},
+                       **{column: str(code)})
+
+        proof = {"sha256": "ab"}
+        stated("s1", 101.2, "flight_mode", 11, evidence=proof, semantic_version=1, semantic_key="flight.mode.follow")
+        stated("s2", 101.4, "flight_mode", 12, evidence=proof, semantic_version=2, semantic_key="flight.mode.follow")
+        stated("s3", 101.6, "flight_mode", 13, evidence=proof, semantic_version=1, semantic_key="flight.mode.sport")
+        stated("s4", 101.8, "flight_mode", 14, semantic_version=1, semantic_key="flight.mode.return")   # no evidence
+        stated("t1", 102.0, "tracking_state", 3, evidence=proof, semantic_version=1,
+               semantic_key="tracking.target_absent")
+        stated("t3", 102.4, "tracking_state", 20, evidence=proof)       # a codebook label and no common meaning
+        stated("t4", 102.6, "tracking_state", 5, evidence=proof, basis="guess", semantic_version=1,
+               semantic_key="tracking.enabled")
+        # the source reports landed while on_ground says in the air: the key is a report and makes no boundary
+        stated("f1", 102.8, "flight_state", 9, evidence=proof, semantic_version=1, semantic_key="flight.phase.landed")
+        self.rc(run, "rc1", 102.9, (512.0, 512.0, 512.0, 512.0))
+
+        summary = self.analyse()
+
+        found = self.rows("""SELECT n.source_record_id, i.semantic_key, e.meaning, e.reference IS NOT NULL
+                             FROM state_interval i JOIN event e ON e.event_id = i.event_id
+                             JOIN norm_record n ON n.record_id = e.record_id
+                             WHERE e.state_item <> 'on_ground' ORDER BY 1""")
+        self.assertEqual(found, [
+            ("f1", "flight.phase.landed", "unknown", 1), ("s1", "flight.mode.follow", "unknown", 1),
+            ("s2", None, "unknown", 1), ("s3", None, "unknown", 1), ("s4", None, "unknown", 1),
+            ("t1", "tracking.target_absent", "unknown", 1), ("t3", None, "unknown", 1), ("t4", None, "unknown", 0)])
+        self.assertEqual(self.diagnostics(), {
+            ("engine", "state_semantic", "flight_mode", "unsupported_version", None, 1, "s2"),
+            ("engine", "state_semantic", "flight_mode", "invalid", None, 2, "s3")})
+        self.assertEqual(summary.semantics, 3)
+        boundary = json.loads(self.rows("SELECT boundary FROM flight_session")[0][0])
+        ids = self.record_ids()
+        self.assertEqual({(entry["kind"], entry["record_id"]) for entry in boundary if entry["kind"] in ("takeoff", "landing")},
+                         {("takeoff", ids["p1"]), ("landing", ids["p3"])})
+        details = dict(self.named(self.rows(
+            """SELECT n.source_record_id, f.reading || ' ' || f.detail FROM session_flow f
+               JOIN norm_record n ON n.record_id = f.record_id WHERE f.detail IS NOT NULL AND f.kind = 'event'""")))
+        self.assertEqual(details, {
+            "s1": 'reference {"semantic_key":"flight.mode.follow"}',
+            "f1": 'reference {"semantic_key":"flight.phase.landed"}',
+            "t1": 'reference {"semantic_key":"tracking.target_absent"}',
+            "rc1": 'unknown {"neutral":1,"non_neutral":0,"parts":1,"samples":1,"unknown":0}'})
+        self.assertEqual(summary.actions, {})
+
+    def test_an_analysis_db_of_schema_6_keeps_its_axis_rows(self):
+        db = sqlite3.connect(self.analysis, isolation_level=None)
+        for script in sorted((REPO / "database/analysis/migrations").glob("000[1-6]_*.sql")):
+            db.executescript(script.read_text(encoding="utf-8"))
+        db.execute("INSERT INTO analysis_run (started_utc_s, status, scope, engine_version, rule_versions, "
+                   "common_db_sha256) VALUES (1.0, 'done', '{}', '0.8.0', '{}', ?)", ("b" * 64,))
+        db.execute("INSERT INTO norm_record (analysis_run_id, source_record_id, utc_s, time_status) "
+                   "VALUES (1, 'old', 5.0, 'confirmed')")
+        db.execute("INSERT INTO event (record_id, event_type, meaning) VALUES (1, 'control_input', 'unknown')")
+        db.execute("INSERT INTO control_input_axis VALUES (1, 'aileron', 3, 0, 1.0, 2.0, 1.0, 2.0, 2, 1, 'undetermined')")
+        db.close()
+        self.common.run("run-a")
+
+        self.analyse(previous_run_id=1)
+
+        self.assertEqual(self.rows("PRAGMA user_version"), [(7,)])
+        self.assertEqual(self.rows("SELECT * FROM control_input_axis"),
+                         [(1, "aileron", 3, 0, 1.0, 2.0, 1.0, 2.0, 2, 1, 0, 0, 3, "undetermined")])
+        with self.assertRaises(sqlite3.IntegrityError):         # the trigger was made again with the table
+            db = sqlite3.connect(self.analysis)
+            try:
+                db.execute("INSERT INTO event (record_id, event_type, meaning) VALUES (1, 'warning', 'unknown')")
+                db.execute("INSERT INTO control_input_axis VALUES (2, 'aileron', 1, 0, 1.0, 1.0, 1.0, 1.0, 1, 0, 0, 0, 1, "
+                           "'undetermined')")
+            finally:
+                db.close()
+
+    def test_the_engine_reads_the_contract_the_producers_validate_with(self):
+        from cerberus_engine.analysis import contract, observations
+        self.assertEqual(contract.PATH, REPO / "contracts/common/observations_v1.py")
+        self.assertEqual((observations.CONTRACT, observations.KEY), ("common.observations.v1", "common_observations"))
+        self.assertEqual(observations.COLUMNS, contract.v1.AXES)      # an axis is named by its COMMON column
 
 
 class EvidenceFixture:

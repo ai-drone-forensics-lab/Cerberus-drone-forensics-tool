@@ -23,13 +23,16 @@ from .common_db import CommonDb
 from .errors import AnalysisError
 from .position import NOT_OWN_POSITION
 
-# 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions, 6: state intervals and flows
-ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5, 6)
+# 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions, 6: state intervals and flows,
+# 7: common observations
+ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5, 6, 7)
 EVIDENCE_SCHEMA_VERSIONS = (1,)
 ROW_KEYS = {"norm_record": "record_id", "identity": "identity_id", "event": "event_id", "action": "action_id",
             "flight_session": "session_id", "session_link": "link_id", "time_basis": "basis_id",
             "warning_interval": "interval_id", "warning_condition": "condition_id",
-            "state_interval": "event_id", "session_flow": "flow_id"}
+            "state_interval": "event_id", "session_flow": "flow_id", "measurement_series": "series_id",
+            "control_input_part": "part_id", "control_axis_definition": "definition_ref",
+            "observation_diagnostic": "diagnostic_id"}
 
 
 def _read_only(path: Path, label: str, versions: tuple[int, ...]) -> sqlite3.Connection:
@@ -185,6 +188,13 @@ class Tracer:
             return roles
         if table == "session_flow":         # the first and the last record of a flow item (issue #167)
             return [("flow_first", found["record_id"]), ("flow_last", found["until_record_id"])]
+        if table == "measurement_series":   # its first and last value and where the extremes were recorded (#171)
+            return [(role, found[f"{role[7:]}_record_id"])
+                    for role in ("series_first", "series_last", "series_min", "series_max")]
+        if table == "control_input_part":
+            return [("part_first", found["record_id"]), ("part_last", found["until_record_id"])]
+        if table in ("control_axis_definition", "observation_diagnostic"):      # the rows that carry it
+            return [("first_carrier", found["first_record_id"]), ("last_carrier", found["last_record_id"])]
         return [("basis", record_id) for record_id in _json(found["basis_records"]) or []]    # time_basis
 
     def trace(self, record_id: int) -> dict:
