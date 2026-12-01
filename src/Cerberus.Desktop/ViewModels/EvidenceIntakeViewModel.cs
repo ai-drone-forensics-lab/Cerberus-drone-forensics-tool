@@ -30,7 +30,10 @@ public sealed class EvidenceSource(string key, string label) : ObservableObject
 
 // A desktop-only selection snapshot; this is not an engine API contract.
 public sealed record EvidenceIntakeSelection(string Manufacturer, string Model,
-    IReadOnlyDictionary<string, string> SourceFolders, IReadOnlyList<string> FlightRecords, string WorkspaceParent);
+    IReadOnlyDictionary<string, string> SourceFolders, IReadOnlyList<string> FlightRecords, string WorkspaceParent)
+{
+    public IReadOnlyDictionary<string,string> DjiKeyMemos { get; init; } = new Dictionary<string,string>();
+}
 
 public sealed class EvidenceIntakeViewModel : ObservableObject
 {
@@ -54,6 +57,15 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
             flightRecords = paths;
             Changed(nameof(FlightRecordCaption)); UpdateSummary();
         });
+        PickKeyMemo = new(p =>
+        {
+            var platform = Convert.ToString(p);
+            if (!IsDji || platform is not ("android" or "ios")) return;
+            var file = dialogs.PickKeyMemo(platform == "android" ? "Android" : "iOS");
+            if (file is null) return;
+            keyMemos[platform] = file; PreparedSelection = null;
+            Changed(nameof(AndroidKeyCaption)); Changed(nameof(IosKeyCaption));
+        });
         Demo = new(_ => DemoRequested?.Invoke());
     }
 
@@ -65,6 +77,10 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     private ManufacturerOption? manufacturer;
     private string selectedModel = "기종 선택", notice = "", workspacePath = "";
     private string[] flightRecords = [];
+    private readonly Dictionary<string,string> keyMemos = new();
+    public string AndroidKeyCaption => keyMemos.TryGetValue("android", out var file) ? "Android · " + Path.GetFileName(file) : "Android 키/IV 메모 선택";
+    public string IosKeyCaption => keyMemos.TryGetValue("ios", out var file) ? "iOS · " + Path.GetFileName(file) : "iOS 키/IV 메모 선택";
+    public RelayCommand PickKeyMemo { get; }
     private int step;
     public int Step { get => step; set { if (Set(ref step, value)) { Changed(nameof(IsPluginStep)); Changed(nameof(IsSourceStep)); Changed(nameof(IsWorkspaceStep)); Changed(nameof(NextLabel)); } } }
     public bool IsPluginStep => Step == 0;
@@ -103,7 +119,8 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         Models.Clear(); Models.Add("기종 선택");
         foreach (var model in option.Models) Models.Add(model);
         SelectedModel = "기종 선택";
-        if (!IsDji) flightRecords = [];
+        if (!IsDji) { flightRecords = []; keyMemos.Clear(); }
+        Changed(nameof(AndroidKeyCaption)); Changed(nameof(IosKeyCaption));
         PreparedSelection = null;
         Notice = SelectedModel != "기종 선택" && !SupportsNewAnalysis ? UnsupportedNotice : "";
         Changed(nameof(HasManufacturer)); Changed(nameof(IsDji)); Changed(nameof(FlightRecordCaption));
@@ -132,7 +149,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         if (!SupportsNewAnalysis) { Step = 0; Notice = UnsupportedNotice; return; }
         PreparedSelection = new(manufacturer!.Name, SelectedModel,
             Sources.Where(s => s.HasPath).ToDictionary(s => s.Key, s => s.Path!),
-            IsDji ? flightRecords.ToArray() : [], WorkspacePath);
+            IsDji ? flightRecords.ToArray() : [], WorkspacePath) { DjiKeyMemos = new Dictionary<string,string>(keyMemos) };
         Notice = "등록 준비 완료 · 엔진 연결 대기";
         SelectionPrepared?.Invoke(PreparedSelection);
     }

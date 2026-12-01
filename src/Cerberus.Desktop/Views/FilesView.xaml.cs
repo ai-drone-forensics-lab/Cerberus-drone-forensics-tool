@@ -17,6 +17,7 @@ public partial class FilesView : UserControl
     private readonly ObservableCollection<EvidenceNode> tabs = [];
     private EvidenceNode? folder, selected;
     private string mode = "표 보기";
+    private EvidencePreviewCapabilities capabilities = EvidencePreviewCapabilities.None;
     private int page, generation;
     private bool hasNext, updating;
     private string locator = "";
@@ -28,12 +29,13 @@ public partial class FilesView : UserControl
     public FilesView(EvidenceWorkspace workspace)
     {
         this.workspace = workspace; InitializeComponent(); Tree.ItemsSource = workspace.Roots; FileTabs.ItemsSource = tabs;
+        UpdateModes();
         Media.MediaFailed += (_, e) => Notice.Text = "이 미디어 형식을 재생할 수 없습니다: " + e.ErrorException.Message;
     }
     public void Reset()
     {
         generation++; searchCancellation?.Cancel(); Media.Stop(); Media.Source = null;
-        tabs.Clear(); states.Clear(); selected = folder = null; Raw.Clear(); Rows.ItemsSource = null; Picture.Source = null; Info.Text = "";
+        tabs.Clear(); states.Clear(); selected = folder = null; capabilities = EvidencePreviewCapabilities.None; UpdateModes(); Raw.Clear(); Rows.ItemsSource = null; Picture.Source = null; Info.Text = "";
         Search.Clear(); Listing.ItemsSource = workspace.Roots;
         Notice.Text = workspace.Warning;
         EmptyEvidence.Visibility = !workspace.IsDemo && workspace.Roots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -97,13 +99,20 @@ public partial class FilesView : UserControl
         var existing = tabs.FirstOrDefault(n => n.Path == node.Path);
         if (existing is null) tabs.Add(node); else node = existing;
         updating = true; FileTabs.SelectedItem = node; updating = false;
-        selected = node; page = 0; mode = node.Type is "DB" or "SQLITE" or "SQLITE3" or "CSV" or "TSV" ? "표 보기" : "원문 보기";
+        selected = node; page = 0; Raw.Clear(); Rows.ItemsSource = null; Picture.Source = null; Media.Stop(); Media.Source = null;
+        capabilities = EvidencePreviewCapabilities.None; UpdateModes();
+        var probe = ++generation;
+        try { var supported = await Task.Run(() => EvidencePreviewCapabilities.Inspect(workspace,node)); if (probe != generation) return; capabilities = supported; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { if (probe != generation) return; Notice.Text = error.Message; UpdateModes(); return; }
+        mode = capabilities.DefaultMode;
         locator = location; requestedRow = null; requestedTable = null;
         if (location.Length == 0 && states.TryGetValue(node.Path, out var saved)) { mode = saved.Mode; page = saved.Page; requestedTable = saved.Table; locator = saved.Locator; }
         var dbLocation = Regex.Match(location, "^(.+) · rowid ([0-9]+)(?: ·|$)");
         if (dbLocation.Success) { requestedTable = dbLocation.Groups[1].Value; requestedRow = long.Parse(dbLocation.Groups[2].Value); }
-        if (location.StartsWith("line ")) mode = "원문 보기";
+        if (location.StartsWith("line ") && capabilities.Raw) mode = "원문 보기";
         else if (Regex.Match(location, "(?:^| · )byte ([0-9]+)") is { Success:true } offset) { mode="HEX"; page=checked((int)(long.Parse(offset.Groups[1].Value)/512)); }
+        if (!capabilities.Supports(mode)) { mode = capabilities.DefaultMode; page = 0; }
+        UpdateModes();
         updating = true; Tables.ItemsSource = null; updating = false;
         await RefreshPreview();
     }
@@ -112,9 +121,24 @@ public partial class FilesView : UserControl
     private void CloseTab(object sender, RoutedEventArgs e)
     {
         e.Handled = true; if (((Button)sender).Tag is not EvidenceNode node) return;
-        states.Remove(node.Path); tabs.Remove(node); if (tabs.Count == 0) { generation++; selected = null; Raw.Clear(); Rows.ItemsSource = null; Info.Text = ""; Picture.Source = null; Media.Stop(); Media.Source = null; }
+        states.Remove(node.Path); tabs.Remove(node); if (tabs.Count == 0) { generation++; selected = null; capabilities = EvidencePreviewCapabilities.None; UpdateModes(); Raw.Clear(); Rows.ItemsSource = null; Info.Text = ""; Picture.Source = null; Media.Stop(); Media.Source = null; }
     }
-    private async void ModeClick(object sender, RoutedEventArgs e) { mode = (string)((FrameworkElement)sender).Tag; page = 0; await RefreshPreview(); }
+    private async void ModeClick(object sender, RoutedEventArgs e)
+    {
+        var requested = (string)((FrameworkElement)sender).Tag;
+        if (selected is null || !capabilities.Supports(requested)) { UpdateModes(); return; }
+        mode = requested; page = 0; await RefreshPreview();
+    }
+    private void UpdateModes()
+    {
+        foreach (var button in ViewModes.Children.OfType<RadioButton>())
+        {
+            var requested = Convert.ToString(button.Tag)!;
+            button.IsEnabled = selected is not null && capabilities.Supports(requested);
+            button.IsChecked = button.IsEnabled && requested == mode;
+            button.ToolTip = button.IsEnabled ? null : selected is null ? "파일을 선택하세요." : "이 파일에서 지원하지 않는 보기입니다.";
+        }
+    }
     private async void PreviousPage(object sender, RoutedEventArgs e) { if (page > 0) { page--; await RefreshPreview(); } }
     private async void NextPage(object sender, RoutedEventArgs e) { if (hasNext) { page++; await RefreshPreview(); } }
     private async void TableChanged(object sender, SelectionChangedEventArgs e) { if (!updating) { page = 0; await RefreshPreview(); } }
@@ -122,25 +146,29 @@ public partial class FilesView : UserControl
     private async Task RefreshPreview()
     {
         if (selected is not { } node) return;
-        foreach (var toggle in ViewModes.Children.OfType<RadioButton>()) toggle.IsChecked = Convert.ToString(toggle.Tag) == mode;
+        if (!capabilities.Supports(mode)) mode = capabilities.DefaultMode;
+        UpdateModes();
         var token = ++generation; var selectedTable = requestedTable ?? Tables.SelectedItem as string; var rowId = requestedRow; requestedRow = null; requestedTable = null;
+        Raw.FontFamily = mode == "HEX" ? new System.Windows.Media.FontFamily("Consolas") : (System.Windows.Media.FontFamily)FindResource("BodyFont");
         Raw.Visibility = Visibility.Visible; Rows.Visibility = Picture.Visibility = Media.Visibility = Visibility.Collapsed; Media.Stop();
         Info.Text = $"{node.Name}\n\n경로\n{node.Path}\n\n유형  {node.Type}\n크기  {node.Size}\n\n생성 시각 (UTC)\n{node.Created}\n수정 시각 (UTC)\n{node.Modified}";
         if (mode == "파일 정보") { Raw.Text = Info.Text; return; }
         try
         {
-            if (mode != "HEX" && node.Type is "PNG" or "JPG" or "JPEG" or "BMP" or "GIF" && node.FullPath is not null)
+            if (capabilities.Media && mode == "미리보기" && node.Type is "PNG" or "JPG" or "JPEG" or "BMP" or "GIF" && node.FullPath is not null)
             {
                 using var stream = workspace.Open(node); var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit(); image.Freeze();
                 Picture.Source = image; Picture.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed; return;
             }
-            if (mode != "HEX" && node.Type is "MP4" or "MOV" or "MP3" or "WAV" or "M4A" && node.FullPath is not null)
+            if (capabilities.Media && mode == "미리보기" && node.Type is "MP4" or "MOV" or "MP3" or "WAV" or "M4A" && node.FullPath is not null)
             { Media.Source = new Uri(node.FullPath); Media.Visibility = Visibility.Visible; Raw.Visibility = Visibility.Collapsed; Notice.Text = "미디어: 더블 클릭으로 재생·일시정지"; Media.MouseLeftButtonDown -= MediaClick; Media.MouseLeftButtonDown += MediaClick; return; }
             var requestedPage = page; var requestedMode = mode;
             var lineLocation = Regex.Match(locator, "^line ([0-9]+)(?:[^0-9]|$)");
             long? targetLine = requestedPage == 0 && lineLocation.Success ? long.Parse(lineLocation.Groups[1].Value) : null;
             var result = await Task.Run(() => EvidenceReader.Read(workspace, node, requestedMode, requestedPage, selectedTable, rowId, targetLine));
             if (token != generation) return;
+            if (requestedMode == "표 보기" && (result.Table is null || result.Table.Columns.Count == 0))
+            { capabilities = capabilities with { Table = false }; mode = capabilities.DefaultMode; await RefreshPreview(); return; }
             Raw.Text = result.Text; Notice.Text = result.Table is not null ? result.Text : workspace.IsDemo ? "예시 기록 · 실제 증거 아님" : "읽기 전용";
             if (result.PageIndex >= 0) page = result.PageIndex;
             hasNext = result.HasNext; PageLabel.Text = $"{page + 1} 페이지";
@@ -165,7 +193,11 @@ public partial class FilesView : UserControl
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or System.NotSupportedException or System.FormatException or Microsoft.VisualBasic.FileIO.MalformedLineException)
-        { if (token == generation) { Raw.Text = "내용을 표시할 수 없습니다.\n" + ex.Message; Notice.Text = "원본 파일은 변경하지 않았습니다."; } }
+        {
+            if (token != generation) return;
+            if (mode == "표 보기") { capabilities = capabilities with { Table = false }; mode = capabilities.DefaultMode; await RefreshPreview(); return; }
+            Raw.Text = "내용을 표시할 수 없습니다.\n" + ex.Message; Notice.Text = "원본 파일은 변경하지 않았습니다.";
+        }
     }
     private bool playing;
     private void MediaClick(object sender, MouseButtonEventArgs e) { if (playing) Media.Pause(); else Media.Play(); playing = !playing; }

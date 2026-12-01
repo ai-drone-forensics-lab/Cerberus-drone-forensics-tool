@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.IO;
 using Cerberus.EngineClient;
 using Cerberus.Desktop.Services;
@@ -6,9 +6,9 @@ using Cerberus.Desktop.Infrastructure;
 
 namespace Cerberus.Desktop.ViewModels;
 
-public sealed record DashboardSource(string Key, string Label, int? Count, double Share)
+public sealed record DashboardSource(string Key, string Label, long? Count, double Share, bool Complete = true)
 {
-    public string CountLabel => Count is int count ? $"{count} 개 파일" : "집계 대기";
+    public string CountLabel => Count is long count ? $"{count:N0} 개 파일" + (Complete ? "" : " 이상") : "집계 대기";
 }
 public sealed record DashboardFile(string Source, string Name, string Path);
 
@@ -33,8 +33,8 @@ public sealed class DashboardViewModel : ObservableObject
     public string FlightCount => HasResults ? SelectedFlight is { } flight ? flight.Source + " · 관측 기록" : "좌표 표본 없음" : IsDemo ? "1회 비행 확인" : "분석 대기";
     public string AltitudeBasis => HasResults ? SelectedFlight?.HeightBasis ?? "고도 기준 미확정" : IsDemo ? "이륙 지점 기준" : "위치 기록 대기";
     public string FlightRange => Result is not null ? SelectedFlight is { } f ? $"{f.Date}   {f.StartTime} — {f.EndTime}" : "선택 가능한 위치 기록이 없습니다." : IsDemo ? "14:05:12 — 14:19:47" : "비행 기록이 연결되면 표시됩니다.";
-    public string FileCount => Result is { } r ? r.Sources.Count == 0 ? "—" : $"{r.Sources.Sum(s => s.Count):N0}" : IsDemo ? "8" : "—";
-    public string FileUnit => Result is { Sources.Count: 0 } ? (Files.Count > 0 ? "증거 폴더 연결 · 파일 집계 없음" : "분석 DB만 열림 · 증거 폴더 미등록") : HasResults || IsDemo ? "개 파일" : "파일 집계 대기";
+    public string FileCount => HasResults ? Sources.Count == 0 ? "—" : $"{Sources.Sum(s => s.Count ?? 0):N0}" + (Sources.Any(s => !s.Complete || s.Count is null) ? "+" : "") : IsDemo ? "8" : "—";
+    public string FileUnit => HasResults && Sources.Count == 0 ? "분석 DB만 열림 · 증거 폴더 미등록" : HasResults && Sources.Any(s => !s.Complete) ? "개 파일 · 일부 접근 불가" : HasResults || IsDemo ? "개 파일" : "파일 집계 대기";
     public string ModeHint => Result is { } r ? r.Partial ? "일부 처리 결과" : "분석 완료" : IsDemo ? "예시 데이터" : "등록 경로 · 엔진 연결 대기";
     public string SelectedSource { get; private set; } = "";
     public ObservableCollection<DashboardSource> Sources { get; } = [];
@@ -90,16 +90,18 @@ public sealed class DashboardViewModel : ObservableObject
         }
         Refresh();
     }
-    public void ShowResult(EvidenceIntakeSelection selection, DesktopRunResult result, CasePresentation? presentation = null)
+    public void ShowResult(EvidenceIntakeSelection selection, DesktopRunResult result, CasePresentation? presentation = null, IReadOnlyList<EvidenceFileCount>? folderCounts = null)
     {
         ShowLocal(selection); Result = result; VerdictSummary = AnalysisResultReader.VerdictSummary(result);
         Presentation = presentation ?? new CasePresentation(result); if (presentation is null) Presentation.LoadFlights();
         SelectedFlight = Presentation.Flights.FirstOrDefault(f => f.SessionId == Presentation.DefaultSession) ?? Presentation.Flights.FirstOrDefault();
         CaseId = result.Sources.Count == 0 ? "외부 분석 결과" : "사건 분석"; Period = AnalysisResultReader.Period(result);
         Sources.Clear();
-        var total = result.Sources.Sum(s => s.Count);
-        foreach (var source in result.Sources)
-            Sources.Add(new(source.Key, source.Key switch { "aircraft" => "기체", "android" => "Android", "ios" => "iOS", _ => source.Key }, checked((int)source.Count), total == 0 ? 0 : (double)source.Count / total));
+        var counts = result.Sources.GroupBy(s => s.Key).ToDictionary(g => g.Key, g => new EvidenceFileCount(g.Key,g.Sum(s => s.Count),true));
+        foreach (var count in folderCounts ?? EvidenceFileInventory.Count(selection)) counts[count.Key] = count;
+        var total = counts.Values.Sum(s => s.Count);
+        foreach (var count in counts.Values)
+            Sources.Add(new(count.Key, count.Key switch { "aircraft" => "기체", "android" => "Android", "ios" => "iOS", "flightrecord" => "DJI FlightRecord", _ => count.Key }, count.Count, total == 0 ? 0 : (double)count.Count / total, count.Complete));
         Refresh();
     }
     public void SelectFlight(string id)

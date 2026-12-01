@@ -35,17 +35,40 @@ public sealed class AnalysisProgressViewModel : ObservableObject
     public bool HasError => Error.Length > 0;
     public string Count { get => count; private set => Set(ref count, value); }
     public string Elapsed { get => elapsed; private set => Set(ref elapsed, value); }
-    public bool Running { get => running; private set => Set(ref running, value); }
+    public bool Running { get => running; private set { Set(ref running, value); Changed(nameof(CanStop)); System.Windows.Input.CommandManager.InvalidateRequerySuggested(); } }
     public bool CanReturn { get => canReturn; private set { if (Set(ref canReturn, value)) System.Windows.Input.CommandManager.InvalidateRequerySuggested(); } }
     public bool Indeterminate => Running && percentage is null;
     public double Percentage => percentage ?? 0;
     public string ProgressLabel => percentage is { } p ? $"현재 단계 {p:0}%" : Running ? "처리 중" : "대기";
+    private bool stopAllowed, stopping;
+    public bool CanStop => Running && stopAllowed && !stopping;
+    public event Action? StopRequested;
+    public RelayCommand Stop { get; }
+    public void AllowStop() { stopAllowed = true; Changed(nameof(CanStop)); }
+    public void RequestStop()
+    {
+        if (!CanStop) return;
+        stopping = true; Detail = "분석 중지 중 · 엔진 종료 대기";
+        Changed(nameof(CanStop)); System.Windows.Input.CommandManager.InvalidateRequerySuggested(); StopRequested?.Invoke();
+    }
+    public void Cancelled()
+    {
+        if (terminal) return;
+        terminal = true; clock.Stop(); Running = false; CanReturn = true;
+        if (current >= 0) Steps[current].State = "중지";
+        Title = "분석 중지"; Detail = "분석을 중지했습니다. 생성된 작업 파일은 보존됩니다.";
+        Error = ""; SetProgress(null); Tick();
+    }
     public event Action? ReturnRequested;
     public RelayCommand Return { get; }
-    public AnalysisProgressViewModel() => Return = new(_ => ReturnRequested?.Invoke(), _ => CanReturn);
+    public AnalysisProgressViewModel()
+    {
+        Return = new(_ => ReturnRequested?.Invoke(), _ => CanReturn);
+        Stop = new(_ => RequestStop(), _ => CanStop);
+    }
     public void Prepare(EvidenceIntakeSelection selection)
     {
-        clock.Reset(); current = -1; terminal = false; Running = false; CanReturn = true;
+        stopAllowed = stopping = false; Changed(nameof(CanStop)); clock.Reset(); current = -1; terminal = false; Running = false; CanReturn = true;
         foreach (var step in Steps) step.State = "대기";
         Title = "분석 준비";
         Context = $"{selection.Manufacturer} {selection.Model} · 입력 폴더 {selection.SourceFolders.Count}개";
@@ -61,7 +84,7 @@ public sealed class AnalysisProgressViewModel : ObservableObject
     }
     public void Report(AnalysisStage stage, string detail, long? processed = null, long? total = null)
     {
-        if (terminal) return;
+        if (terminal || stopping) return;
         var index = Steps.ToList().FindIndex(s => s.Stage == stage);
         if (index < 0) throw new ArgumentOutOfRangeException(nameof(stage));
         if (index < current) return;

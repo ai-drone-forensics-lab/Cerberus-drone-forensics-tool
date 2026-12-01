@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.IO;
 using System.Text.Json;
 using Cerberus.EngineClient;
@@ -34,6 +34,7 @@ public partial class MainWindow : Window
         Dashboard.DataContext = dashboard;
         intake.DemoRequested += () => { workspace.Configure(true); dashboard.ShowDemo(); ResetViews(); ShowDashboard(); };
         ProgressScreen.DataContext = progress;
+        progress.StopRequested += () => analysisCancellation?.Cancel();
         progress.ReturnRequested += () => { ProgressHost.Visibility = Visibility.Collapsed; DemoArrow.Visibility = Visibility.Visible; Title = "CERBERUS · 증거 등록"; };
         intake.SelectionPrepared += selection => CurrentAnalysisTask = StartAnalysis(selection);
         if (Environment.GetCommandLineArgs().Contains("--preview-progress"))
@@ -70,9 +71,9 @@ public partial class MainWindow : Window
             AlignBackdrop();
             var arguments = Environment.GetCommandLineArgs();
             var index = Array.IndexOf(arguments, "--open-result");
-            if (index >= 0 && index + 1 < arguments.Length) CurrentAnalysisTask = OpenCompletedResult(arguments[index + 1]);
+            if (index >= 0 && index + 1 < arguments.Length) CurrentAnalysisTask = OpenResultAsync(arguments[index + 1]);
             var external = Array.IndexOf(arguments, "--open-analysis");
-            if (external >= 0 && external + 1 < arguments.Length) CurrentAnalysisTask = OpenExternalAnalysis(arguments[external + 1]);
+            if (external >= 0 && external + 1 < arguments.Length) CurrentAnalysisTask = OpenResultAsync(arguments[external + 1]);
         };
     }
     private void OpenAnalysisClick(object sender, RoutedEventArgs e)
@@ -82,7 +83,33 @@ public partial class MainWindow : Window
             Title = "분석 결과 열기 · Analysis DB 또는 결과 JSON", CheckFileExists = true,
             Filter = "분석 결과 (*.sqlite3;*.db;*.json)|*.sqlite3;*.db;*.json|모든 파일 (*.*)|*.*"
         };
-        if (dialog.ShowDialog(this) == true) CurrentAnalysisTask = OpenExternalAnalysis(dialog.FileName);
+        if (dialog.ShowDialog(this) == true) CurrentAnalysisTask = OpenResultAsync(dialog.FileName);
+    }
+    private void OpenResultFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (analysisCancellation is not null) return;
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "완료된 분석 결과 폴더 선택" };
+        if (dialog.ShowDialog(this) == true) CurrentAnalysisTask = OpenResultAsync(dialog.FolderName);
+    }
+    public async Task OpenResultAsync(string path)
+    {
+        if (analysisCancellation is not null) return;
+        if (Directory.Exists(path))
+        {
+            var desktop = Path.Combine(path, "desktop-result.json");
+            if (!File.Exists(desktop)) desktop = Path.Combine(path, "case", "desktop-result.json");
+            if (File.Exists(desktop)) path = desktop;
+        }
+        if (Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+                if (json.RootElement.TryGetProperty("caseDirectory", out _)) { await OpenCompletedResult(path); return; }
+            }
+            catch (Exception ex) when (ex is IOException or JsonException) { }
+        }
+        await OpenExternalAnalysis(path);
     }
     private async Task OpenExternalAnalysis(string path)
     {
@@ -98,8 +125,9 @@ public partial class MainWindow : Window
             var data = await Task.Run(() => { var presentation = new CasePresentation(result); presentation.ConfigureOrigins(manifest.SourceFolders ?? new Dictionary<string,string>(), manifest.EvidenceLinks ?? []); presentation.LoadFlights(); return presentation; });
             if (manifest.SelectedSessionId is { } id && !data.Flights.Any(f => f.SessionId == id))
                 throw new InvalidDataException("선택한 세션에 표시 가능한 궤적이 없습니다.");
+            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection));
             workspace.Configure(false, selection); workspace.Presentation = data;
-            dashboard.ShowResult(selection, result, data);
+            dashboard.ShowResult(selection, result, data, fileCounts);
             if (manifest.SelectedSessionId is { } selected) dashboard.SelectFlight("S" + selected);
             ResetViews(); progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
             Title = "CERBERUS · 외부 분석 결과 · 읽기 전용";
@@ -122,7 +150,8 @@ public partial class MainWindow : Window
             var selection = new EvidenceIntakeSelection(request.Manufacturer, request.Model, request.SourceFolders, request.FlightRecords, Path.GetDirectoryName(result.CaseDirectory)!);
             progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "저장된 실제 분석 결과 검증");
             var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.LoadFlights(); return data; });
-            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions); ResetViews();
+            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection));
+            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions, fileCounts); ResetViews();
             progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
         }
         catch (Exception ex) { progress.Fail("분석 결과를 열지 못했습니다.", ex.ToString()); }
@@ -131,7 +160,7 @@ public partial class MainWindow : Window
     {
         if (analysisCancellation is not null) return;
         using var cancellation = new CancellationTokenSource(); analysisCancellation = cancellation;
-        progress.Prepare(selection); DemoArrow.Visibility = Visibility.Collapsed;
+        progress.Prepare(selection); progress.AllowStop(); DemoArrow.Visibility = Visibility.Collapsed;
         ProgressHost.Visibility = Visibility.Visible; Title = "CERBERUS · 사건 분석";
         var reports = new Progress<EngineProgress>(update =>
         {
@@ -145,11 +174,13 @@ public partial class MainWindow : Window
             var directory = Path.Combine(selection.WorkspaceParent, "CERBERUS_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8], "case");
             var result = await engine.RunAsync(new(selection.Manufacturer, selection.Model, selection.SourceFolders, selection.FlightRecords, directory), reports, cancellation.Token);
             var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.LoadFlights(); return data; }, cancellation.Token);
-            if (cancellation.IsCancellationRequested) return;
-            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions); ResetViews();
+            cancellation.Token.ThrowIfCancellationRequested();
+            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection, cancellation.Token), cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions, fileCounts); ResetViews();
             progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
         }
-        catch (OperationCanceledException) { progress.Fail("분석이 중단되었습니다.", "완료되지 않은 결과로 대시보드를 열지 않았습니다."); }
+        catch (OperationCanceledException) { progress.Cancelled(); }
         catch (Exception ex) { progress.Fail(ex.Message.Split('\n')[0], ex.ToString()); }
         finally { analysisCancellation = null; }
     }

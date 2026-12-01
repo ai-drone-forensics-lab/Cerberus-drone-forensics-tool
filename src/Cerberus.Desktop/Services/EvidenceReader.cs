@@ -17,10 +17,14 @@ public static class EvidenceReader
         {
             stream.Seek((long)page * 512, SeekOrigin.Begin);
             var buffer = new byte[512]; var count = stream.ReadAtLeast(buffer, 512, false); var text = new StringBuilder();
+            var offsetWidth = Math.Max(8, (stream.Length > 0 ? stream.Length - 1 : 0).ToString("X").Length);
+            text.Append("Offset (h)".PadRight(offsetWidth + 2)).Append("  ");
+            text.Append(string.Join(" ", Enumerable.Range(0,16).Select(i => i.ToString("X2")))).AppendLine("  Decoded text");
             for (var i = 0; i < count; i += 16)
             {
                 var row = buffer.AsSpan(i, Math.Min(16, count - i));
-                text.Append($"{page * 512L + i:X8}  ").Append(string.Join(" ", row.ToArray().Select(b => b.ToString("X2"))).PadRight(48)).Append("  ")
+                text.Append((page * 512L + i).ToString("X" + offsetWidth).PadRight(offsetWidth + 2)).Append("  ")
+                    .Append(string.Join(" ", row.ToArray().Select(b => b.ToString("X2"))).PadRight(47)).Append("  ")
                     .AppendLine(new string(row.ToArray().Select(b => b is >= 32 and < 127 ? (char)b : '.').ToArray()));
             }
             return new(text.ToString(), HasNext: stream.Position < stream.Length);

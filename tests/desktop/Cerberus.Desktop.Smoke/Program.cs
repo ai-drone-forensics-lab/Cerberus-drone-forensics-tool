@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Threading;
@@ -18,6 +18,8 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--verify-workflow-ui") { VerifyWorkflowUi(args.Length > 1 ? args[1] : null); return; }
+        if (args.Length > 0 && args[0] == "--verify-evidence-modes") { VerifyEvidenceModes(args.Length > 1 ? args[1] : null); return; }
         if (args.Length == 2 && args[0] == "--verify-atom164") { VerifyAtom164(args[1]); return; }
         if (args.Contains("--verify-cross-model")) { VerifyCrossModel(); return; }
         if (args.Contains("--verify-portability")) { VerifyPortability(); return; }
@@ -101,7 +103,7 @@ internal static partial class Program
             var sqlite = EvidenceReader.Read(workspace, db, "표 보기", 0, "session", 31);
             Check(sqlite.Tables?.Contains("session") == true && sqlite.Table!.Rows.Cast<System.Data.DataRow>().Any(r => Convert.ToString(r["rowid"]) == "31"), "SQLite locator retains source rowid");
             var hex = EvidenceReader.Read(workspace, csv, "HEX", 0);
-            Check(hex.Text.StartsWith("00000000") && hex.HasNext, "HEX preview uses original bytes and paging");
+            Check(hex.Text.StartsWith("Offset (h)") && hex.Text.Contains("00000000") && hex.HasNext, "HEX preview uses original bytes and paging");
             File.WriteAllText(Path.Combine(source, "quoted.csv"), "name,value\r\n\"a,b\",\"quoted \"\"x\"\"\"\r\n");
             var physicalDb = Path.Combine(source, "account.db"); File.Copy(db.FullPath!, physicalDb);
             var originalHash = SHA256.HashData(File.ReadAllBytes(physicalDb));
@@ -555,6 +557,8 @@ internal static partial class Program
         public string? Folder { get; set; }
         public int Messages { get; private set; }
         public string[] FlightRecords { get; set; } = [];
+        public string? Memo { get; set; }
+        public string? PickKeyMemo(string platform) => Memo;
         public string? PickFolder(string title) => Folder;
         public string[] PickFlightRecords() => FlightRecords;
         public void ShowInformation(string message) => Messages++;
