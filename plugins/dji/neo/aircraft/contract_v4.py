@@ -12,11 +12,12 @@ from .contracts import (NeoLocator, NeoParseIssue, NeoParsedField,
                         NeoSourceRef)
 from .mapping.mapper import NeoMappedObservation, NeoMappedRecord, NeoUnmappedField
 from .normalization.normalizer import NeoNormalizedRecord
+from .normalization.flight_mode import mode_context, mode_code
 
 
 SCHEMA_VERSION = "cerberus.mapped.v4"
-MAPPING_VERSION = "dji.neo.aircraft.mapping.v3"
-NORMALIZATION_VERSION = "dji.neo.aircraft.normalization.v5"
+MAPPING_VERSION = "dji.neo.aircraft.mapping.v4"
+NORMALIZATION_VERSION = "dji.neo.aircraft.normalization.v7"
 _GNSS_CONTEXT_FIELDS = frozenset({
     "gnss_general_data_0.utc_date_0", "gnss_general_data_0.utc_time_0",
     "gnss_general_data_0.timestamp_0",
@@ -29,7 +30,8 @@ def identity(*parts: object) -> str:
 
 
 def _sot_event_role(data: dict) -> str:
-    if data["record_ref"]["record_kind"] == "dat.l_api_command":
+    if (data["record_ref"]["record_kind"] == "dat.l_api_command"
+            or data["record_ref"]["record_kind"].startswith("motion.")):
         return "command_state"
     observations = data["observations"]
     if any(item["common_field"] == "request_result" for item in observations):
@@ -326,7 +328,8 @@ def normalization_document(data: dict, normalized: NeoNormalizedRecord,
                            **({"anchor_record_id": normalized.clock_anchor_record_id,
                                "alignment_offset_s": normalized.clock_alignment_offset_s,
                                "alignment_verified_range_s":
-                               normalized.clock_alignment_verified_range_s}
+                               normalized.clock_alignment_verified_range_s,
+                               "alignment_evidence_record_ids": normalized.clock_alignment_record_ids}
                               if kind == "time" else {}),
                            **({"crs": "EPSG:4326"} if frame == "WGS84" else {}),
                            **({"origin_kind": "takeoff",
@@ -387,14 +390,28 @@ def normalization_document(data: dict, normalized: NeoNormalizedRecord,
         raw_value = item["raw_value"]
         textual_code = name in {"flight_mode", "flight_state", "motor_state"}
         final_value = str(raw_value) if textual_code and raw_value is not None else raw_value
+        context = {"raw_code": raw_value} if textual_code else {}
+        reason = None
+        status = "valid" if raw_value is not None else "source_null"
+        if (name == "flight_mode" and raw_value is not None
+                and ref["record_kind"] == "dat.osd_general_data"
+                and len(item["source_fields"]) == 1
+                and item["source_fields"][0]["field_path"] == "osd_general_data.mode1"):
+            context = mode_context(raw_value)
+            decoded = mode_code(raw_value)
+            if decoded is not None:
+                final_value = str(decoded)
+            if "code_meaning" not in context:
+                status = "preserved"
+                reason = context["unverified_reason"]
         return final_value, {
-            "status": "valid" if item["raw_value"] is not None else "source_null",
+            "status": status,
             "unit": None, "time_basis": None, "coordinate_frame": None,
             "basis_refs": [], "rule_id": NORMALIZATION_VERSION,
             "source_refs": [source for source in source_refs((raw_key,))
                             if source["observation_id"] == item["observation_id"]],
-            "context": {"raw_code": raw_value} if textual_code else {},
-            "reason_code": None,
+            "context": context,
+            "reason_code": reason,
         }
 
     records = []
@@ -501,7 +518,7 @@ def normalization_document(data: dict, normalized: NeoNormalizedRecord,
         attach("control", "request_parameters_json", parameters,
                "request_parameters", _sot_event_role(data))
     for common, column, preferred in (
-        ("command_state", "command_state", ("stage_text", "mark", "api_command")),
+        ("command_state", "command_state", ("stage_text", "mark", "api_command", "motion_ctrl_transition")),
         ("request_result", "request_result", ("result_text", "mark")),
     ):
         matches = [item for role in preferred for item in observations

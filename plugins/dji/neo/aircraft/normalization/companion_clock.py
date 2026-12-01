@@ -10,6 +10,7 @@ from typing import Iterable
 
 from ..contracts import NeoParsedRecord
 from .clock import DatClock
+from .flight_mode import mode_code
 
 
 _TICKS_PER_SECOND = 3_840_000
@@ -29,6 +30,7 @@ class _Marker:
     record_id: str
     file_id: str
     source_sha256: str
+    raw_code: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +136,10 @@ class CompanionClockCollector:
         self.dat_order_valid = True
         self.last_log_elapsed: dict[str, float] = {}
         self.invalid_roles: set[str] = set()
+        self.controller_transitions: list[_Transition] = []
+        self.previous_controller = None
+        self.previous_controller_ticket = None
+        self.controller_order_valid = True
 
     def observe(self, record: NeoParsedRecord) -> None:
         ref = record.record_ref
@@ -146,6 +152,7 @@ class CompanionClockCollector:
                          and item.field_status == "ok"
                          and item.presence == "present"
                          and type(item.value) is int), None)
+            mode = mode_code(mode)
             if mode is None or ref.ticket is None:
                 return
             if self.previous_ticket is not None and ref.ticket <= self.previous_ticket:
@@ -157,6 +164,24 @@ class CompanionClockCollector:
                 ))
             self.previous_mode, self.previous_ticket = mode, ref.ticket
             return
+        if ref.record_kind == 'dat.mr_controller':
+            mode = next((f.value for f in record.parsed_snapshot.fields
+                         if f.field_path == 'mr_controller.ctrl_mode'
+                         and f.presence == 'present' and f.field_status == 'ok'
+                         and type(f.value) is int), None)
+            if mode is None or ref.ticket is None:
+                return
+            if ref.ticket == self.previous_controller_ticket and mode == self.previous_controller:
+                return  # identical repeated samples are not new clock evidence
+            if (self.previous_controller_ticket is not None
+                    and ref.ticket <= self.previous_controller_ticket):
+                self.controller_order_valid = False
+            if self.previous_controller is not None and mode != self.previous_controller:
+                self.controller_transitions.append(_Transition(
+                    ref.ticket / _TICKS_PER_SECOND, ref.record_id,
+                    self.previous_controller, mode))
+            self.previous_controller, self.previous_controller_ticket = mode, ref.ticket
+            return
         role = _role(ref.record_kind)
         elapsed = read_log_elapsed(record) if role is not None else None
         if elapsed is None:
@@ -166,6 +191,16 @@ class CompanionClockCollector:
             self.invalid_roles.add(role)
         self.last_log_elapsed[role] = elapsed
         marker_kind = None
+        if ref.record_kind == 'motion.ctrl_mode_transition':
+            rhs = next((f.value for f in record.parsed_snapshot.captures
+                        if f.field_path == 'motion.ctrl_mode_rhs'
+                        and f.presence == 'present' and f.field_status == 'ok'
+                        and type(f.value) is int), None)
+            if rhs is not None:
+                self.markers.setdefault(('motion', 'controller_rhs'), []).append(
+                    _Marker(elapsed, ref.record_id, ref.source.source_file_id,
+                            ref.source.source_sha256, rhs))
+            return
         if ref.record_kind == "focus_track.state":
             values = {item.field_path: item.value for item in record.parsed_snapshot.captures
                       if item.field_status == "ok" and item.presence == "present"}
@@ -187,11 +222,9 @@ class CompanionClockCollector:
                         ref.source.source_sha256))
 
     def finish(self, dat_clock: DatClock) -> CompanionClock:
-        if not self.dat_order_valid:
-            return CompanionClock(self.session_id, self.evidence_id, ())
         alignments = []
         for role in ("focus_track", "target_manager"):
-            if role in self.invalid_roles:
+            if not self.dat_order_valid or role in self.invalid_roles:
                 continue
             calibration: list[_Pair] = []
             if role == "target_manager":
@@ -237,11 +270,53 @@ class CompanionClockCollector:
                 calibration[0].log.elapsed_s, verified_start,
                 calibration[-1].log.elapsed_s, evidence,
             ))
+        motion = self._motion_alignment(dat_clock)
+        if motion is not None:
+            alignments.append(motion)
         return CompanionClock(self.session_id, self.evidence_id, tuple(alignments))
+
+    def _motion_alignment(self, dat_clock):
+        """File-bound empirical clock relation, not an arrow/enum interpretation.
+
+        In the acquired NEO log, RHS equals the last controller sample before
+        the nearby transition, not the DAT transition's new code. Require a
+        diverse repeated pattern and independent holdouts, never a single match.
+        """
+        if not self.controller_order_valid or 'motion' in self.invalid_roles:
+            return None
+        pairs = []
+        used = set()
+        for marker in self.markers.get(('motion', 'controller_rhs'), ()):
+            matches = [t for t in self.controller_transitions
+                       if t.before == marker.raw_code and t.record_id not in used
+                       and abs(t.elapsed_s - marker.elapsed_s) <= .5
+                       and dat_clock.resolve_ticket_seconds(t.elapsed_s) is not None]
+            if len(matches) == 1:
+                used.add(matches[0].record_id)
+                pairs.append(_Pair(matches[0], marker))
+        if (len(pairs) < 10 or len({p.dat.before for p in pairs}) < 4
+                or len({(p.log.file_id, p.log.source_sha256) for p in pairs}) != 1):
+            return None
+        pairs.sort(key=lambda p: p.dat.elapsed_s)
+        calibration, holdouts = pairs[::2], pairs[1::2]
+        if (pairs[-1].dat.elapsed_s - pairs[0].dat.elapsed_s < _MIN_CALIBRATION_SPAN_S
+                or len(holdouts) < 5):
+            return None
+        offset = statistics.median(p.dat.elapsed_s - p.log.elapsed_s for p in calibration)
+        residual = max(abs(p.dat.elapsed_s - p.log.elapsed_s - offset) for p in pairs)
+        if residual > _MAX_SCATTER_S:
+            return None
+        evidence = tuple(dict.fromkeys(r for p in pairs for r in
+                                      (p.dat.record_id, p.log.record_id)))
+        return _RoleAlignment('motion', pairs[0].log.file_id,
+            pairs[0].log.source_sha256, offset,
+            max(_ALIGNMENT_UNCERTAINTY_FLOOR_S, residual + .02),
+            pairs[0].log.elapsed_s, pairs[0].log.elapsed_s,
+            pairs[-1].log.elapsed_s, evidence)
 
 
 def _role(kind: str) -> str | None:
-    return next((role for role in ("focus_track", "target_manager")
+    return next((role for role in ("focus_track", "target_manager", "motion")
                  if kind.startswith(f"{role}.")), None)
 
 

@@ -35,6 +35,9 @@ _PRIMITIVES = {
 # type -> (self-described dataset name, exact payload length, selected leaves)
 # Each leaf is (source name, self-described primitive, expected offset).
 _SELECTED = {
+    1000: ("mr_controller", 64, (
+        ("ctrl_tick", "uint32_t", 0), ("ctrl_mode", "uint8_t", 20),
+    )),
     13: ("osd_home_data", 96, (
         ("longtitude", "double", 0), ("latitude", "double", 8),
     )),

@@ -17,6 +17,7 @@ _ROLES = {
     "focus_track_log": "focus_track", "focus_track": "focus_track",
     "target_manager_log": "target_manager", "target_manager": "target_manager",
     "export_list_json": "export_list", "export_list": "export_list",
+    "motion_log": "motion", "motion": "motion", "fl_motion_log": "motion",
 }
 
 
@@ -44,4 +45,5 @@ def build_target(target: EvidenceTarget,
         focus_track_log=companions.get("focus_track"),
         target_manager_log=companions.get("target_manager"),
         export_list_json=companions.get("export_list"),
+        motion_log=companions.get("motion"),
     )

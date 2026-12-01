@@ -18,8 +18,8 @@ _OSD_BASIS = "dji.neo.osd.wgs84_radians.v1"
 _HEIGHT_BASIS = "dji.neo.osd.relative_height_decimeter.v1"
 _SPEED_BASIS = "dji.neo.osd.ground_velocity_decimeter_per_second.v1"
 _ATTITUDE_BASIS = "dji.neo.osd.attitude_tenth_degree.v1"
-_CLOCK_BASIS = "dji.neo.gnss_utc_dat_ticket.v1"
-_LOG_CLOCK_BASIS = "dji.neo.perception.elapsed_to_dat_gnss_utc.v1"
+_CLOCK_BASIS = "dji.neo.gnss_utc_dat_ticket.affine.v2"
+_LOG_CLOCK_BASIS = "dji.neo.perception.elapsed_to_dat_gnss_utc.v2"
 _TIMED_KINDS = frozenset({
     "dat.l_api_command",
     "dat.osd_home_data", "dat.tz_dronectrl_info_record_data",
@@ -68,7 +68,7 @@ def normalize_aircraft_record(mapped: NeoMappedRecord,
 
     record = mapped.parsed_record
     kind = record.record_ref.record_kind
-    if kind.startswith(("focus_track.", "target_manager.")):
+    if kind.startswith(("focus_track.", "target_manager.", "motion.")):
         return _normalize_companion(mapped, clock, companion_clock)
     if mapped.mapping_status not in {"ok", "partial"}:
         return NeoNormalizedRecord(mapped, (), "not_applicable")

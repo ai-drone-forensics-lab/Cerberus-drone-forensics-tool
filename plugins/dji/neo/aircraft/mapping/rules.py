@@ -7,6 +7,9 @@ import re
 
 # (record kind, original field name) -> (common field, role)
 RULES: dict[str, dict[str, tuple[str, str | None]]] = {
+    "motion.ctrl_mode_transition": {
+        "motion.transition_text": ("command_state", "motion_ctrl_transition"),
+    },
     "dat.l_api_command": {
         "l_api.cmd": ("command_state", "api_command"),
         "l_api.index": ("request_parameters", "index"),
@@ -94,5 +97,7 @@ BOX_ITEM = re.compile(r"^boxes\.items\[(\d+)\]\.(id|center\.x|center\.y|size\.w|
 # These values describe a parent message or the source representation. They
 # stay in parsed_snapshot but do not become separate common observations.
 SOURCE_METADATA = frozenset({
+    "mr_controller.ctrl_tick", "mr_controller.ctrl_mode",
+    "motion.ctrl_mode_lhs", "motion.ctrl_mode_rhs",
     "config.name", "config.type", "boxes.count", "sot.raw_code", "dcf.index_raw",
 })

@@ -18,6 +18,7 @@ _COMPANIONS = {
     ("system", "system.log"): "system_log",
     ("dji_perception", "1", "focus_track.log"): "focus_track_log",
     ("dji_perception", "1", "target_manager.log"): "target_manager_log",
+    ("dji_perception", "1", "fl_motion_devices.log"): "motion_log",
 }
 _ROLE_ORDER = {role: index for index, role in enumerate(_COMPANIONS.values())}
 

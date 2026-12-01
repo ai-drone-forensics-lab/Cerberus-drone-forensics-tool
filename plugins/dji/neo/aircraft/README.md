@@ -254,3 +254,210 @@ before the replacement transaction commits, and after commit before attempt
 publication. It restores the same registered input/target; opening a new input
 registration is not treated as a retry of that identity. Remaining ownership
 and cleanup scenarios still require separate coverage.
+
+### Loading performance and timing
+
+The NEO Evidence batch runner validates an existing Common database once before
+the batch and performs a final full foreign-key check after successful loading.
+Each target still owns its original transaction: `foreign_keys=ON`, deferred
+references and commit-time FK enforcement remain enabled. A failed target rolls
+back; previously committed targets survive. Direct loader calls retain their
+in-transaction full check. Batch scope is local to the call and resolved DB path.
+
+Each load uses a 64 MiB SQLite page-cache target and a transaction-local bounded
+basis cache (4096 entries). A repeated basis must have the identical definition;
+conflicts still fail. No schema, journal mode or durability setting is changed.
+Table column definitions are cached once per table per loader invocation, after
+migration. Allowed-column validation remains enabled for every result; no cache
+is reused across databases or transactions. INSERT batching was evaluated on a
+real session but was slower in that comparison, so inserts remain sequential.
+
+The public NEO pipeline collects normalization evidence while writing mapping
+JSONL. It reuses only the same-process context bound to the exact mapped SHA-256,
+run, output path and Evidence binding. Only GNSS anchors and the existing compact
+collectors are retained. Independent JSONL normalization still reconstructs the
+context through its usual prepass; final JSONL uses the same contract and atomic
+replacement. Original fields and source references are not dropped.
+
+Diagnostics are separate from the handoff: `*.pipeline-timing.json` records
+mapping/normalization/loading wall time, `*.load-timing.json` records JSON decode,
+contract validation, SQL calls, integrity checks and commit time, and the batch
+runner writes `common-load-batch-timing.json`. Bound SQL parameters are not logged.
+Direct loader callers may supply `timing_path` to keep diagnostics away from a
+read-only handoff directory. Common `finished_at_utc` is captured at completion,
+rather than copied from the start timestamp.
+
+### NEO flight-mode evidence review (2026-12-02)
+
+`flight_mode` has exactly one source rule: DAT type 12, the in-file declared
+`osd_general_data.mode1` uint8 at XOR-decoded payload offset 30 (source frame
+offset + 40). The payload is 84 bytes. The reviewed DAT build header is
+`BUILD Nov  1 2024 10:51:38`; this is a log build identifier, not an assertion
+about every NEO firmware. Type 1000 `mr_controller.ctrl_mode` (payload offset
+20), Motion's `ctrl_mode`, and Target Manager's `mission_type` are different
+namespaces and do not populate this Common column.
+
+The read-only audit of 13 primary DAT files in flight0147 through flight0154
+found 51,683 CRC-valid OSD frames. flight0153 has none. Counts include all
+observations, without collapsing repeated mode values:
+
+| Raw mode byte | Count | Published enum / confidence |
+| --- | ---: | --- |
+| 6 | 8,914 | GPSAtti / acquired-app definition, NEO paired samples |
+| 11 | 79 | AutoTakeoff / acquired-app definition, NEO paired samples |
+| 12 | 562 | AutoLanding / acquired-app definition, NEO paired samples |
+| 26 | 5,272 | ActiveTrack / acquired-app definition, NEO paired samples |
+| 41 | 148 | MotorsJustStarted / acquired-app definition, NEO paired samples |
+| 134 | 36,708 | GPSAtti (6 after acquired low7 decode); raw 134 and high bit retained |
+
+The acquired `DJI_Fly_build1306_on_disk.macho` contains the protobuf enum
+`uavfrproto.standard.FlightMode`, independently read at byte range
+`[282852428,282852895)`. Its SHA-256 and each verified entry's original byte
+range are in `normalization/flight_mode.py`. Original-bound FRDPAY02 files,
+verified against their encrypted source files, identify the paired mobile
+records as Recover product type 182. Exactly 2,977 unique first-30-byte pose
+matches agree on the five named codes (Android 1,800; iOS 1,177). They all
+belong to flight0152; other mobile flights are not joined merely by date or
+location. None of these pairs contains a high-bit DAT code. The initial
+review therefore left 134 unresolved. Follow-up native-code inspection
+independently found the acquired app loading byte 30 (`ldrb w23,[x20,#0x1e]`
+at file offset 88113244) and masking it (`and w1,w23,#0x7f` at 88113280)
+when publishing the literal SDK key `FlightMode` (file offset 288663690).
+Those code bytes are outside the Mach-O encryption range. This direct native
+evidence plus the independently matched NEO layout now supports 134 -> 6;
+it is not a rule imported from NEO2. No meaning is assigned to the high bit.
+Unknown codes after masking remain preserved with an explicit reason.
+
+[DJI's Onboard SDK DisplayMode](https://github.com/dji-sdk/Onboard-SDK/blob/master/osdk-core/api/inc/dji_status.hpp)
+corroborates codes 6, 11, 12 and 41. That older SDK lists 26 as reserved;
+the acquired app enum, not that SDK, supplies `ActiveTrack=26`. The SDK's
+CtlrMode is explicitly separate. The enum name GPSAtti does not establish a
+GNSS fix, being airborne, a user request, or physical execution success.
+
+Normalization v7 writes the low7 numeric Common value as text. Verified names and
+their evidence use the existing `quality_json.flight_mode.context.code_meaning`
+contract (`basis=reference_app_supported`), without inventing a semantic key.
+Unknown values use `status=preserved` and `reason_code`; source observations,
+XOR-decoded raw byte, ticket, original file hash and field byte span remain
+available. The mode parser and mapper retain the full original byte; only
+normalization splits it. Parser 1.3.0 and mapping v4 additionally handle
+controller clock evidence and Motion diagnostics. Versions distinguish the
+revised processing identity.
+
+In flight0152, Target Manager `TK_SPOTLIGHT -> TK_TAILGATE` and Focus Track
+`StateTracking process` occur near entry into 26. That supports context, not
+a new enum definition or a successful requested action. The independent
+existing clock collectors verify Focus and Target Manager offsets of about
+-3.72 ms and -2.72 ms, respectively, with a 0.1 s alignment uncertainty floor
+plus DAT-clock uncertainty. Their verified log ranges are 278.031–571.490 s
+and 277.960–571.489 s. Motion has 23 observed diagnostic transitions. Its
+independent controller-based alignment is described below; no clock is
+borrowed from either tracking log.
+
+Detailed read-only source inventories, mobile pairs, native descriptor bytes,
+clock candidates and replay results are under `.local/neo-flight-mode-review/`.
+These do not modify the acquired artifacts or existing case databases.
+The separate `time_reverse` track breaks are not repaired by enum labels.
+
+Initial validation: 66 NEO/shared regression tests passed. The public parser reread
+all five original flight0152 DAT segments and both original companion logs;
+29,129 selected OSD/GNSS/companion records passed mapping, normalization v6,
+Common loading and the UI-configured engine 0.10.0. Common and Analysis checks
+are `ok` with zero FK violations. All 14,960 named mode event references retain
+their acquired-codebook evidence; 9,274 events of raw 134 have no reference and
+remain `unknown`. Event counts are not source-frame counts.
+
+A negative control removes only `code_meaning` from a separate Common copy.
+Event signatures other than reference, and action counts/verdicts, are
+identical. All 24,234 events attributable to OSD records are `state_change`;
+the four request records come from actual Target Manager SOT_INDEX entries.
+All four actions have undetermined execution verdicts. No name creates an
+extra request or physical execution success. This is a focused replay,
+not a full UI/three-input rerun or a legacy-v5 comparison. Excluding other
+DAT types also excludes their identity/ground/height context. Its 219 observed
+`time_reverse` breaks must not be compared directly to the earlier UI's 33
+breaks/34 segments; they remain a separate time/order investigation.
+Original file hashes and engine/DDL source hashes remain unchanged.
+
+### Follow-up: pending links, acquired bit mask and clock continuity
+
+Read-only diagnosis of `CERBERUS_20261201_172713_d4af7c6e` distinguishes
+flight identity from clock confirmation. iOS 14:39:20 and 14:40:49 are
+already linked to the corresponding aircraft flights by trajectory. The
+13:59:10, 13:59:15, 14:02:35 and 20:26:28 records have no confirmed matching
+trajectory in the acquired DAT range. The last is also only 0.5 seconds long
+and lacks enough qualifying cycles. Do not loosen a trajectory threshold
+or join flights because their date/place agrees. The current mobile Common
+loader still publishes NEO OSD elapsed time, not the candidate CUSTOM-cycle
+UTC. Thus a linked iOS flight may still have an unconfirmed absolute clock.
+This follow-up does not change mobile processing or force those links.
+
+All three pending SOT_INDEX actions already have matched responses. Their
+missing link is execution (`time_only`), not a missing reply. A response
+saying `Success to start ML SOT`, a later ActiveTrack mode, and temporal
+proximity do not by themselves identify a physical execution caused by that
+request. Execution verdicts remain undetermined; no success is fabricated.
+
+The acquired native bit-mask evidence above now drives `mode_code`: the raw
+byte stays in the parser/mapping snapshot and quality context, while Common
+receives the low seven bits. The high bit has no assigned meaning. Companion
+OSD transition detection uses the same independently validated mask so a
+6/134 flag-only change is not a flight-mode change.
+
+UTC uses one affine ticket/local-ms fit inside each already validated
+continuous GNSS segment. Switching the nearest noisy/quantized anchor was
+creating artificial source/time reversals. No source timestamps, record
+order or positions are rewritten. Counter resets, gaps, insufficient anchor
+coverage and contradictory UTC constraints still split or refuse a fit.
+The uncertainty includes the full observed anchor residual, not just p95.
+
+Motion is selected as an optional `motion_log` from the same session only.
+The parser adds self-described DAT type 1000 (`mr_controller`, 64 bytes,
+`ctrl_mode` at offset 20) as clock context, not OSD `flight_mode`. In the
+acquired trace, the Motion RHS matches the last sampled controller value
+before the nearby DAT transition; treating the arrow as DAT old -> new
+fails. Arrow semantics remain unassigned. Only this repeated empirical
+relation is tested for clock alignment: unique pairs, at least ten pairs,
+four distinct controller values, at least sixty seconds, separate alternating
+calibration/holdout sets, and bounded residuals. It is file/hash/session
+bound and never borrows Focus/Target Manager clocks. A failed check leaves
+UTC unavailable. Motion rows have `event_role=command_state`, no request or
+execution field, and original spans/codes/text are preserved.
+
+Final actual-source validation (`.local/neo-limit-resolution/replay-85f850e7`):
+
+- The public parser reread all five original DAT segments, including 21,247
+  controller frames. A focused 29,188-record replay includes all OSD/GNSS,
+  36 controller initial/transition records and supported logs, including all
+  23 Motion transitions. The full public pipeline retains controller context
+  records; this validation selects transitions to bound replay size.
+- Motion has 22 independent pairs (11 calibration, 11 holdout), offset
+  +0.03487474 seconds to nominal DAT ticket time, and a 0.1 second alignment
+  uncertainty floor plus DAT uncertainty. Only 222.972–853.370 elapsed seconds
+  is accepted. 22/23 Motion rows receive UTC; the early startup row stays
+  relative with an explicit reason.
+- All 29,129 prior source snapshots and all 23,856 position records are
+  unchanged. The same 23,817 track points remain. `time_reverse` changes
+  from 219 to zero in this focused replay; one real `gap` remains (two
+  track segments). This is not a rerun of the UI's full case or its earlier
+  34-segment display.
+- All 9,673 raw-134 rows retain 134 and high bit 128, while Common holds 6.
+  Both databases have integrity `ok` and zero foreign-key violations. Current
+  engine 0.10.0 emits all 23 Motion events as state changes. Request/response
+  counts and action verdicts are unchanged from the prior focused replay;
+  no physical execution success is introduced.
+- Original hashes and engine/DDL source hashes are unchanged. Parser 1.3.0,
+  mapping v4, normalization v7 and selection rule v2 distinguish revised
+  processing; existing cases are not rewritten automatically.
+
+Implementation groups: `parsing/dat.py`, `parsing/logs.py` and `records.py`
+preserve the added source context; `mapping/rules.py` maps diagnostic text;
+`normalization/flight_mode.py`, `clock.py`, `companion_clock.py` and
+`normalizer.py` implement the verified rules; `contract_v4.py` carries values,
+uncertainty and alignment evidence. `evidence_selection.py`,
+`evidence_target.py`, `plugins/dji/plugin.py` and the NEO selection rule in
+`plugins/dji/evidence/registrar.py` connect the optional input. No engine,
+UI, database schema or other model's parsing rules are changed.
+The final NEO/shared regression suite passes 76 tests, including raw-byte
+preservation, real-reset separation, holdout rejection, optional-file routing
+and a public pipeline run with an unanchored Motion log.

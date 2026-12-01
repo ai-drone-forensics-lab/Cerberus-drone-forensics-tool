@@ -10,7 +10,7 @@ from typing import Any, Iterator
 from plugins.dji._shared.errors import ParseError
 from plugins.dji.models import EvidenceFileRef
 
-PARSER_VERSION = "1.2.0"
+PARSER_VERSION = "1.3.0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +29,7 @@ class AircraftSessionTarget:
     focus_track_log: EvidenceFileRef | None = None
     target_manager_log: EvidenceFileRef | None = None
     export_list_json: EvidenceFileRef | None = None
+    motion_log: EvidenceFileRef | None = None
 
     def __post_init__(self) -> None:
         if not self.session_id or not self.dat_files:
@@ -41,6 +42,7 @@ class AircraftSessionTarget:
                 self.focus_track_log,
                 self.target_manager_log,
                 self.export_list_json,
+                self.motion_log,
             ) if ref is not None
         )
         if len({ref.file_id for ref in refs}) != len(refs):
@@ -137,6 +139,7 @@ def companion_refs(target: AircraftSessionTarget) -> Iterator[tuple[str, Evidenc
         ("system", target.system_log),
         ("focus_track", target.focus_track_log),
         ("target_manager", target.target_manager_log),
+        ("motion", target.motion_log),
         ("export_list", target.export_list_json),
     ):
         if ref is not None:

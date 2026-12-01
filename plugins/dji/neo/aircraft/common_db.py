@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Mapping
 
 from plugins.dji.common_db_schema import migrate_common_db
+from plugins.dji.common_loading import (LoadConnection, check_foreign_keys,
+                                        defer_full_check, load_metrics, phase)
+from collections import OrderedDict
 
 from .contract_v4 import SCHEMA_VERSION, identity
 from .jsonl import _read_jsonl
@@ -164,20 +167,23 @@ def _validate_provenance(data: dict, binding: EvidenceBinding) -> None:
                 raise ValueError("final source_refs do not match the Evidence binding")
 
 
+@load_metrics
 def load_common_db(jsonl_path: Path, db_path: Path, *, case_id: str,
-                   evidence: Mapping[str, EvidenceBinding]) -> int:
+                   evidence: Mapping[str, EvidenceBinding],
+                   timing_path: Path | None = None) -> int:
     """Copy only normalized final rows; the DB loader performs no conversion."""
 
     case_ref = _uuid_blob(case_id)
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     sha = hashlib.sha256()
-    with Path(jsonl_path).open("rb") as stream:
+    with phase('handoff_hash'), Path(jsonl_path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             sha.update(chunk)
     handoff_sha256 = sha.hexdigest()
     now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    with closing(sqlite3.connect(db_path)) as connection:
+    with closing(sqlite3.connect(db_path, factory=LoadConnection)) as connection:
+        connection.execute('PRAGMA cache_size = -65536')
         connection.execute("PRAGMA foreign_keys = ON")
         migrate_common_db(connection)
         connection.execute("PRAGMA foreign_keys = ON")
@@ -187,6 +193,9 @@ def load_common_db(jsonl_path: Path, db_path: Path, *, case_id: str,
         runs: set[str] = set()
         run_statuses: dict[str, str] = {}
         run_result_counts: dict[str, int] = {}
+        basis_cache = OrderedDict()
+        binding_cache = {}
+        column_cache = {}
         try:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute("PRAGMA defer_foreign_keys = ON")
@@ -198,15 +207,18 @@ def load_common_db(jsonl_path: Path, db_path: Path, *, case_id: str,
                 if cached is not None:
                     connection.rollback()
                     return cached["source_records"]
-            for data in _read_jsonl(Path(jsonl_path), expected_normalized=True):
-                mapped_run, normalization_run = _validated_final(
-                    data, mapped_run, normalization_run, count)
+            for data in _load_lines(Path(jsonl_path)):
+                with phase('contract_validation'):
+                    mapped_run, normalization_run = _validated_final(
+                        data, mapped_run, normalization_run, count)
                 ref = data["record_ref"]
                 source_file = ref["source"]["source_file"]
-                evidence_id, binding, file_ref = _binding(source_file, evidence)
+                if source_file not in binding_cache:
+                    entry = _binding(source_file, evidence)
+                    binding_cache[source_file] = (*entry, _uuid_blob(entry[1].input_id),
+                                                  _uuid_blob(entry[1].parse_run_id))
+                evidence_id, binding, file_ref, input_ref, parse_ref = binding_cache[source_file]
                 _validate_provenance(data, binding)
-                input_ref = _uuid_blob(binding.input_id)
-                parse_ref = _uuid_blob(binding.parse_run_id)
                 run_id = identity(normalization_run, evidence_id)
                 status = data["normalization"]["status"]
                 if (data["parsed_snapshot"]["parse_status"] != "unsupported"
@@ -231,26 +243,26 @@ def load_common_db(jsonl_path: Path, db_path: Path, *, case_id: str,
                              if parent else None)
                 _ensure_source(connection, run_id, source_id, input_ref,
                                file_ref, parent_id, data)
-                basis_ids = _ensure_bases(connection, run_id, input_ref, data)
+                basis_ids = _ensure_bases(connection, run_id, input_ref, data, basis_cache)
                 for result in data["normalization"]["records"]:
                     _insert_result(connection, result, data, run_id, source_id,
-                                   file_ref, basis_ids)
+                                   file_ref, basis_ids, column_cache)
                 for result in data["normalization"]["analysis_results"]:
                     if result["status"] == "valid":
                         _insert_analysis(connection, result, run_id, source_id,
                                          file_ref, basis_ids)
                 count += 1
+            if not defer_full_check(db_path):
+                check_foreign_keys(connection)
             for run_id in runs:
                 state = run_statuses.get(run_id, "completed")
                 run_status = ("SUCCEEDED" if state == "completed"
                               else "PARTIAL" if state == "partial" or run_result_counts[run_id]
                               else "FAILED")
+                finished = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00','Z')
                 connection.execute("UPDATE common_run SET run_status=?, "
                                    "finished_at_utc=? WHERE common_run_id=? AND run_status='RUNNING'",
-                                   (run_status, now, run_id))
-            violations = connection.execute("PRAGMA foreign_key_check").fetchall()
-            if violations:
-                raise ValueError(f"COMMON DB foreign key violations: {violations[:3]}")
+                                   (run_status, finished, run_id))
             if job is not None and runs:
                 states = [connection.execute("SELECT run_status FROM common_run WHERE common_run_id=?",
                                              (run,)).fetchone()[0] for run in runs]
@@ -267,6 +279,20 @@ def load_common_db(jsonl_path: Path, db_path: Path, *, case_id: str,
             connection.rollback()
             raise
     return count
+
+
+def _load_lines(path):
+    records = _read_jsonl(path, expected_normalized=True)
+    try:
+        while True:
+            with phase('jsonl_read_decode'):
+                try:
+                    data = next(records)
+                except StopIteration:
+                    return
+            yield data
+    finally:
+        records.close()
 
 
 def _ensure_run(connection, run_id, case_ref, input_ref, parse_ref,
@@ -334,7 +360,7 @@ def _ensure_source(connection, run_id, source_id, input_ref, file_ref,
         (source_id, *expected))
 
 
-def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict) -> dict[str, str]:
+def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict, cache=None) -> dict[str, str]:
     results = {}
     for basis in data["normalization"]["bases"]:
         basis_ref = basis["basis_ref"]
@@ -353,6 +379,11 @@ def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict) -> dict
                     basis["time_basis"], basis["coordinate_frame"],
                     basis["reference_key"], anchor_id,
                     _json(basis["definition"]), _json(basis["uncertainty"]))
+        if cache is not None and basis_id in cache:
+            if cache[basis_id] != expected:
+                raise ValueError(f"COMMON DB basis conflict: {basis_ref}")
+            cache.move_to_end(basis_id)
+            continue
         existing = connection.execute(
             "SELECT common_run_id,basis_kind,basis_key,unit,time_basis,"
             "coordinate_frame,reference_key,anchor_record_id,definition_json,"
@@ -360,17 +391,22 @@ def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict) -> dict
         if existing is not None:
             if existing != expected:
                 raise ValueError(f"COMMON DB basis conflict: {basis_ref}")
-            continue
-        connection.execute(
-            "INSERT INTO value_basis (basis_id,common_run_id,basis_kind,basis_key,"
-            "unit,time_basis,coordinate_frame,reference_key,anchor_record_id,"
-            "definition_json,uncertainty_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (basis_id, *expected))
+        else:
+            connection.execute(
+                "INSERT INTO value_basis (basis_id,common_run_id,basis_kind,basis_key,"
+                "unit,time_basis,coordinate_frame,reference_key,anchor_record_id,"
+                "definition_json,uncertainty_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (basis_id, *expected))
+        if cache is not None:
+            cache[basis_id] = expected
+            if len(cache) > 4096:
+                cache.popitem(last=False)
     return results
 
 
 def _insert_result(connection, result: dict, data: dict, run_id: str,
-                   source_id: str, file_ref: bytes, basis_ids: dict[str, str]) -> None:
+                   source_id: str, file_ref: bytes, basis_ids: dict[str, str],
+                   column_cache=None) -> None:
     table = result["table"]
     values = dict(result["values"])
     for key in _JSON_VALUE_COLUMNS & values.keys():
@@ -413,7 +449,12 @@ def _insert_result(connection, result: dict, data: dict, run_id: str,
         if table == "control":
             metadata["event_role"] = result["observation_role"]
     row = {**metadata, **values}
-    allowed = {item[1] for item in connection.execute(f"PRAGMA table_info({table})")}
+    if column_cache is not None and table in column_cache:
+        allowed = column_cache[table]
+    else:
+        allowed = frozenset(item[1] for item in connection.execute(f"PRAGMA table_info({table})"))
+        if column_cache is not None:
+            column_cache[table] = allowed
     if set(row) - allowed:
         raise ValueError(f"unsupported COMMON DB columns for {table}: {set(row) - allowed}")
     columns = tuple(row)

@@ -41,6 +41,7 @@ _MOT_SUCCESS = re.compile(
 )
 _MARK = re.compile(r"\bmark\s+(\d+)(?:\s+\((.*)\)(?=,\s*cost\b|$))?")
 _PARAM = re.compile(r"\b(index|mission_type|start_timeout|result_timeout)=([-+]?\d+(?:\.\d+)?)")
+_MOTION = re.compile(r"^\[FlMotion devices\]: ctrl_mode changed: (\d+) -> (\d+)\s*$")
 
 
 def _capture(path: str, value: object, value_type: str,
@@ -94,7 +95,7 @@ def _record(ref: EvidenceFileRef, session_id: str, digest: str,
 
 def iter_log_records(ref: EvidenceFileRef, session_id: str, role: str,
                      *, verified_hash: str | None = None) -> Iterator[AircraftRecord]:
-    if role not in {"camera", "system", "focus_track", "target_manager"}:
+    if role not in {"camera", "system", "focus_track", "target_manager", "motion"}:
         raise ValueError(f"unsupported NEO companion role: {role}")
     digest = verified_hash if verified_hash is not None else sha256_file(ref)
     with Path(ref.path).open("rb") as stream:
@@ -282,6 +283,17 @@ def iter_log_records(ref: EvidenceFileRef, session_id: str, role: str,
                 elif _MOT_SUCCESS.search(body):
                     kind = "target_manager.mot_success"
 
+            if role == "motion":
+                motion = _MOTION.fullmatch(body) if prefix else None
+                if motion:
+                    kind = "motion.ctrl_mode_transition"
+                    # Arrow direction/physical semantics are not assigned.
+                    for name, group in (("lhs", 1), ("rhs", 2)):
+                        captures.append(_capture("motion.ctrl_mode_" + name,
+                            int(motion.group(group)), "uint8_t", text,
+                            body_start + motion.start(group), body_start + motion.end(group)))
+                    captures.append(_capture("motion.transition_text", body, "string", text,
+                                             body_start, body_start + len(body)))
             if kind is not None:
                 yield _record(ref, session_id, digest, offset, raw, sequence, kind,
                               tuple(captures), status=status, issues=issues)

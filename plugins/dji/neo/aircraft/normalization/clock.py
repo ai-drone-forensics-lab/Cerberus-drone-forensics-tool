@@ -45,6 +45,7 @@ class _Segment:
     ticks_per_ms: float
     utc_offset_s: float
     uncertainty_s: float
+    local_origin_ms: float | None = None
 
     def resolve(self, record: NeoParsedRecord) -> ClockResolution | None:
         ref = record.record_ref
@@ -62,7 +63,11 @@ class _Segment:
         nearest = min((self.anchors[j] for j in (index - 1, index)
                        if 0 <= j < len(self.anchors)),
                       key=lambda anchor: abs(anchor.ticket - ticket))
-        local_ms = nearest.local_ms + (ticket - nearest.ticket) / self.ticks_per_ms
+        # A single affine fit per proven continuous segment avoids switching
+        # between quantized/noisy local_ms anchors, which can reverse UTC.
+        local_ms = ((self.local_origin_ms + (ticket - self.tickets[0]) / self.ticks_per_ms)
+                    if self.local_origin_ms is not None else
+                    nearest.local_ms + (ticket - nearest.ticket) / self.ticks_per_ms)
         return ClockResolution(local_ms / 1000 + self.utc_offset_s,
                                self.uncertainty_s, nearest.record_id)
 
@@ -187,6 +192,11 @@ def _fit(anchors: list[_Anchor]) -> _Segment | None:
     p95_ms = residual_ms[int(0.95 * (len(residual_ms) - 1))]
     if p95_ms > 100:
         return None
+    origin = statistics.median(anchor.local_ms - (anchor.ticket - first.ticket) / rate
+                               for anchor in anchors)
+    max_residual_ms = max(abs(anchor.local_ms - origin
+                              - (anchor.ticket - first.ticket) / rate) for anchor in anchors)
     return _Segment(first.file_id, tuple(anchors), tuple(a.ticket for a in anchors),
                     rate, (lower + upper) / 2,
-                    (upper - lower) / 2 + p95_ms / 1000)
+                    (upper - lower) / 2 + max_residual_ms / 1000,
+                    origin)
