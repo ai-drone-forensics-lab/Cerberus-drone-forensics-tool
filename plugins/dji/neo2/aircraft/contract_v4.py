@@ -12,11 +12,12 @@ from .contracts import (Neo2Locator, Neo2ParseIssue, Neo2ParsedField,
                         Neo2SourceRef)
 from .mapping.mapper import Neo2MappedObservation, Neo2MappedRecord, Neo2UnmappedField
 from .normalization.normalizer import Neo2NormalizedRecord
+from .normalization.flight_mode import mode_code, mode_context
 
 
 SCHEMA_VERSION = "cerberus.mapped.v4"
-MAPPING_VERSION = "dji.neo2.aircraft.mapping.v2"
-NORMALIZATION_VERSION = "dji.neo2.aircraft.normalization.v5"
+MAPPING_VERSION = "dji.neo2.aircraft.mapping.v3"
+NORMALIZATION_VERSION = "dji.neo2.aircraft.normalization.v9"
 _GNSS_CONTEXT_FIELDS = frozenset({
     "gnss_general_data_0.utc_date_0", "gnss_general_data_0.utc_time_0",
     "gnss_general_data_0.timestamp_0",
@@ -294,21 +295,47 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
         "height_m": ("height", "m", None, None),
     }
     bases: dict[str, dict] = {}
+
+    def basis_key(field, kind, time_basis):
+        base = f"{field.basis_ref}:{time_basis}" if kind == "time" else field.basis_ref
+        if kind == "height" and normalized.height_origin_record_id:
+            # One origin per proven takeoff, never one origin per height sample.
+            return identity(base, input_id, file_id, ref["session_id"],
+                            normalized.height_origin_record_id)
+        return f"{base}:{ref['record_id']}"
+
     for name, (kind, unit, time_basis, frame) in basis_types.items():
         field = fields.get(name)
         if field is None or field.value is None or not field.basis_ref:
             continue
-        base_key = f"{field.basis_ref}:{time_basis}" if kind == "time" else field.basis_ref
-        key = f"{base_key}:{ref['record_id']}"
+        key = basis_key(field, kind, time_basis)
         basis_ref = identity(normalization_run_id, kind, key)
-        # Basis rows stay record-specific for provenance. Clock identity is a
+        # Time basis rows stay record-specific for provenance. Clock identity is a
         # separate, file-scoped statement: DAT segments are not joined merely
         # because their session name or nominal ticket rate agrees. The engine
         # splits decreases of this counter in source order into reset stretches.
         uncertainty = ({"seconds": normalized.clock_uncertainty_s}
                        if kind == "time" and normalized.clock_uncertainty_s is not None
                        else {})
-        if name == "boot_elapsed_s":
+        if name == "sample_time_utc_s" and normalized.clock_segment_record_id:
+            segment = anchor_refs.get(normalized.clock_segment_record_id) or {}
+            anchor = anchor_refs.get(normalized.clock_anchor_record_id) or {}
+            scope_keys = ("source_file_ref", "source_sha256", "session_id")
+            same_segment_file = (all(segment.get(k) for k in scope_keys)
+                                 and all(segment.get(k) == anchor.get(k) for k in scope_keys))
+            own_dat = ("boot_elapsed_s" in fields
+                       and segment.get("source_file_ref") == file_id)
+            aligned = fields.get("aligned_boot_elapsed_s")
+            if same_segment_file and (own_dat or aligned is not None and aligned.value is not None):
+                uncertainty.update({
+                    "clock": {"id": "dji.neo2.gnss_utc.segment." + identity(
+                        input_id, segment["source_file_ref"], segment["session_id"],
+                        segment["source_sha256"], normalized.clock_segment_record_id)},
+                    "scope": "verified_gnss_segment",
+                    "segment_record_id": normalized.clock_segment_record_id,
+                    "method": "GNSS-calibrated DAT UTC; companion values require verified alignment",
+                })
+        elif name == "boot_elapsed_s":
             uncertainty.update({
                 "clock": {"id": "dji.neo2.dat.ticket." + identity(
                     input_id, file_id, ref["session_id"],
@@ -350,7 +377,10 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
             "definition": {"description": field.method or field.basis_ref,
                            "scope": {"source_file": ref["source"]["source_file"],
                                      "session_id": ref["session_id"]},
-                           "evidence_refs": source_refs(field.source_common_fields),
+                           "evidence_refs": ([anchor_refs[normalized.height_origin_record_id]]
+                                             if kind == "height" and normalized.height_origin_record_id in anchor_refs
+                                             else [] if kind == "height"
+                                             else source_refs(field.source_common_fields)),
                            **({"anchor_record_id": normalized.clock_anchor_record_id,
                                "alignment_offset_s": normalized.clock_alignment_offset_s,
                                "alignment_verified_range_s":
@@ -368,8 +398,7 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
         if field is None or field.value is None or field_name not in basis_types:
             return None
         kind, _, time_basis, _ = basis_types[field_name]
-        base_key = f"{field.basis_ref}:{time_basis}" if kind == "time" else field.basis_ref
-        key = f"{base_key}:{ref['record_id']}"
+        key = basis_key(field, kind, time_basis)
         identifier = identity(normalization_run_id, kind, key)
         return identifier if identifier in bases else None
 
@@ -409,13 +438,19 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
                                 "motor_state", "media_id", "media_type",
                                 "request_command"}
         final_value = str(raw_value) if textual_code and raw_value is not None else raw_value
+        context = {"raw_code": raw_value} if textual_code else {}
+        if name == "flight_mode" and ref["record_kind"] == "dat.osd_general_data":
+            decoded = mode_code(raw_value)
+            if decoded is not None:
+                final_value = str(decoded)
+                context = mode_context(raw_value)
         return final_value, {
             "status": "valid" if item["raw_value"] is not None else "source_null",
             "unit": None, "time_basis": None, "coordinate_frame": None,
             "basis_refs": [], "rule_id": NORMALIZATION_VERSION,
             "source_refs": [source for source in source_refs((raw_key,))
                             if source["observation_id"] == item["observation_id"]],
-            "context": {"raw_code": raw_value} if textual_code else {},
+            "context": context,
             "reason_code": None,
         }
 
@@ -432,6 +467,10 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
                 quality[target] = meta
         if not values:
             return
+        if table == "time_position" and values.get("height_m") is not None:
+            height = fields["height_m"]
+            values["height_ref"] = height.height_ref
+            quality["height_ref"] = {**quality["height_m"], "unit": None}
         if table == "behavior" and set(values) == {"sample_time_utc_s"}:
             return
         links = {}
@@ -461,7 +500,8 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
         ("flight_elapsed_s", None, None), ("log_elapsed_s", None, None),
         ("latitude_deg", None, None), ("longitude_deg", None, None),
         ("height_m", None, None), ("satellite_count", "raw_satellite_count", None),
-    ), "home_point" if ref["record_kind"] == "dat.osd_home_data" else "telemetry")
+    ), ("home_point" if ref["record_kind"] == "dat.osd_home_data" else
+        "gnss_receiver" if ref["record_kind"] == "dat.gnss_general_data_0" else "telemetry"))
     # A basis describes one clock. Preserve UTC and every relative counter in
     # independent rows, so neither UTC presence nor two elapsed columns hide
     # the supporting relative-clock relation from COMMON readers.
@@ -513,7 +553,10 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
         ("velocity_y_m_s", None, None),
         ("velocity_z_m_s", None, None),
         ("tracking_state", "tracking_state", "state"),
-    ), "behavior")
+    ), ("focus_track_state" if ref["record_kind"] == "focus_track.state" else
+        "target_manager_ml" if ref["record_kind"] in {
+            "target_manager.ml_transition", "target_manager.ml_status", "target_manager.mot_success"} else
+        "target_manager_mission" if ref["record_kind"] == "target_manager.mission_change" else "behavior"))
     add_record("control", (
         ("request_command", "request_command", None),
         ("control_aileron", "control_aileron", None),
@@ -565,7 +608,27 @@ def normalization_document(data: dict, normalized: Neo2NormalizedRecord,
         matches = [item for role in preferred for item in observations
                    if item["common_field"] == common and item["role"] == role]
         if matches:
-            attach("control", column, str(matches[0]["raw_value"]), common, "request")
+            attach("control", column, str(matches[0]["raw_value"]), common,
+                   "request" if ref["record_kind"] == "target_manager.sot_index" else "command_state")
+    # Keep each component's state stream distinct, even when its UTC comes
+    # from the same verified DAT clock. None of these stages is a user request.
+    if ref["record_kind"] in {"focus_track.state", "target_manager.mission_change",
+                              "target_manager.ml_transition", "target_manager.ml_status",
+                              "target_manager.mot_success", "fl_motion.control_mode"}:
+        component = ref["record_kind"].split(".", 1)[0]
+        for row in records:
+            if row["table"] != "control":
+                continue
+            row["values"]["event_role"] = "command_state"
+            row["quality"]["event_role"] = {
+                **row["quality"]["command_state"],
+                "context": {"component": component, "reported_stage_only": True}}
+            row["observation_role"] = ref["record_kind"].replace(".", "_")
+            detail = {item["role"]: item["raw_value"] for item in observations
+                      if item["role"] and item["role"] != "stage_text"}
+            row["quality"]["command_state"]["context"].update(
+                component=component, code_namespace=ref["record_kind"],
+                reported_transition=detail, reported_stage_only=True)
     warnings = [{"role": item["role"], "value": item["raw_value"]}
                 for item in observations if item["common_field"] == "warning_event"
                 and item["presence"] == "present"]

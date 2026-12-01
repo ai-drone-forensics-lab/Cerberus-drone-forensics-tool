@@ -31,6 +31,15 @@ def record(kind,file='a',seq=0,ticket=3840000,values=()):
 
 
 class Neo2ImprovementTests(unittest.TestCase):
+    def test_osd_and_receiver_positions_are_separate_streams(self):
+        for kind,expected in [('osd_general_data','telemetry'),('gnss_general_data_0','gnss_receiver'),('osd_home_data','home_point')]:
+            p=record(kind);m=map_aircraft_record(p);n=normalize_aircraft_record(m)
+            utc=NormalizedField('sample_time_utc_s',1795148000.,'second','valid','fixture','test.utc',('record_ref.ticket',),time_basis='UTC')
+            n=replace(n,fields=tuple(f for f in n.fields if f.field!='sample_time_utc_s')+(utc,))
+            result=normalization_document(mapping_document(m,'run',0),n,input_id=str(uuid4()),file_id=str(uuid4()),normalization_run_id='norm',config_hash='c')
+            primary=next(row for row in result['records'] if row['table']=='time_position')
+            self.assertEqual(primary['observation_role'],expected)
+
     def test_schema_readiness_is_not_repeated_for_ordinary_frames(self):
         from plugins.dji.neo2.aircraft.parsing import dat
         from plugins.dji.tests.unit.test_dji_neo_aircraft import _frame

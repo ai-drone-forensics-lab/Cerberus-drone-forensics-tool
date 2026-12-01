@@ -10,6 +10,7 @@ from typing import Iterable
 
 from ..contracts import Neo2ParsedRecord
 from .clock import DatClock
+from .flight_mode import mode_code
 
 
 _TICKS_PER_SECOND = 3_840_000
@@ -68,6 +69,7 @@ class CompanionClockResolution:
     alignment_uncertainty_s: float
     verified_start_s: float
     verified_end_s: float
+    dat_segment_record_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +105,7 @@ class CompanionClock:
             alignment.evidence_record_ids, alignment.offset_s,
             alignment.uncertainty_s, alignment.verified_start_s,
             alignment.verified_end_s,
+            dat_time.segment_record_id,
         ), None
 
 
@@ -146,6 +149,7 @@ class CompanionClockCollector:
                          and item.field_status == "ok"
                          and item.presence == "present"
                          and type(item.value) is int), None)
+            mode = mode_code(mode)
             if mode is None or ref.ticket is None:
                 return
             if self.previous_ticket is not None and ref.ticket <= self.previous_ticket:

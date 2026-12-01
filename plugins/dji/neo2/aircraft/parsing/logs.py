@@ -1,4 +1,4 @@
-"""Source-preserving parsers for the four NEO2 aircraft companion logs."""
+"""Source-preserving NEO2 companion state and transition log parsers."""
 
 from __future__ import annotations
 
@@ -24,7 +24,9 @@ _DCF = re.compile(
     r"FileName=(.*?),\s*FileNo=(\d+),\s*DirNo=(\d+)"
 )
 _CONFIRMED_FILE = re.compile(r"_confirm_video_file_name\b.*?file_name:\s*(\S+)")
-_STATE = re.compile(r"\b(StateStandby|StateFollowing|StateTracking)\b")
+_STATE_NAMES = r"State(?:Standby|Following|Tracking|Mot|Spotlight)"
+_STATE = re.compile(r"\b(" + _STATE_NAMES + r")\b")
+_STATE_END = re.compile(r"\b" + _STATE_NAMES + r"\s+(>>>)\s*$")
 _PHASE = re.compile(r"\b(pre-process|post-process|process|reset)\b")
 _BOX_START = re.compile(r"\bAppMultiObjectBox95: box num (\d+)\b")
 _BOX_ITEM = re.compile(
@@ -42,6 +44,13 @@ _MOT_SUCCESS = re.compile(
 )
 _MARK = re.compile(r"\bmark\s+(\d+)(?:\s+\((.*)\)(?=,\s*cost\b|$))?")
 _PARAM = re.compile(r"\b(index|mission_type|start_timeout|result_timeout)=([-+]?\d+(?:\.\d+)?)")
+_ENUM_TOKEN = r"[A-Z][A-Z_0-9]*(?:\(-?\d+\))?"
+_MISSION = re.compile(r"^\[TM\] mission_type change from (" + _ENUM_TOKEN + r") to (" + _ENUM_TOKEN + r")\s*$")
+_ML_TRANSITION = re.compile(r"\((" + _ENUM_TOKEN + r") -> (" + _ENUM_TOKEN + r")\)\s*$")
+_ML_STATUS = re.compile(
+    r"^\[ML\] ml_status=(" + _ENUM_TOKEN + r")\(([-+]?\d+(?:\.\d+)?)\) "
+    r"ml_ret=(" + _ENUM_TOKEN + r") ml_err=(" + _ENUM_TOKEN + r")\s*$")
+_MOTION_MODE = re.compile(r"^\[FlMotion devices\]: ctrl_mode changed: (\d+) -> (\d+)\s*$")
 
 
 def _capture(path: str, value: object, value_type: str,
@@ -95,7 +104,7 @@ def _record(ref: EvidenceFileRef, session_id: str, digest: str,
 
 def iter_log_records(ref: EvidenceFileRef, session_id: str, role: str,
                      *, verified_hash: str | None = None) -> Iterator[AircraftRecord]:
-    if role not in {"camera", "system", "focus_track", "target_manager"}:
+    if role not in {"camera", "system", "focus_track", "target_manager", "fl_motion"}:
         raise ValueError(f"unsupported NEO2 companion role: {role}")
     digest = verified_hash if verified_hash is not None else sha256_file(ref)
     with Path(ref.path).open("rb") as stream:
@@ -185,11 +194,14 @@ def iter_log_records(ref: EvidenceFileRef, session_id: str, role: str,
                     if phase:
                         captures.append(_capture("focus_track.phase", phase.group(1), "string", text,
                                                  body_start + phase.start(1), body_start + phase.end(1)))
-                    end_marker = re.search(r"\bState(?:Standby|Following|Tracking)\s+(>>>)\s*$", body)
+                    end_marker = _STATE_END.search(body)
                     if end_marker:
                         captures.append(_capture("focus_track.role", "end", "string", text,
                                                  body_start + end_marker.start(1),
                                                  body_start + end_marker.end(1)))
+                    if phase or end_marker:
+                        captures.append(_capture("focus_track.transition", body, "string", text,
+                                                 body_start, body_start + len(body)))
                 elif prefix and prefix.group("level") == "WARN" and body.strip() == "kTargetBoxInvalid":
                     kind = "focus_track.warning"
                     warning_start = body.index("kTargetBoxInvalid")
@@ -200,9 +212,23 @@ def iter_log_records(ref: EvidenceFileRef, session_id: str, role: str,
                     captures.append(_capture("focus_track.warning_time", time, "raw_time", text,
                                              prefix.start("time"), prefix.end("time")))
 
+            elif role == "fl_motion":
+                mode = _MOTION_MODE.fullmatch(body)
+                if mode:
+                    kind = "fl_motion.control_mode"
+                    for name, group in (("from", 1), ("to", 2)):
+                        captures.append(_capture("motion.ctrl_mode_" + name, int(mode.group(group)),
+                                                 "uint32_t", text, body_start + mode.start(group),
+                                                 body_start + mode.end(group)))
+                    captures.append(_capture("motion.transition", body, "string", text,
+                                             body_start, body_start + len(body)))
+
             else:
                 block = _BOX_START.search(body)
                 sot = _SOT.search(body)
+                mission = _MISSION.fullmatch(body)
+                ml_transition = _ML_TRANSITION.search(body) if body.startswith("[ML] ") else None
+                ml_status = _ML_STATUS.fullmatch(body)
                 if block:
                     kind = "target_manager.boxes"
                     expected = int(block.group(1))
@@ -294,7 +320,37 @@ def iter_log_records(ref: EvidenceFileRef, session_id: str, role: str,
                     # Kept as a source event for the normalization clock prepass.
                     kind = "target_manager.stop_command"
                 elif _MOT_SUCCESS.search(body):
+                    # Keep the existing calibration marker; add its reported
+                    # state fields without creating another source record.
                     kind = "target_manager.mot_success"
+                elif mission:
+                    kind = "target_manager.mission_change"
+                elif ml_transition:
+                    kind = "target_manager.ml_transition"
+                elif ml_status:
+                    kind = "target_manager.ml_status"
+                if mission:
+                    for name, group in (("from", 1), ("to", 2)):
+                        captures.append(_capture("tm.mission_" + name, mission.group(group), "string", text,
+                                                 body_start + mission.start(group), body_start + mission.end(group)))
+                    captures.append(_capture("tm.transition", body, "string", text,
+                                             body_start, body_start + len(body)))
+                if ml_transition:
+                    for name, group in (("from", 1), ("state", 2)):
+                        captures.append(_capture("ml." + name, ml_transition.group(group), "string", text,
+                                                 body_start + ml_transition.start(group), body_start + ml_transition.end(group)))
+                    captures.append(_capture("ml.transition", body, "string", text,
+                                             body_start, body_start + len(body)))
+                if ml_status:
+                    for name, group in (("state", 1), ("result", 3), ("error", 4)):
+                        captures.append(_capture("ml." + name, ml_status.group(group), "string", text,
+                                                 body_start + ml_status.start(group), body_start + ml_status.end(group)))
+                    # The parenthesized value is source metadata, not an
+                    # independently verified occurrence time.
+                    captures.append(_capture("ml.status_time_raw", ml_status.group(2), "raw_number", text,
+                                             body_start + ml_status.start(2), body_start + ml_status.end(2)))
+                    captures.append(_capture("ml.status_text", body, "string", text,
+                                             body_start, body_start + len(body)))
 
             if kind is not None:
                 yield _record(ref, session_id, digest, offset, raw, sequence, kind,

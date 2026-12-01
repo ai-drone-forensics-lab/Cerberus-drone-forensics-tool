@@ -10,7 +10,7 @@ from typing import Any, Iterator
 from plugins.dji._shared.errors import ParseError
 from plugins.dji.models import EvidenceFileRef
 
-PARSER_VERSION = "1.2.0"
+PARSER_VERSION = "1.3.0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +34,7 @@ class AircraftSessionTarget:
     edcf_db: EvidenceFileRef | None = None
     srt_files: tuple[EvidenceFileRef, ...] = ()
     media_files: tuple[EvidenceFileRef, ...] = ()
+    fl_motion_log: EvidenceFileRef | None = None
 
     def __post_init__(self) -> None:
         if not self.session_id or not self.dat_files:
@@ -46,6 +47,7 @@ class AircraftSessionTarget:
                 self.focus_track_log,
                 self.target_manager_log,
                 self.vp_log, self.unrd_info, self.export_list_json, self.edcf_db,
+                self.fl_motion_log,
             ) if ref is not None
         ) + tuple(self.srt_files) + tuple(self.media_files)
         object.__setattr__(self, "srt_files", tuple(self.srt_files))
@@ -146,6 +148,7 @@ def companion_refs(target: AircraftSessionTarget) -> Iterator[tuple[str, Evidenc
         ("system", target.system_log),
         ("focus_track", target.focus_track_log),
         ("target_manager", target.target_manager_log),
+        ("fl_motion", target.fl_motion_log),
         ("vp", target.vp_log),
         ("unrd", target.unrd_info),
         ("export_list", target.export_list_json),

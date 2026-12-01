@@ -85,7 +85,7 @@ def map_aircraft_record(record: Neo2ParsedRecord) -> Neo2MappedRecord:
         fields += (Neo2ParsedField(
             "record_ref.ticket", "uint32_t", ref.ticket,
             Neo2Locator("source_file", 6, 4, ref.locator.byte_offset + 6)),)
-    if record.record_ref.record_kind.startswith(("focus_track.", "target_manager.", "vp.")):
+    if record.record_ref.record_kind.startswith(("focus_track.", "target_manager.", "fl_motion.", "vp.")):
         fields += tuple(field for field in record.parsed_snapshot.auxiliary
                         if field.field_path == "source.raw_time"
                         and re.fullmatch(r"\d+(?:\.\d+)?", str(field.value)))

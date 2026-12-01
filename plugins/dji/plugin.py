@@ -278,7 +278,7 @@ class DjiNeo2Plugin:
     ) -> int:
         refs = target.dat_files + tuple(ref for ref in (
             target.cam_log, target.system_log, target.focus_track_log,
-            target.target_manager_log, target.vp_log, target.unrd_info,
+            target.target_manager_log, target.fl_motion_log, target.vp_log, target.unrd_info,
             target.export_list_json, target.edcf_db) if ref is not None) + target.srt_files + target.media_files
         evidence_id = target.dat_files[0].evidence_id
         source_binding = evidence.get(evidence_id)

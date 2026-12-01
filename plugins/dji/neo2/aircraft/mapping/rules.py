@@ -90,6 +90,34 @@ RULES: dict[str, dict[str, tuple[str, str | None]]] = {
         "focus_track.state": ("tracking_state", "state"),
         "focus_track.phase": ("tracking_state", "phase"),
         "focus_track.role": ("tracking_state", "transition_role"),
+        "focus_track.transition": ("command_state", "stage_text"),
+    },
+    "target_manager.mission_change": {
+        "tm.mission_from": ("flight_task", "previous_mission_type"),
+        "tm.mission_to": ("flight_task", "mission_type"),
+        "tm.transition": ("command_state", "stage_text"),
+    },
+    "target_manager.ml_transition": {
+        "ml.from": ("tracking_state", "previous_state"),
+        "ml.state": ("tracking_state", "state"),
+        "ml.transition": ("command_state", "stage_text"),
+    },
+    "target_manager.ml_status": {
+        "ml.state": ("tracking_state", "state"),
+        "ml.result": ("command_state", "ml_result"),
+        "ml.error": ("command_state", "ml_error"),
+        "ml.status_text": ("command_state", "stage_text"),
+    },
+    "target_manager.mot_success": {
+        "ml.state": ("tracking_state", "state"),
+        "ml.result": ("command_state", "ml_result"),
+        "ml.error": ("command_state", "ml_error"),
+        "ml.status_text": ("command_state", "stage_text"),
+    },
+    "fl_motion.control_mode": {
+        "motion.ctrl_mode_from": ("command_state", "previous_ctrl_mode"),
+        "motion.ctrl_mode_to": ("command_state", "ctrl_mode"),
+        "motion.transition": ("command_state", "stage_text"),
     },
     "focus_track.warning": {
         "focus_track.warning": ("warning_event", "warning"),
@@ -132,6 +160,7 @@ SOURCE_METADATA = frozenset({
     "config.name", "config.type", "boxes.count", "sot.raw_code", "dcf.index_raw",
     "osd_general_data.gps_nums", "mr_controller.ctrl_mode",
     "vp.elapsed_s",
+    "ml.status_time_raw",
     "product_info.type", "product_info.drone_type", "unrd.BoardSN",
     "edcf.dcf_index", "edcf.video_index", "edcf.image_index",
     "edcf.duration", "edcf.mtime",

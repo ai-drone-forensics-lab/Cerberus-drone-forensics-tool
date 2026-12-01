@@ -19,6 +19,7 @@ from plugins.dji.common_db_schema import migrate_common_db
 
 from .contract_v4 import SCHEMA_VERSION, identity
 from .jsonl import _read_jsonl
+from ._load_buffer import LoadBuffer
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +218,7 @@ def load_common_db(jsonl_path: Path, db_path: Path, *, case_id: str,
                 if cached is not None:
                     connection.rollback()
                     return cached["source_records"]
+            writer = LoadBuffer(connection)
             # Rebuild lookup-only indexes once after the bulk insert. The
             # source-record uniqueness indexes remain in place throughout.
             if bulk:
@@ -263,19 +265,20 @@ def load_common_db(jsonl_path: Path, db_path: Path, *, case_id: str,
                 if not bulk:
                     _ensure_source(connection, run_id, source_id, input_ref,
                                    file_ref, parent_id, data)
-                basis_ids = _ensure_bases(connection, run_id, input_ref, data)
+                basis_ids = _ensure_bases(connection, run_id, input_ref, data, writer)
                 for result in data["normalization"]["records"]:
                     _insert_result(connection, result, data, run_id, source_id,
-                                   file_ref, basis_ids)
+                                   file_ref, basis_ids, writer)
                 for result in data["normalization"]["analysis_results"]:
                     if result["status"] == "valid":
                         _insert_analysis(connection, result, run_id, source_id,
-                                         file_ref, basis_ids)
+                                         file_ref, basis_ids, writer)
                 count += 1
                 if progress is not None and count % 100_000 == 0:
                     progress(count)
                 if phase_progress is not None and count % 100_000 == 0:
                     phase_progress("final_rows", count)
+            writer.flush()
             for run_id in runs:
                 state = run_statuses.get(run_id, "completed")
                 run_status = ("SUCCEEDED" if state == "completed"
@@ -492,7 +495,8 @@ def _remove_stage(stage_dir):
     stage_dir.rmdir()
 
 
-def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict) -> dict[str, str]:
+def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict,
+                  writer: LoadBuffer | None = None) -> dict[str, str]:
     results = {}
     for basis in data["normalization"]["bases"]:
         basis_ref = basis["basis_ref"]
@@ -511,6 +515,13 @@ def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict) -> dict
                     basis["time_basis"], basis["coordinate_frame"],
                     basis["reference_key"], anchor_id,
                     _json(basis["definition"]), _json(basis["uncertainty"]))
+        if writer is not None:
+            columns = ('basis_id', 'common_run_id', 'basis_kind', 'basis_key', 'unit',
+                       'time_basis', 'coordinate_frame', 'reference_key', 'anchor_record_id',
+                       'definition_json', 'uncertainty_json')
+            writer.add('value_basis', dict(zip(columns, (basis_id, *expected))),
+                       ('basis_id',), f'COMMON DB basis conflict: {basis_ref}')
+            continue
         existing = connection.execute(
             "SELECT common_run_id,basis_kind,basis_key,unit,time_basis,"
             "coordinate_frame,reference_key,anchor_record_id,definition_json,"
@@ -528,7 +539,8 @@ def _ensure_bases(connection, run_id: str, input_ref: bytes, data: dict) -> dict
 
 
 def _insert_result(connection, result: dict, data: dict, run_id: str,
-                   source_id: str, file_ref: bytes, basis_ids: dict[str, str]) -> None:
+                   source_id: str, file_ref: bytes, basis_ids: dict[str, str],
+                   writer: LoadBuffer | None = None) -> None:
     table = result["table"]
     values = dict(result["values"])
     for key in _JSON_VALUE_COLUMNS & values.keys():
@@ -571,6 +583,10 @@ def _insert_result(connection, result: dict, data: dict, run_id: str,
         if table == "control":
             metadata["event_role"] = result["observation_role"]
     row = {**metadata, **values}
+    if writer is not None:
+        writer.add(table, row, ('common_run_id', 'source_record_id', 'occurrence'),
+                   f'COMMON DB final row conflict: {table}/{source_id}')
+        return
     allowed = {item[1] for item in connection.execute(f"PRAGMA table_info({table})")}
     if set(row) - allowed:
         raise ValueError(f"unsupported COMMON DB columns for {table}: {set(row) - allowed}")
@@ -590,7 +606,8 @@ def _insert_result(connection, result: dict, data: dict, run_id: str,
 
 
 def _insert_analysis(connection, result: dict, run_id: str, source_id: str,
-                     file_ref: bytes, basis_ids: dict[str, str]) -> None:
+                     file_ref: bytes, basis_ids: dict[str, str],
+                     writer: LoadBuffer | None = None) -> None:
     links = result["links"]
     if links.get("aircraft_result_ref") is not None or links.get("device_result_ref") is not None:
         raise ValueError("unresolved analysis cross-record link")
@@ -620,6 +637,10 @@ def _insert_analysis(connection, result: dict, run_id: str, source_id: str,
             if ref not in basis_ids:
                 raise ValueError(f"unresolved analysis basis reference: {ref}")
             row[column] = basis_ids[ref]
+    if writer is not None:
+        writer.add('analysis_input', row, ('source_record_id', 'key_namespace', 'key_name', 'occurrence'),
+                   'COMMON DB analysis input conflict')
+        return
     columns = tuple(row)
     expected = tuple(row.values())
     prior = connection.execute(

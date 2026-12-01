@@ -43,6 +43,7 @@ class Neo2NormalizedRecord:
     clock_alignment_offset_s: float | None = None
     clock_alignment_uncertainty_s: float | None = None
     clock_alignment_verified_range_s: tuple[float, float] | None = None
+    clock_segment_record_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         output = self.mapped_record.to_dict()
@@ -50,6 +51,7 @@ class Neo2NormalizedRecord:
             "status": self.normalization_status,
             "fields": [asdict(field) for field in self.fields],
             "clock_anchor_record_id": self.clock_anchor_record_id,
+            "clock_segment_record_id": self.clock_segment_record_id,
             "clock_uncertainty_s": self.clock_uncertainty_s,
             "height_origin_record_id": self.height_origin_record_id,
             "clock_alignment_record_ids": list(self.clock_alignment_record_ids),
@@ -70,7 +72,7 @@ def normalize_aircraft_record(mapped: Neo2MappedRecord,
 
     record = mapped.parsed_record
     kind = record.record_ref.record_kind
-    if kind.startswith(("focus_track.", "target_manager.", "vp.")):
+    if kind.startswith(("focus_track.", "target_manager.", "fl_motion.", "vp.")):
         return _normalize_companion(mapped, clock, companion_clock)
     if kind == "srt.cue":
         return _normalize_srt(mapped)
@@ -210,7 +212,10 @@ def normalize_aircraft_record(mapped: Neo2MappedRecord,
     status = ("partial" if any(field.quality == "unavailable" for field in fields)
               else "ok" if fields else "not_applicable")
     return Neo2NormalizedRecord(mapped, tuple(fields), status, anchor_id,
-                               uncertainty, height_origin_id)
+                               uncertainty, height_origin_id,
+                               clock_segment_record_id=resolved.segment_record_id
+                               if clock is not None and kind in _TIMED_KINDS
+                               and resolved is not None else None)
 
 
 def _normalize_companion(mapped: Neo2MappedRecord, clock: DatClock | None,
@@ -254,6 +259,7 @@ def _normalize_companion(mapped: Neo2MappedRecord, clock: DatClock | None,
     return Neo2NormalizedRecord(
         mapped, tuple(fields), "partial" if resolved is None else "ok",
         clock_anchor_record_id=resolved.dat_anchor_record_id if resolved else None,
+        clock_segment_record_id=resolved.dat_segment_record_id if resolved else None,
         clock_uncertainty_s=resolved.uncertainty_s if resolved else None,
         clock_alignment_record_ids=resolved.alignment_record_ids if resolved else (),
         clock_alignment_offset_s=resolved.offset_s if resolved else None,

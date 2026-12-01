@@ -32,6 +32,7 @@ class ClockResolution:
     utc_s: float
     uncertainty_s: float
     anchor_record_id: str
+    segment_record_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +62,8 @@ class _Segment:
                       key=lambda anchor: abs(anchor.ticket - ticket))
         local_ms = nearest.local_ms + (ticket - nearest.ticket) / self.ticks_per_ms
         return ClockResolution(local_ms / 1000 + self.utc_offset_s,
-                               self.uncertainty_s, nearest.record_id)
+                               self.uncertainty_s, nearest.record_id,
+                               self.anchors[0].record_id)
 
 
 @dataclass(frozen=True, slots=True)
