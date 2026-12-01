@@ -1367,6 +1367,104 @@ class LinkTest(EngineCase):
         # the phone and the second tablet flight overlap: which of them the video holds is not known
         self.assertEqual(links, [("ios", 2000.4, "linked", 1), ("ios", 2020.4, "pending", 1),
                                  ("android", 2022.4, "pending", 1)])
+        # each pair names the candidates it was held against (issue #185): the first is apart from both others,
+        # the other two overlap each other for 9 s and hold each other back
+        ids = dict(self.rows("SELECT start_utc_s, session_id FROM flight_session WHERE source_type <> 'aircraft'"))
+        grounds = {start: (json.loads(matched).get("candidates"), json.loads(mismatched).get("candidates"))
+                   for start, matched, mismatched in self.rows(
+                       "SELECT d.start_utc_s, l.matched, l.mismatched FROM session_link l "
+                       "JOIN flight_session d ON d.session_id = l.device_session_id")}
+        apart = lambda start, gap: {"session_id": ids[start], "shared": "aircraft", "reading": "apart",  # noqa: E731
+                                    "timeline": "utc", "gap_s": gap}
+        overlaps = lambda start: {"session_id": ids[start], "shared": "aircraft", "reading": "overlaps",  # noqa: E731
+                                  "timeline": "utc", "overlap_s": 9.0}
+        self.assertEqual(grounds, {2000.4: ([apart(2020.4, 9.0), apart(2022.4, 11.0)], None),
+                                   2020.4: ([apart(2000.4, 9.0)], [overlaps(2022.4)]),
+                                   2022.4: ([apart(2000.4, 11.0)], [overlaps(2020.4)])})
+
+    def hover_then_fly(self, run, platform, prefix, start, *, input_ref, key, hover=40, fly=20):
+        """GNSS records once a second: hover seconds at the place every flight starts from, then fly seconds north."""
+        c = self.common
+        for n in range(hover + fly):
+            lat = 37.0 + max(0, n - hover + 1) * 0.00002
+            c.sample(run, c.record(run, f"{prefix}{n}", platform, input_ref=input_ref), start + n, key=key, lat=lat,
+                     lon=127.0, role="Gps")
+
+    def test_a_candidate_whose_time_is_not_known_holds_no_link_back(self):
+        # issue #185: two flights from one place, each with its phone in UTC, and a short phone record of 1.3 s at
+        # that place on a clock of its own. Its time is known on no timeline of the aircraft, so it was not apart
+        # from the true phone of either flight, and both pairs stayed pending
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        android = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        ios = c.run("run-ios", input_ref=INPUT_C, parse_run=3)
+        self.hover_then_fly(aircraft, "aircraft", "a", 2000.0, input_ref=INPUT_A, key="A6")
+        self.hover_then_fly(aircraft, "aircraft", "b", 3000.0, input_ref=INPUT_A, key="A7")
+        self.hover_then_fly(android, "android", "p", 2000.4, input_ref=INPUT_B, key="D19")
+        self.hover_then_fly(ios, "ios", "i", 3000.4, input_ref=INPUT_C, key="D17")
+        for n in range(14):                     # seconds 0 to 1.3 on the phone's own clock, at the place
+            c.record(ios, f"s{n}", "ios", input_ref=INPUT_C, file_ref=FILE_2)
+            c.sample(ios, f"s{n}", None, role="Gps", lat=37.0, lon=127.0, key="D14",
+                     elapsed=("boot_elapsed_s", round(0.1 * n, 1)))
+        for n in range(14):                     # another record on a clock of its own that flies east from there
+            c.record(ios, f"e{n}", "ios", input_ref=INPUT_C, file_ref=FILE_3)
+            c.sample(ios, f"e{n}", None, role="Gps", lat=37.0, lon=127.0 + n * 0.00003, key="DX",
+                     elapsed=("boot_elapsed_s", float(n)))
+
+        summary = self.analyse()
+
+        sessions = dict(self.rows("SELECT session_id, coalesce(group_key, '') FROM flight_session"))
+        links_ = {(sessions[a], sessions[d]): (state, json.loads(matched), json.loads(mismatched), json.loads(relation or "null"))
+                  for a, d, state, matched, mismatched, relation in self.rows(
+                      "SELECT aircraft_session_id, device_session_id, state, matched, mismatched, time_relation "
+                      "FROM session_link")}
+        self.assertEqual({pair: value[0] for pair, value in links_.items()}, {
+            ("A6", "D19"): "linked", ("A7", "D17"): "linked", ("A6", "D14"): "pending", ("A7", "D14"): "pending",
+            ("A6", "DX"): "pending", ("A7", "DX"): "pending"})
+        # the short record fits the hover at many shifts: its time is not known, and the linked pairs name it
+        self.assertEqual(links_[("A6", "D14")][3]["track"]["reason"], "ambiguous")
+        d14, dx = (next(session for session, key in sessions.items() if key == name) for name in ("D14", "DX"))
+        for pair in (("A6", "D19"), ("A7", "D17")):
+            _, matched, mismatched, _ = links_[pair]
+            self.assertEqual(mismatched, {})
+            self.assertEqual(matched["candidates"], [{
+                "session_id": d14, "shared": "aircraft", "reading": "time_unknown", "time": "not_placed",
+                "relation": {"device": {"status": "unconfirmed", "method": "samples"},
+                             "track": {"status": "unconfirmed", "method": "track", "reason": "ambiguous"}}},
+                {"session_id": dx, "shared": "aircraft", "reading": "another_flight", "track": "no_fit"}])
+            self.assertLess(matched["position"]["median_m"], 2.0)
+        # the short record's own pairs are held against nothing and name no candidate
+        self.assertTrue(all("candidates" not in links_[pair][1] for pair in links_ if pair[1] in ("D14", "DX")))
+        self.assertEqual(summary.links, {"linked": 2, "pending": 4})
+        self.assertEqual(self.rows("SELECT DISTINCT acquisition FROM flight_session WHERE group_key IN ('A6', 'D19')"),
+                         [("both",)])
+
+    def test_an_aircraft_whose_track_holds_the_device_fixes_still_competes_without_a_time(self):
+        # issue #185, the other side: a phone log records one aircraft. Here the phone stood still, and an aircraft
+        # session on a clock of its own stood at the very same fixes, so its time is not settled but its track holds
+        # the phone's fixes as well as the flight in UTC does (a shape seen in the FIMI COMMON)
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        idle = c.run("run-aircraft-2", input_ref=INPUT_C, parse_run=3)
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.hover_then_fly(aircraft, "aircraft", "a", 2000.0, input_ref=INPUT_A, key="A", hover=20)
+        self.hover_then_fly(phone, "android", "p", 2000.4, input_ref=INPUT_B, key="P", hover=20, fly=0)
+        for n in range(60):
+            c.record(idle, f"s{n}", "aircraft", input_ref=INPUT_C)
+            c.sample(idle, f"s{n}", None, role="Gps", lat=37.0, lon=127.0, key="IDLE",
+                     elapsed=("boot_elapsed_s", float(n)))
+
+        self.analyse()
+
+        sessions = dict(self.rows("SELECT session_id, group_key FROM flight_session"))
+        links_ = {sessions[a]: (state, json.loads(mismatched), json.loads(relation or "null"))
+                  for a, state, mismatched, relation in self.rows(
+                      "SELECT aircraft_session_id, state, mismatched, time_relation FROM session_link")}
+        self.assertEqual({key: value[0] for key, value in links_.items()}, {"A": "pending", "IDLE": "pending"})
+        self.assertEqual(links_["IDLE"][2]["track"]["reason"], "ambiguous")
+        idle_id = next(session for session, key in sessions.items() if key == "IDLE")
+        self.assertEqual(links_["A"][1]["candidates"], [
+            {"session_id": idle_id, "shared": "device", "reading": "same_fixes", "track_median_m": 0.0}])
 
     def moving(self, run, platform, prefix, start, count, *, input_ref, key, step=0.00002):
         """GNSS records every 0.5 s along a line north. Record n of every call is at the same place."""
@@ -1899,7 +1997,7 @@ class RelativeClockTest(EngineCase):
         self.assertEqual(sorted(events), ["m0", "m2", "m3", "o0", "rc0", "rc3"])
 
     def pair(self, *, samples=((0.5, 1000.5), (20.0, 1020.0)), device_lat=37.0, plugin=PLUGIN, reverse=False,
-             passes=(0.0,), twin=False, ground=True):
+             passes=(0.0,), twin=False, ground=True, second_log=False):
         """An aircraft flight on a relative clock, correspondence samples of that clock and a phone flight in UTC
         along the same path 1000 s after the aircraft's seconds. reverse flies the phone's path the other way,
         passes starts the aircraft's path again at each of these seconds, twin adds a second aircraft input that
@@ -1929,6 +2027,11 @@ class RelativeClockTest(EngineCase):
             step = 13 - n if reverse else n
             c.sample(phone, f"p{n}", 1001.0 + n, role="Gps", lat=device_lat + step * 0.0001, lon=127.0, key="UUID")
             c.behavior(phone, f"p{n}", on_ground=1 if n in (0, 13) else 0)
+        if second_log:              # a second log of the same flight on another device input: the same fixes
+            log = c.run("run-ios", input_ref=INPUT_D, parse_run=4, plugin=plugin)
+            for n in range(14):
+                c.record(log, f"q{n}", "ios", input_ref=INPUT_D)
+                c.sample(log, f"q{n}", 1001.0 + n, role="Gps", lat=device_lat + n * 0.0001, lon=127.0, key="LOG")
         self.analyse()
         return self.rows("SELECT state, offset_s, matched, mismatched, time_relation FROM session_link ORDER BY link_id")
 
@@ -2035,6 +2138,14 @@ class RelativeClockTest(EngineCase):
         links_ = self.pair(samples=(), twin=0.5)                # the second aircraft flies half a metre east
         self.assertEqual([(state, json.loads(relation)["track"]["median_m"]) for state, _, _, _, relation in links_],
                          [("linked", 0.0), ("pending", 0.5)])
+
+    def test_two_logs_of_one_recording_that_both_fit_the_track_are_no_rivals(self):
+        # issue #185: each link names the other log as a second record of one recording
+        links_ = self.pair(samples=(), second_log=True)
+        self.assertEqual([state for state, *_ in links_], ["linked", "linked"])
+        readings = [[(c["shared"], c["reading"], c["track_median_m"]) for c in json.loads(matched)["candidates"]]
+                    for _, _, matched, _, _ in links_]
+        self.assertEqual(readings, [[("aircraft", "same_recording", 0.0)], [("aircraft", "same_recording", 0.0)]])
 
     def test_a_pair_apart_in_space_without_a_relation_is_not_a_candidate(self):
         self.assertEqual(self.pair(samples=(), device_lat=38.0), [])
