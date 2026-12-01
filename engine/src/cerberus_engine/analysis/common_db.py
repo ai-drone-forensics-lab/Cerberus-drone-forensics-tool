@@ -577,6 +577,11 @@ class CommonDb:
         record["run"] = dict(zip(("common_run_id", "plugin_id", "manufacturer", "parser_version", "mapping_version",
                                   "normalization_version", "run_status", "started_at_utc", "source_parse_run_id"), run))
         record["rows"] = []
+        record["positions"] = {         # the position and height columns of its time_position rows, by occurrence
+            row[0]: PositionRow(*row[1:]) for row in self._db.execute(
+                """SELECT occurrence, observation_role, latitude_deg, longitude_deg, position_x_m, position_y_m,
+                          height_m, height_ref, pos_basis_id, height_basis_id
+                   FROM time_position WHERE source_record_id = ?""", (source_record_id,))}
         for table in RESULT_TABLES:
             for occurrence, role, location in self._db.execute(
                 f"SELECT occurrence, observation_role, source_location FROM {table} "   # noqa: S608 - fixed names

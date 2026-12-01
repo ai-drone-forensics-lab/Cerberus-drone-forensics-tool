@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from uuid import UUID
 from cerberus_engine.jobs import processing as jobs
-from plugins.fimi_x8_se.mapping.jsonl import _source_metadata, _app_scopes, _app_scope_contexts
+from plugins.fimi_x8_se.mapping.jsonl import _source_metadata, _resolve_app_scopes
 from plugins.fimi_x8_se.loading.rules import _LOADER_VERSION
 from plugins.fimi_x8_se.mapping.rules import MAPPING_VERSION
 from plugins.fimi_x8_se.normalization.rules import VERSION
@@ -17,7 +17,8 @@ from plugins.fimi_x8_se.normalization.physical_evidence import index_physical_ev
 
 def plan(case, prepared, registry, output, scopes, proofs, session_tolerance, anchor_tolerance):
     metadata = _source_metadata(case, prepared, Path(output).absolute())
-    scopes = _app_scopes(metadata, scopes)
+    diagnostics = []
+    scopes, scope_contexts = _resolve_app_scopes(metadata, scopes, prepared, diagnostics)
     session = _number(session_tolerance)
     if session is None or session < 0:
         raise ValueError('Session tolerance must be finite and nonnegative.')
@@ -39,7 +40,8 @@ def plan(case, prepared, registry, output, scopes, proofs, session_tolerance, an
         norm['physical_evidence'] = physical
     job['request']['normalization_config_hash'] = _key(norm)
     job['job_key'] = jobs.digest(job['request'])
-    job['legacy_adoption_allowed'] = not bool(_app_scope_contexts(prepared, scopes))
+    job['legacy_adoption_allowed'] = not bool(scope_contexts)
+    job['scope_diagnostics'] = diagnostics
     return job
 
 

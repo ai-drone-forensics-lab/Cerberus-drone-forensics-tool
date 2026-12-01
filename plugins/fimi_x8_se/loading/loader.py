@@ -16,6 +16,7 @@ from plugins.fimi_x8_se.loading.models import CommonIngestionResult, _cancel_if_
 from plugins.fimi_x8_se.loading.rules import _COMMON_LOAD_VERSION, _NORMALIZATION_VERSIONS
 from plugins.fimi_x8_se.loading.serialization import _load
 from plugins.fimi_x8_se.loading.storage import _finish_runs, _start_run, _store_row, _value_columns
+from plugins.fimi_x8_se.loading.app_clock import AppClockVerifier
 
 
 def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
@@ -29,6 +30,7 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
     clock_proofs = {}
     flight_claims = {}
     flight_verifier = _flight_verifier(final_path.parent, manifest, evidence, cancel)
+    app_clocks = AppClockVerifier(flight_verifier[1])
     with final_path.open("rb") as stream:
         for index, line in enumerate(stream):
             _cancel_if_requested(cancel)
@@ -57,7 +59,8 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
                 elif rule_versions != versions:
                     raise ValueError("Rules or normalization settings changed within the same final artifact.")
                 input_id, file_id = _source_location(row, span, evidence)
-                if '_verified_fimi_flight' in row or '_verified_fimi_box_boot' in row:
+                if any(key in row for key in ('_verified_fimi_flight', '_verified_fimi_box_boot',
+                                              '_verified_fimi_app_clock')):
                     raise ValueError('A normalized artifact cannot grant a private verification receipt.')
                 claim = final.get('flight_correspondence')
                 if claim is not None:
@@ -68,6 +71,9 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
                     proof = None
                 box_boot = flight_verifier[0].box_boot_evidence.proof_for(row)
                 row = _apply_session_link(row, evidence, input_id, file_id)
+                app_clock = app_clocks.verify(row)
+                if app_clock is not None:
+                    row = {**row, '_verified_fimi_app_clock': app_clock}
                 if box_boot is not None:
                     row = {**row, '_verified_fimi_box_boot': box_boot}
                 if proof is not None:

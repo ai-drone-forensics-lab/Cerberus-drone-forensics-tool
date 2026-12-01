@@ -21,6 +21,42 @@ def _json(path):
 
 
 class FimiCommonLoadTests(unittest.TestCase):
+    def test_box_envelope_keeps_sensor_components_and_unknown_tracking(self):
+        fixture = source_fixtures.FimiSourceParsingTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        frames = b''.join((
+            source_fixtures._box(0x0A, 431, 1200, ((169, 'f', 12.5), (128, 'B', 20))),
+            source_fixtures._box(0x32, 519, 1300, ((331, 'f', -2.5),)),
+            source_fixtures._box(0x64, 66, 1400, (
+                (5, 'f', 3), (9, 'f', 4), (13, 'f', 0),
+                (29, 'f', 0), (33, 'f', 0), (37, 'f', 1),
+            )),
+        ))
+        with fixture._prepared('aircraft.blackbox', 'BLACKBOX/000001.BOX', frames) as (case, ready):
+            mapped = map_prepared_inputs(case, (ready,), case.case_dir.parent / 'mapped', registry=fixture.registry)
+            final = normalize_mapped_handoff(mapped.mapped_manifest, case.case_dir.parent / 'normalized')
+            loaded = ingest_fimi_results(case, final.normalized_manifest)
+            with closing(sqlite3.connect(loaded.database)) as db:
+                envelopes = [json.loads(row[0])['common_observations'] for row in db.execute('''
+                    SELECT quality_json FROM time_position
+                    WHERE json_type(quality_json, '$.common_observations')='object'
+                ''')]
+                measurements = {m['measurement_id']: m for e in envelopes for m in e['measurements']}
+                self.assertEqual(measurements['home_dist']['value'], 12.5)
+                self.assertEqual(measurements['rel_alt']['value'], -2.5)
+                for identity, norm in (('imu1.norm', 5), ('imu2.norm', 1)):
+                    measurement = measurements[identity]
+                    self.assertEqual(measurement['value'], norm)
+                    self.assertEqual(measurement['value_kind'], 'derived')
+                    self.assertEqual(len(measurement['source_refs']), 3)
+                    self.assertTrue(measurement['reference']['key'].endswith('/' + identity.split('.')[0]))
+                quality, = db.execute('SELECT quality_json FROM behavior WHERE target_detection_state IS NOT NULL').fetchone()
+                quality = json.loads(quality)
+                self.assertNotIn('semantic_key', quality['target_detection_state']['context'].get('code_meaning', {}))
+                self.assertTrue(any(d['code'] == 'state_semantics_unconfirmed'
+                                    for d in quality['common_observations']['diagnostics']))
+
     @contextmanager
     def _published(self):
         frame = source_fixtures._box(0x0A, 431, 1200, (

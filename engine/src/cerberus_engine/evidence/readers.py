@@ -9,6 +9,7 @@ import gzip
 import hashlib
 from itertools import count
 import lzma
+import logging
 from pathlib import Path, PureWindowsPath
 import os
 import re
@@ -885,7 +886,7 @@ def _check_folder(folder: _LocalItem) -> None:
         raise folder.error
     if folder.information is None or folder.kind != "directory":
         raise OSError("The source is not a regular directory.")
-    if _stat_signature(folder.information) != _stat_signature(folder.path.lstat()):
+    if _signature_changed(folder.path, _stat_signature(folder.information), _stat_signature(folder.path.lstat())):
         raise OSError("The source directory changed after it was found.")
 
 
@@ -1223,11 +1224,27 @@ def _stat_signature(information: os.stat_result, *, compare_path_and_handle: boo
     if compare_path_and_handle and os.name == "nt":
         # Windows lstat can derive execute bits from the name. fstat has no filename.
         mode &= ~0o111
+    # Directory allocation size is API-dependent on Windows, not content identity.
+    # Keep file/link sizes and directory identity, mode and timestamps strict.
     signature = (
-        information.st_dev, information.st_ino, mode, information.st_size, information.st_mtime_ns,
+        information.st_dev, information.st_ino, mode,
+        0 if _local_kind(information) == "directory" else information.st_size, information.st_mtime_ns,
     )
     # Path and handle APIs can report different ctime values on Windows.
     return signature if compare_path_and_handle else (*signature, information.st_ctime_ns)
+
+
+def _signature_changed(path: Path, before: tuple[int, ...], after: tuple[int, ...]) -> bool:
+    """Compare normalized source attributes and log a failed integrity check."""
+    if before == after:
+        return False
+    fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+    changes = {name: (old, new) for name, old, new in zip(fields, before, after) if old != new}
+    logging.getLogger(__name__).warning(
+        "Source integrity check failed: path=%s changed_attributes=%s before=%s after=%s",
+        path, changes, before, after,
+    )
+    return True
 
 
 @contextmanager
@@ -1238,15 +1255,15 @@ def _open_local(path: Path, before: os.stat_result) -> Iterator[BinaryIO]:
         opened = os.fstat(stream.fileno())
         descriptor_signature = _stat_signature(opened)
         if (
-            _stat_signature(before, compare_path_and_handle=True)
-            != _stat_signature(opened, compare_path_and_handle=True)
-            or path_signature != _stat_signature(path.lstat())
+            _signature_changed(path, _stat_signature(before, compare_path_and_handle=True),
+                               _stat_signature(opened, compare_path_and_handle=True))
+            or _signature_changed(path, path_signature, _stat_signature(path.lstat()))
         ):
             raise OSError("Source changed before it could be read.")
         yield stream
         if (
-            descriptor_signature != _stat_signature(os.fstat(stream.fileno()))
-            or path_signature != _stat_signature(path.lstat())
+            _signature_changed(path, descriptor_signature, _stat_signature(os.fstat(stream.fileno())))
+            or _signature_changed(path, path_signature, _stat_signature(path.lstat()))
         ):
             raise OSError("Source changed while it was being read.")
 
