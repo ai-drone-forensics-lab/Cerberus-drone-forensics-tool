@@ -4385,7 +4385,7 @@ def _fimi_protected_scope(platform: str, paths: tuple[str, ...]):
     def check(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
         original = (context.input_source_metadata.get("input_role") == platform
                     and not context.inventory.processing.get("external_processing")
-                    and context.file_id not in context.inventory.original_links)
+                    and not context.original_links)
         original_kind = PurePosixPath(context.original_path.replace("\\", "/")).suffix.casefold()
         if not original or original_kind != "." + probe.details["native_log_kind"]:
             return replace(probe, status="pending",
