@@ -520,8 +520,12 @@ internal static partial class Program
         var shell = new Cerberus.Desktop.MainWindow(new DesktopEngineClient(repo, configPath));
         var vm = (EvidenceIntakeViewModel)shell.DataContext;
         var djiModel = Environment.GetEnvironmentVariable("CERBERUS_TEST_DJI_MODEL");
-        vm.SelectManufacturer.Execute(vm.Manufacturers[djiModel is null ? 0 : 1]); vm.SelectedModel = djiModel ?? "X1 Pro";
-        vm.Sources.Single(s => s.Key == (djiModel is null ? "ios" : "aircraft")).Path = source; vm.WorkspacePath = output; vm.Step = 2;
+        var manufacturer=Environment.GetEnvironmentVariable("CERBERUS_TEST_MANUFACTURER") ?? (djiModel is null?"HOVERAir":"DJI");
+        var model=Environment.GetEnvironmentVariable("CERBERUS_TEST_MODEL") ?? djiModel ?? "X1 Pro";
+        vm.SelectManufacturer.Execute(vm.Manufacturers.Single(m=>m.Name==manufacturer)); vm.SelectedModel = model;
+        if(Environment.GetEnvironmentVariable("CERBERUS_TEST_INPUTS") is {} inputs)
+            foreach(var (role,path) in JsonSerializer.Deserialize<Dictionary<string,string>>(inputs)!)vm.Sources.Single(s=>s.Key==role).Path=path;
+        else vm.Sources.Single(s => s.Key == (manufacturer=="HOVERAir" ? "ios" : "aircraft")).Path = source; vm.WorkspacePath = output; vm.Step = 2;
         vm.Next.Execute(null);
         var task = shell.CurrentAnalysisTask ?? throw new Exception("Case start did not invoke the engine");
         var frame = new DispatcherFrame();

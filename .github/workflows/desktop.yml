@@ -43,3 +43,5 @@ jobs:
         run: |
           $python = (Get-Command python).Source
           dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-process-cancel $python
+      - name: Desktop Python syntax
+        run: python -m compileall -q eng tests/desktop

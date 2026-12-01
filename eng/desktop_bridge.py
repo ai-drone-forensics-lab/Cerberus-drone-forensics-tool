@@ -101,6 +101,9 @@ def run(request, config):
     if request["manufacturer"] == "DJI":
         from desktop_dji_pipeline import run_dji
         return run_dji(request, config, run_analysis, version, report, emit, result_summary, sha)
+    from desktop_plugin_pipeline import ROUTES, run_plugin
+    if (request["manufacturer"], request["model"]) in ROUTES:
+        return run_plugin(request, config, run_analysis, version, report, emit, result_summary, sha)
     folders = request["sourceFolders"]
     if not folders or any(k not in {"aircraft", "android", "ios"} for k in folders):
         raise ValueError("Provide aircraft, Android or iOS inputs")

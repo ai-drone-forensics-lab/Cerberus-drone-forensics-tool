@@ -14,7 +14,7 @@ The desktop calls `process_aircraft_input`, `run_dji_fly`, or `run_prepared_file
 
 PR #168 has no detailed progress callback: Parsing therefore explicitly covers the native combined pipeline. Mapping, Normalization and Common completion are acknowledged only after the public call returns with committed output. These are not real-time internal progress measurements. The general Analysis engine may produce few/no trajectories or action links when the source fixture lacks the required semantics; the UI does not fabricate them.
 
-Validation used public synthetic fixtures, not acquired case evidence. Actual encrypted datasets and their matching key files still require operator validation. Existing open result folders can be inspected through the same validated result reader; this does not add raw intake support to other manufacturers.
+Validation used public synthetic fixtures, not acquired case evidence. Actual encrypted datasets and their matching key files still require operator validation. Existing open result folders can be inspected through the same validated result reader; the separate Atom2/FIMI folder workflows are documented in desktop-team-testing.md.
 
 ## Checks
 

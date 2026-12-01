@@ -89,7 +89,7 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual(list(path.iterdir()), [sentinel])
 
     def test_unavailable_complete_plugin_is_not_simulated(self):
-        self.request.update(manufacturer="Potensic", model="ATOM 2")
+        self.request.update(manufacturer="Unknown", model="Unsupported")
         completed, messages = self.invoke()
         self.assertNotEqual(completed.returncode, 0)
         self.assertEqual(messages[-1]["type"], "error")

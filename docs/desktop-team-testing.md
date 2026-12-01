@@ -112,9 +112,8 @@ merge한 뒤 엔진 테스트를 실행하세요. 이 UI PR은 엔진 PR을 merg
 - `cerberus_engine.analysis.runner.run_analysis` 및 완료된 schema 5~8 Analysis DB.
 - 엔진 체크아웃의 plugins 및 DB migrations, 해당 엔진의 Python 의존성.
 
-현재 새 증거 분석 브리지는 **HOVERAir X1 Pro**의 전체 workflow만 지원합니다.
-다른 제조사 선택은 UI에 존재해도 실행 시 지원 불가로 명확하게 실패합니다.
-다른 기종은 현재 호환 Common/Analysis DB를 열어 결과 표시를 테스트하세요.
+현재 새 증거 분석 브리지는 **HOVERAir X1 Pro, DJI, Potensic ATOM 2, FIMI X8 SE**의 공개 플러그인 workflow를 지원합니다.
+각 플러그인이 실제 설치된 호환 엔진을 설정해야 합니다. FIMI는 현재 플러그인의 X8 SE 2022 V2 범위를 따릅니다.
 누락된 엔진 기능을 가짜 진행률로 대체하지 않습니다. 공개 PR 구조는 자체 progress 콜백을 요구하지 않습니다.
 
 앱에서 제조사/기종 → 실제 기체·Android·iOS 폴더 → 증거와 분리된 작업 공간을 선택하고
@@ -168,9 +167,9 @@ UI 체크아웃으로 지정하고 엔진 설정을 제공하세요. 개발자 P
 반복 관측을 묶어도 근거 이벤트 ID는 모두 유지합니다. 실제 타임라인에는 UTC 날짜를 표시하고,
 지도와 타임라인 모두 gap/missing/reset/time_reverse 경계를 구분해 유지합니다.
 
-현재 Desktop의 **새 분석 연결**은 HOVER 폴더 입력만 지원합니다. Atom2 플러그인이
-엔진에 없다는 뜻은 아닙니다. ZIP/TAR/디스크 이미지와 여러 기체 입력 등록까지 연결되기 전에는
-다른 기종의 새 분석을 등록 화면에서 안내·차단하고, 호환 DB 열기를 사용합니다.
+현재 Desktop의 **새 분석 연결**은 기존 출처별 폴더 선택을 그대로 사용합니다. Atom2/FIMI도 등록한 폴더를
+실제 엔진에 전달합니다. Atom2 ZIP을 풀지 않고 선택 폴더 안에 둔 입력도 검증했습니다. 폴더 밖의
+아카이브 파일을 직접 선택하거나 같은 출처의 여러 루트를 선택하는 별도 UI는 추가하지 않았습니다.
 
 `sourceFolders`는 실제 폴더 연결이고, `evidenceLinks`는 Common 기록을 Evidence 파일 목록에
 대응시키는 별도 설정입니다. 원문 링크가 필요하면 아래 항목을 결과 manifest에 추가합니다.
@@ -211,7 +210,7 @@ Evidence DB의 입력 UUID·파일 UUID를 Common 참조와 대조합니다. `lo
 HEX는 고정 폭 글꼴로 오프셋, 00~0F 바이트 열, 디코딩 텍스트를 정렬합니다.
 본문과 다른 보기의 기존 글꼴은 유지합니다. DJI 입력에는 플랫폼 선택 없이 Android와 iOS의
 키/IV 메모 파일을 각각 선택할 수 있습니다. 키 메모의 경로는 해당 플랫폼의 DJI 실행 어댑터로 전달되며 키/IV 바이트는 요청·결과 JSON에 기록하지 않습니다.
-HOVER와 DJI 새 분석을 지원하며 Atom2/FIMI 새 분석은 아직 지원하지 않습니다.
+HOVER·DJI·Atom2·FIMI 새 분석을 지원합니다.
 
 실행 중 로딩 화면의 **분석 중지**는 엔진 취소 토큰으로 연결됩니다. 엔진 프로세스와 자식 프로세스의
 종료를 기다린 후 등록 화면으로 돌아갈 수 있으며, 생성된 파일은 삭제하지 않습니다.
@@ -255,8 +254,8 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
 ## 이슈 종료 판단
 
 - #162: WPF 및 팀 결과 검증 기능과 HOVER/DJI 실행 경로를 구현·검증했습니다. PR #163 검토·병합 후 종료 대상입니다.
-- #164: 타임라인 누락·원본 연결·집계·날짜·끊김 표시를 반영했습니다. Atom2 새 분석은 미지원 범위를
-  사전에 알리는 방식으로 이슈의 완료 조건을 충족합니다. Atom2 아카이브/SD/다중 입력의 새 분석 구현을 뜻하지 않습니다.
+- #164: 타임라인 누락·원본 연결·집계·날짜·끊김 표시를 반영했습니다. Atom2 새 분석도 공개 플러그인 처리 경로에 연결했습니다.
+  기존 폴더 입력과 폴더 안의 ZIP을 검증했으며 파일 직접 선택·다중 루트 선택 UI의 추가는 아닙니다.
 - #169: LF/바이트 원문 위치, SQLite 행 선택, 앞뒤 페이지, 바이너리 HEX 열기, 독립 위치 표본의
   원본 연결과 확장 locator 표시를 수정했습니다. 원본 무변경 및 native WPF/WebView2 회귀 검사 후 PR #163 종료 대상입니다.
 - #174: 엔진 PR #175로 이미 종료됐습니다. Desktop 실행 설정도 그 수정이 포함된 엔진을 가리켜야 합니다.
@@ -269,3 +268,24 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
   스키마 8은 새 엔진의 실제 재분석 결과이며, 읽기 전용 UI는 어느 버전에서도 migration을 실행하지 않습니다.
 - Atom2 실제 원본 전체는 이번 환경에 없으므로 #169의 바이트/줄/SQLite와 이벤트 없는 위치 표본 문제는
   이슈의 조건을 재현하는 독립 합성 파일·DB 및 live WebView2로 확인했습니다. 실제 취득 DJI 자료의 정확성도 별도 검증 범위입니다.
+
+## Atom2 / FIMI 새 사건 실행
+
+- 기존 제조사·기종과 기체/Android/iOS 폴더를 고른 후 작업 폴더에서 **사건 분석 시작**을 누릅니다.
+  실제 증거 등록·SHA-256·탐지·플러그인 파싱/매핑/정규화·Common 적재·Analysis DB 생성과 검증 뒤 대시보드가 열립니다.
+- Atom2는 `plugins.potensic_atom2.processing.process_input`을 입력별로 호출합니다. 이 공개 함수는
+  작업 소유권과 스냅샷을 재확인하므로 선행 UI 탐지 후 내부에서 탐지를 다시 검증합니다. Common 적재는 한 번씩 수행합니다.
+- FIMI는 `plugins.fimi_x8_se.pipeline.process_prepared_inputs`에 준비된 출처 전체를 함께 전달합니다.
+  acquisition scope, Android/iOS 시각 오차 기준, 물리 근거와 관측 계약은 플러그인 기본 동작을 따릅니다.
+  제조사·플랫폼만으로 UTC나 사건 행동을 새로 만들어 붙이지 않습니다. 현재 검증은 #173 플러그인과 스키마 8 엔진입니다.
+- 두 공개 함수는 내부 단계별 실시간 progress 콜백이 없습니다. **파싱**에는 내부 매핑·정규화·Common 적재까지
+  묶여 실행됨을 표시하며, 매핑/정규화/Common 단계는 함수 반환 후 완료 확인으로 보고합니다. 진행률을 추정하지 않습니다.
+- 처리 실패, 미완료 탐지, 사용 가능한 타깃/기록 부재는 완료 결과로 열지 않습니다. 플러그인의 PARTIAL과
+  정규화 실패·거부 수는 결과의 partial 표시로 전달합니다. 중지는 기존 엔진 프로세스 트리 취소 경로를 사용합니다.
+- 엔진이 연 아카이브의 가상 내부 경로는 실제 폴더의 파일과 다를 수 있습니다. 파일 탐색기는 선택 폴더의
+  물리 파일을 표시하며, 실제 내부 파일이 별도로 연결되지 않았으면 원문 보기를 활성화하지 않습니다.
+- `CERBERUS_ENGINE_CONFIG`를 설정하고 `python -m unittest discover -s tests/desktop -p test_desktop_manufacturers.py -v`로
+  합성 원본의 Atom2 3출처·ZIP 포함 폴더, FIMI 3출처, 실패 처리와 입력 무변경을 검증합니다.
+- `--engine-integration`은 `CERBERUS_TEST_MANUFACTURER`, `CERBERUS_TEST_MODEL`, `CERBERUS_TEST_SOURCE`와
+  선택적 `CERBERUS_TEST_INPUTS`(aircraft/android/ios 경로의 JSON 객체)로 실제 WPF 시작 경로를 검증합니다.
+  테스트의 합성 입력을 실제 취득 사건 전체의 분석 정확성 검증으로 해석하지 마세요.

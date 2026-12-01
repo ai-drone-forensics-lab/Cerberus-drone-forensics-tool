@@ -69,7 +69,9 @@ internal static partial class Program
         Check(SourceLocator.RelativePath("../a","") is null && SourceLocator.RelativePath("wrong/a","right") is null, "Traversal and guessed prefixes are rejected");
         Check(new[] {"gap","missing","reset","time_reverse"}.Select(TimelineNarrative.BoundaryLabel).Distinct().Count()==4,"Four engine boundary reasons stay distinct");
         var vm = new EvidenceIntakeViewModel(new FakeDialogs()); vm.SelectManufacturer.Execute(vm.Manufacturers[2]); vm.SelectedModel="ATOM 2";
-        Check(!vm.SupportsNewAnalysis && vm.Notice.Contains("현재 UI"), "Atom2 intake explains the adapter limitation at selection");
+        Check(vm.SupportsNewAnalysis && vm.Notice.Length==0, "Atom2 intake enables its public workflow at selection");
+        vm.SelectManufacturer.Execute(vm.Manufacturers[3]);vm.SelectedModel="X8 SE";
+        Check(vm.SupportsNewAnalysis&&vm.Notice.Length==0,"FIMI intake enables its public workflow at selection");
         var temp=Path.Combine(Path.GetTempPath(),"cerberus-locator-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temp);
         try
         {

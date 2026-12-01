@@ -82,8 +82,9 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public bool IsWorkspaceStep => Step == 2;
     public bool HasManufacturer => manufacturer is not null;
     public bool IsDji => manufacturer?.Name == "DJI";
-    public bool SupportsNewAnalysis => manufacturer?.Name == "HOVERAir" && SelectedModel == "X1 Pro" || IsDji && SelectedModel is "Neo" or "Neo 2" or "Mavic Air 2" or "DJI Fly";
-    public const string UnsupportedNotice = "현재 UI는 HOVERAir X1 Pro와 DJI Neo·Neo 2·Mavic Air 2·DJI Fly의 새 분석을 지원합니다. 다른 기종은 분석 결과 열기를 사용하세요.";
+    public bool SupportsNewAnalysis => (manufacturer?.Name, SelectedModel) is ("HOVERAir", "X1 Pro") or ("Potensic", "ATOM 2") or ("FIMI", "X8 SE")
+        || IsDji && SelectedModel is "Neo" or "Neo 2" or "Mavic Air 2" or "DJI Fly";
+    public const string UnsupportedNotice = "선택한 기종의 새 분석 연결을 지원하지 않습니다. 분석 결과 열기를 사용하세요.";
     public string SelectedModel { get => selectedModel; set { if (Set(ref selectedModel, value)) { UpdateSummary(); Notice = value != "기종 선택" && !SupportsNewAnalysis ? UnsupportedNotice : ""; } } }
     public string Notice { get => notice; set => Set(ref notice, value); }
     public string WorkspacePath { get => workspacePath; set { if (Set(ref workspacePath, value)) { PreparedSelection = null; Changed(nameof(WorkspaceCaption)); } } }
