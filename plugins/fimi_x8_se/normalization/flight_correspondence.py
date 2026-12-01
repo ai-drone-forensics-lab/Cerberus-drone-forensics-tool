@@ -20,9 +20,10 @@ def _valid_position(lat, lon):
             and (lat != 0 or lon != 0))
 
 
-def score(nav, device, shift):
+def score(nav, device, shift, *, times=None):
     """Require every device fix to be covered, without extrapolating a BOX gap."""
-    times = [p[0] for p in nav]
+    if times is None:
+        times = [p[0] for p in nav]
     errors, pairs = [], []
     for point in device:
         t = point[0] + shift
@@ -40,6 +41,23 @@ def score(nav, device, shift):
         errors.append(distance(pos, point[1:3]))
         pairs.append((left[3], right[3], point[3]))
     return (median(errors), errors, pairs) if len(errors) >= 10 else None
+
+
+def _copied_positions(exact, device, shift):
+    """Find exact-coordinate counterparts without scanning stationary runs.
+
+    Navigation is already strictly ordered by time. The two neighbours of the
+    insertion point include the nearest timestamp; evaluate the original
+    subtraction expression so the inclusive two-second boundary stays exact.
+    """
+    copied = []
+    for point in device:
+        times = exact.get(point[1:3], ())
+        index = bisect_left(times, point[0] + shift)
+        if ((index < len(times) and abs(times[index] - point[0] - shift) <= 2)
+                or (index > 0 and abs(times[index - 1] - point[0] - shift) <= 2)):
+            copied.append(point)
+    return copied
 
 
 class FlightCorrespondence:
@@ -110,6 +128,8 @@ class FlightCorrespondence:
         self.sessions.clear()
         self.rejected.clear()
         claims = defaultdict(list)
+        navigation = None
+        navigation_checks = {}
         for identity, app in self.apps.items():
             anchor, _ = anchors.get(app['row'])
             if anchor is None or len(app['heart']) < 10:
@@ -129,12 +149,16 @@ class FlightCorrespondence:
             boot_minus_elapsed = median(offsets)
             device = [p[:4] for p in positions]
             candidates = []
-            for box, nav in self.boxes.items():
-                if len(nav) < 10 or any(b[0] <= a[0] for a,b in zip(nav,nav[1:])):
-                    continue
+            if navigation is None:
+                navigation = {
+                    box: (nav, [point[0] for point in nav])
+                    for box, nav in self.boxes.items()
+                    if len(nav) >= 10 and not any(b[0] <= a[0] for a, b in zip(nav, nav[1:]))
+                }
+            for box, (nav, times) in navigation.items():
                 trials = []
                 for delta in (-.2, -.15, -.1, -.05, 0, .05, .1, .15, .2):
-                    result = score(nav, device, boot_minus_elapsed+delta)
+                    result = score(nav, device, boot_minus_elapsed+delta, times=times)
                     if result is not None and result[0] <= 1:
                         trials.append((result[0], delta, result))
                 if not trials:
@@ -142,15 +166,19 @@ class FlightCorrespondence:
                 cost, delta, result = min(trials, key=lambda x: x[:2])
                 # Invalid navigation can still identify a recording by a long,
                 # diverse exact coordinate sequence; never publish it as a path.
-                jumps = any(distance(a[1:3], b[1:3]) > 100000 and b[0]-a[0] < 2
-                            for a,b in zip(nav,nav[1:]))
-                exact = defaultdict(list)
-                for point in nav:
-                    exact[point[1:3]].append(point)
-                copied = [p for p in device if any(abs(q[0]-p[0]-boot_minus_elapsed) <= 2
-                                                   for q in exact.get(p[1:3], ()))]
-                if jumps and (len(copied) < .7*len(device) or len({p[1:3] for p in copied}) < 10):
-                    continue
+                if box not in navigation_checks:
+                    jumps = any(distance(a[1:3], b[1:3]) > 100000 and b[0]-a[0] < 2
+                                for a,b in zip(nav,nav[1:]))
+                    exact = defaultdict(list)
+                    if jumps:
+                        for point in nav:
+                            exact[point[1:3]].append(point[0])
+                    navigation_checks[box] = jumps, exact
+                jumps, exact = navigation_checks[box]
+                if jumps:
+                    copied = _copied_positions(exact, device, boot_minus_elapsed)
+                    if len(copied) < .7*len(device) or len({p[1:3] for p in copied}) < 10:
+                        continue
                 proof = {
                     'rule': 'fimi.native_boot_complete_navigation.v1',
                     'aircraft': self.sources[box], 'device': self.sources[identity],

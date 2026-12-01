@@ -15,6 +15,21 @@ from plugins.fimi_x8_se.tests.benchmark_loading import fingerprint
 
 
 class LoadingReceiptsTests(unittest.TestCase):
+    def test_processing_flow_reports_stage_durations(self):
+        from plugins.fimi_x8_se.pipeline import process_prepared_inputs
+        import json
+        fixture = fixtures.FimiSourceParsingTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        payload = fixtures._box(0x0A, 431, 10, ((60, "B", 2),))
+        with fixture._prepared("aircraft.blackbox", "BLACKBOX/000001.BOX", payload) as (case, ready):
+            output = case.case_dir.parent / "flow"
+            result = process_prepared_inputs(case, (ready,), output, registry=fixture.registry)
+            self.assertEqual(set(result.timings), {"parsing_mapping_seconds", "normalization_seconds",
+                                                  "common_loading_seconds"})
+            self.assertTrue(all(value > 0 for value in result.timings.values()))
+            self.assertEqual(json.loads((output / "flow.json").read_text(encoding="utf-8"))["timings"], result.timings)
+
     @contextmanager
     def published(self, count=3):
         fixture = fixtures.FimiSourceParsingTests()

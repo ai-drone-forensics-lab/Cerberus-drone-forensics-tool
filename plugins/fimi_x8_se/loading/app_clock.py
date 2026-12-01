@@ -44,7 +44,10 @@ class AppClockVerifier:
             if observation is None or _check_observation(observation, _snapshot_fields(row)):
                 raise ValueError("A playback receipt needs its original elapsed-time observation.")
             elapsed = _elapsed(row, observation, "app_log", 1000, (-2**31, 2**31-1))
-            _app_time(row, elapsed, observation, self.anchors[key])
+            # Verification consumes the trusted source proof internally. It is
+            # not a new artifact publication: copying every anchor pair for each
+            # playback row turns a recording into quadratic allocation work.
+            _app_time(row, elapsed, observation, self.anchors[key], publish_evidence=False)
             checked = elapsed.context
             proof = checked.get("app_record_time_evidence")
             utc = checked.get("app_record_time_utc_s")
