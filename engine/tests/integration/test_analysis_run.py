@@ -563,6 +563,65 @@ class PositionTest(EngineCase):
                           ("two-gnss", None, None, None, None)])
         self.assertEqual(summary.position_ambiguous, 2)
 
+    def test_the_height_of_a_record_is_chosen_apart_from_its_horizontal_position(self):
+        # issue #156: a GNSS row and a row of local coordinates with a height, of one role, in one record. The
+        # fix was taken and the height of the other row was dropped with its coordinates
+        c = self.common
+        run = c.run("run-ios")
+        new = lambda name: c.record(run, name, "ios")  # noqa: E731
+
+        def fix(name, utc_s, role="Rt", **more):
+            c.sample(run, new(name), utc_s, role=role, lat=37.0, lon=127.0, frame="GNSS_NATIVE", **more)
+
+        def local(name, occurrence, height, role="Rt", ref="takeoff_relative", **more):
+            c.sample(run, name, None, occurrence, role=role, x=3.0, y=4.0, frame="SOURCE_LOCAL", height=height,
+                     height_ref=ref, **more)
+
+        fix("split", 100.0)
+        local("split", 1, 7.0)
+        c.sample(run, "split", 100.0, 2, role="Rt")             # a row with the time alone
+        fix("own", 101.0, height=1.0, height_ref="takeoff_relative")
+        local("own", 1, 9.0)                                    # the fix states its own height
+        fix("bases", 102.0)
+        local("bases", 1, 7.0)
+        local("bases", 2, 7.0, origin="second")                 # one value on two height bases
+        fix("values", 103.0)
+        local("values", 1, 7.0)
+        c.sample(run, "values", None, 2, role="Rt", height=8.0, height_ref="takeoff_relative")   # two values
+        fix("unknown", 104.0)
+        local("unknown", 1, 5.0, ref="weird")                   # taken as it is: the reference stays unknown
+        fix("alone", 105.0)
+        c.sample(run, "alone", None, 1, role="Rt", height=6.0, height_ref="msl")    # a height alone is no second fix
+        fix("role", 106.0, role="P")
+        local("role", 1, 7.0, role="Q")                         # P and Q are in as many records: the height is Q's
+        fix("neu", 107.0)
+        c.sample(run, "neu", None, 1, role="Rt", x=3.0, y=4.0, frame="NEU", height=7.0, height_ref="takeoff_relative")
+
+        summary = self.analyse()
+
+        takeoff = "run-ios.height.takeoff"
+        self.assertEqual(self.rows("SELECT source_record_id, pos_kind, lat, x_m, alt_m, height_ref, height_basis_ref, "
+                                   "alt_record_id FROM norm_record ORDER BY record_id"), [
+            ("split", "gnss", 37.0, None, 7.0, "relative", takeoff, None),
+            ("own", "gnss", 37.0, None, 1.0, "relative", takeoff, None),
+            ("bases", "gnss", 37.0, None, None, None, None, None),
+            ("values", "gnss", 37.0, None, None, None, None, None),
+            ("unknown", "gnss", 37.0, None, 5.0, "unknown", takeoff, None),
+            ("alone", "gnss", 37.0, None, 6.0, "msl", takeoff, None),
+            ("role", "gnss", 37.0, None, None, None, None, None),
+            ("neu", None, None, None, None, None, None, None)])      # two usable positions still disagree
+        self.assertEqual(summary.position_ambiguous, 1)
+        self.assertEqual(summary.height_rows, {"other_row": 3, "several_heights": 2, "other_role": 1})
+
+        from cerberus_engine.analysis.trace import Tracer
+        ids = self.record_ids()
+        with Tracer(self.analysis, c.path, []) as tracer:       # the trace names the row of each of the two
+            gives = lambda name: [(row["occurrence"], row.get("gives"))  # noqa: E731
+                                  for row in tracer.trace(ids[name])["common"]["rows"]]
+            self.assertEqual(gives("split"), [(0, ["position"]), (1, ["height"]), (2, None)])
+            self.assertEqual(gives("own"), [(0, ["position", "height"]), (1, None)])
+            self.assertEqual(gives("bases"), [(0, ["position"]), (1, None), (2, None)])
+
     def test_position_kind_status_and_height_reference(self):
         c = self.common
         run = c.run("run-android")
