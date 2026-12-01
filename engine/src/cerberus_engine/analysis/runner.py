@@ -62,6 +62,7 @@ class RunSummary:
     acquisition: dict
     positions: dict = field(default_factory=dict)       # records by pos_status
     position_ambiguous: int = 0
+    height_rows: dict = field(default_factory=dict)     # records by height_source: a height of another row (#156)
     session_ambiguous: int = 0                          # records whose UTC lies in several sessions: in none (#97)
     sessions: dict = field(default_factory=dict)        # sessions by source
     links: dict = field(default_factory=dict)           # session links by state
@@ -250,6 +251,8 @@ def run_analysis(
                 positions=dict(Counter(rec.position.pos_status for rec in recs
                                        if rec.position is not None and rec.position.pos_status is not None)),
                 position_ambiguous=position_ambiguous, session_ambiguous=session_ambiguous,
+                height_rows=dict(Counter(rec.position.height_source for rec in recs
+                                         if rec.position is not None and rec.position.height_source is not None)),
                 sessions=dict(Counter(session.platform or "unconfirmed" for session in sessions)),
                 links=dict(Counter(link.state for link in links)),
                 offsets=sum(1 for link in links if link.offset_s is not None),

@@ -98,6 +98,11 @@ def open_common_database(path: Path, *, case_ref: bytes | None = None,
     try:
         db.row_factory = sqlite3.Row
         _ensure_schema(db, case_ref, schema_version)
+        # Observation clocks are resolved per source record, including undated
+        # samples. A run-only index repeatedly scans every preceding sample.
+        with db:
+            db.execute("""CREATE INDEX IF NOT EXISTS ix_time_position_source_record
+                          ON time_position (common_run_id, source_record_id)""")
         db.execute("PRAGMA foreign_keys = ON")
         return db
     except BaseException:

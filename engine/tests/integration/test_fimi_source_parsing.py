@@ -129,6 +129,24 @@ class FimiSourceParsingTests(unittest.TestCase):
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         return records
 
+    def test_mobile_sport_state_keeps_reported_home_distance(self):
+        payload = struct.pack("<ddfhhhhhhf", 126.5, 37.5, 6.91, 131, -5,
+                              20, -30, 900, 0, 20.51)
+        for platform in ("android", "ios"):
+            with self.subTest(platform=platform):
+                records = self._parse(f"{platform}.playback", "flight.playback",
+                                      _playback(b"\x0c\x02", payload, 200))
+                distance = _fields(records[0])["homeDistance"]
+                self.assertAlmostEqual(distance.value, 20.51, places=4)
+                self.assertEqual(distance.data_type, "float32 LE")
+                self.assertEqual(distance.locator["byte_offset"], 60)
+
+    def test_short_sport_state_does_not_read_home_distance_from_another_record(self):
+        records = self._parse("ios.playback", "flight.playback",
+                              _playback(b"\x0c\x02", bytes(30), 200))
+        self.assertEqual(records[0].context["parse_status"], "unsupported")
+        self.assertNotIn("homeDistance", _fields(records[0]))
+
     def test_mapping_publishes_source_fields_and_manifest_after_parse_persists(self):
         payload = _box(0x0A, 431, 1200, ((153, "d", 37.5), (161, "d", 127.25)))
         with self._prepared("aircraft.blackbox", "BLACKBOX/000001.BOX", payload) as (case, prepared):

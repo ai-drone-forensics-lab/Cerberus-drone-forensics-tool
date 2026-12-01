@@ -137,14 +137,23 @@ def set_members(db: sqlite3.Connection, session: Session, track: Track) -> None:
                    ((session.session_id, rec.record_id) for rec in session.members))
     db.executemany("UPDATE norm_record SET segment_no = ?, break_before = ? WHERE record_id = ?",
                    ((point.segment_no, point.break_before, point.rec.record_id) for point in track.points))
+    # a height taken from another record (issue #148): the value, its reference and basis as that record states
+    # them, and the record itself
+    db.executemany(
+        "UPDATE norm_record SET alt_m = ?, height_ref = ?, height_basis_ref = ?, alt_record_id = ? WHERE record_id = ?",
+        ((h.position.alt_m, h.position.height_ref, h.position.height_basis_ref, h.record_id, point.rec.record_id)
+         for point in track.points for h in (point.height,) if h is not None))
 
 
 def add_link(db: sqlite3.Connection, link: Link) -> int:
+    """One session_link row, once both sessions have their ids. matched and mismatched name the other candidates
+    the pair was held against by their sessions (links.Link.grounds, issue #185)."""
+    matched, mismatched = link.grounds()
     cursor = db.execute(
         """INSERT INTO session_link (aircraft_session_id, device_session_id, state, matched, mismatched,
                                      candidate_count, offset_s, offset_records, time_relation)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (link.aircraft.session_id, link.device.session_id, link.state, _json(link.matched), _json(link.mismatched),
+        (link.aircraft.session_id, link.device.session_id, link.state, _json(matched), _json(mismatched),
          link.candidate_count, link.offset_s, None if link.offset_records is None else _json(link.offset_records),
          None if link.time_relation is None else _json(link.time_relation)),
     )
