@@ -7,15 +7,17 @@ from pathlib import Path
 
 from .actions import Action, as_row, dumps
 from .errors import AnalysisError
-from .events import ConditionStretch, Event, Overlap, WarningInterval
+from .events import STATE, UNDETERMINED, ConditionStretch, Event, Overlap, WarningInterval
+from .flow import FlowItem
 from .identity import Identity
 from .links import Link
 from .position import Position
+from .records import UTC, utc_clock
 from .sessions import Session
 from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
@@ -189,6 +191,46 @@ def add_events_and_actions(db: sqlite3.Connection, events: list[Event], actions:
           None if e.action is None else e.action.action_id, e.step, e.step_no, e.matched_by, e.event_type,
           e.state_item, e.function_name, e.value, e.meaning, None if e.reference is None else _json(e.reference))
          for e in events),
+    )
+
+
+def add_state_intervals(db: sqlite3.Connection, events: list[Event]) -> int:
+    """state_interval rows of the state events, once the events have their ids (issue #167)."""
+    rows = [(e.event_id, e.until.record_id, None if e.next is None else e.next.event_id, e.records, e.repeated,
+             e.widest_step, e.ended_by, e.rec.line, utc_clock(e.rec) if e.rec.line == UTC else None, e.rec.at, e.until.at,
+             None if e.next is None else e.next.rec.at)
+            for e in events if e.kind == STATE]
+    db.executemany(
+        """INSERT INTO state_interval (event_id, until_record_id, next_event_id, records, repeated_times,
+                                       widest_step_s, ended_by, timeline, clock, from_at, to_at, next_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+    return len(rows)
+
+
+def add_control_axes(db: sqlite3.Connection, events: list[Event]) -> int:
+    """control_input_axis rows of the control input stretches, once the events have their ids (issue #167)."""
+    rows = [(e.event_id, axis, v["records"], v["repeated_times"], v["min"], v["max"], v["first"], v["last"],
+             v["distinct"], v["changes"], UNDETERMINED)
+            for e in events if e.axes for axis, v in e.axes.items()]
+    db.executemany(
+        """INSERT INTO control_input_axis (event_id, axis, records, repeated_times, min_value, max_value,
+                                           first_value, last_value, distinct_values, changes, activity)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
+    return len(rows)
+
+
+def add_flows(db: sqlite3.Connection, items: list[FlowItem]) -> None:
+    """session_flow rows, once the sessions, links, events and warning intervals have their ids (issue #167)."""
+    db.executemany(
+        """INSERT INTO session_flow (session_id, timeline, seq, from_at, to_at, kind, item, event_id, interval_id,
+                                     record_id, until_record_id, reading, placed_by, link_id, shift_s, time_error_s,
+                                     clock, detail)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        ((i.session.session_id, i.timeline, i.seq, i.from_at, i.to_at, i.kind, i.item,
+          None if i.event is None else i.event.event_id, None if i.interval is None else i.interval.interval_id,
+          i.rec.record_id, i.until.record_id, i.reading, i.placed_by, None if i.link is None else i.link.link_id,
+          i.shift_s, i.time_error_s, i.clock, None if i.detail is None else _json(i.detail))
+         for i in items),
     )
 
 

@@ -128,6 +128,8 @@ class ControlRow:
     request_result: str | None
     command_state: str | None
     flight_action: str | None
+    # control_aileron, control_elevator, control_throttle and control_rudder as stored: the source's own scale
+    axes: tuple[float | None, ...] = (None, None, None, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -713,7 +715,7 @@ class CommonDb:
                 roles = ()
             if not roles:
                 continue
-            control.append(ControlRow(record_id, role, roles, link_key, *row[4:9]))
+            control.append(ControlRow(record_id, role, roles, link_key, *row[4:9], axes=tuple(row[9:13])))
             if "response" in roles and columns["request_result"] is not None:
                 results.append(columns["request_result"])
             if "command_state" in roles and columns["command_state"] is not None:

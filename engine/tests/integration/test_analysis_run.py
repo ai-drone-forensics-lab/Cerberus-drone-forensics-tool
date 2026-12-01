@@ -2,7 +2,7 @@
 
 Run row and base records, step 0 (acquisition), step 1 (record time, clock offset), step 2 (position check),
 step 3 (sessions, session links, identifiers), step 6 (tracks), step 4 (events, event chains), step 5 (verdicts),
-step 7 (the course of an action) and the trace back to the evidence.
+step 7 (the course of an action), step 8 (the flow of a session) and the trace back to the evidence.
 """
 
 import hashlib
@@ -326,11 +326,11 @@ class AnalysisRunTest(EngineCase):
                         "length(common_db_sha256), previous_analysis_run_id FROM analysis_run")
         self.assertEqual(len(run), 1)
         status, finished, scope, acquisition, version, rules, sha_length, previous = run[0]
-        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.7.0", 64, None))
+        self.assertEqual((status, finished, version, sha_length, previous), ("done", 1, "0.8.0", 64, None))
         self.assertEqual(json.loads(scope), {"inputs": [INPUT_A.hex(), INPUT_B.hex()],
                                              "common_runs": ["run-aircraft", "run-android"]})
         self.assertEqual(set(json.loads(rules)), {"acquisition", "record_time", "position", "session", "session_link",
-                                                  "identity", "track", "event", "action"})
+                                                  "identity", "track", "event", "action", "flow"})
         group = json.loads(acquisition)[PLUGIN]
         self.assertEqual((group["condition"], group["sources"], group["records"], group["platform_unconfirmed"]),
                          ("both", {"aircraft": True, "android": True, "ios": False},
@@ -478,7 +478,7 @@ class AnalysisRunTest(EngineCase):
 
         second = self.analyse(previous_run_id=1)
 
-        self.assertEqual(self.rows("PRAGMA user_version"), [(5,)])
+        self.assertEqual(self.rows("PRAGMA user_version"), [(6,)])
         self.assertEqual(self.rows("SELECT analysis_run_id, source_record_id, utc_s, rel_s, rel_clock FROM norm_record "
                                    "ORDER BY record_id"),
                          [(1, "old", 5.0, None, None),
@@ -3697,6 +3697,238 @@ class EventActionTest(EngineCase):
 
 
 CONTAINER = bytes([10]) * 16
+
+
+class ObservationTest(EngineCase):
+    """State intervals, the raw control axes and the flow of a session (issue #167)."""
+
+    def stated(self, run, name, utc_s, *, clock="UTC", platform="android", input_ref=INPUT_A, **columns):
+        """A record with one behavior row at a UTC time of a clock."""
+        self.common.record(run, name, platform, input_ref=input_ref)
+        self.common.behavior(run, name, utc_s=utc_s, clock=clock, **columns)
+
+    def rc(self, run, name, utc_s, stick, *, clock="UTC"):
+        self.common.record(run, name, "android")
+        self.common.control(run, name, utc_s, event_role="control_input", role="Rc", stick=stick, clock=clock)
+
+    def intervals(self):
+        """first record -> (last record, records, repeated_times, widest_step_s, ended_by, next record, from_at,
+        to_at, next_at) of each state interval."""
+        rows = self.rows("""SELECT n.source_record_id, u.source_record_id, i.records, i.repeated_times,
+                                   i.widest_step_s, i.ended_by, x.source_record_id, i.from_at, i.to_at, i.next_at
+                            FROM state_interval i JOIN event e ON e.event_id = i.event_id
+                            JOIN norm_record n ON n.record_id = e.record_id
+                            JOIN norm_record u ON u.record_id = i.until_record_id
+                            LEFT JOIN event f ON f.event_id = i.next_event_id
+                            LEFT JOIN norm_record x ON x.record_id = f.record_id""")
+        return {row[0]: row[1:] for row in rows}
+
+    def axes(self):
+        return self.rows("""SELECT n.source_record_id, a.axis, a.records, a.repeated_times, a.min_value, a.max_value,
+                                   a.first_value, a.last_value, a.distinct_values, a.changes, a.activity
+                            FROM control_input_axis a JOIN event e ON e.event_id = a.event_id
+                            JOIN norm_record n ON n.record_id = e.record_id ORDER BY 1, 2""")
+
+    def flow(self, session_id, timeline="utc"):
+        """(seq, from_at, to_at, kind, item, first record, last record, reading) of a session's flow on a timeline."""
+        return self.rows("""SELECT f.seq, f.from_at, f.to_at, f.kind, f.item, n.source_record_id, u.source_record_id,
+                                   f.reading
+                            FROM session_flow f JOIN norm_record n ON n.record_id = f.record_id
+                            JOIN norm_record u ON u.record_id = f.until_record_id
+                            WHERE f.session_id = ? AND f.timeline = ? ORDER BY f.seq""", session_id, timeline)
+
+    def test_a_state_interval_keeps_what_was_observed_of_a_value_and_how_it_ended(self):
+        from cerberus_engine.analysis.trace import Tracer
+        run = self.common.run("run-a")
+        for name, utc_s, value in (("a1", 100.0, "A"), ("a2", 101.0, "A"), ("a3", 101.0, "A"), ("b1", 103.0, "B"),
+                                   ("b2", 104.0, "B"), ("b3", 110.0, "B"), ("c1", 120.0, "C")):
+            self.stated(run, name, utc_s, tracking_state=value, role="Cam")
+
+        summary = self.analyse()
+
+        # a3 has the time of a2; b3 comes 6 s after b2, and c1 10 s after b3: the source was silent in between
+        self.assertEqual(self.intervals(), {
+            "a1": ("a3", 3, 1, 1.0, "changed", "b1", 100.0, 101.0, 103.0),
+            "b1": ("b2", 2, 0, 1.0, "gap", "b3", 103.0, 104.0, 110.0),
+            "b3": ("b3", 1, 0, 0.0, "gap", "c1", 110.0, 110.0, 120.0),
+            "c1": ("c1", 1, 0, 0.0, "stream_end", None, 120.0, 120.0, None)})
+        self.assertEqual(summary.state_intervals, {"changed": 1, "gap": 2, "stream_end": 1})
+        self.assertEqual(self.rows("SELECT DISTINCT timeline, clock FROM state_interval"),
+                         [("utc", f"{INPUT_A.hex()}:UTC")])
+        # states without a request are observations: no request, no execution and no action is made of them
+        self.assertEqual((summary.actions, self.rows("SELECT count(*) FROM action")), ({}, [(0,)]))
+        ids = self.record_ids()
+        (first,) = self.rows("SELECT event_id FROM event WHERE record_id = ?", ids["a1"])[0]
+        with Tracer(self.analysis, self.common.path, []) as tracer:
+            self.assertEqual(tracer.records_of("state_interval", first),
+                             [("state_first", ids["a1"]), ("state_last", ids["a3"]), ("state_next", ids["b1"])])
+
+    def test_a_request_for_the_value_and_a_reset_end_an_interval_and_a_reset_parts_control_input(self):
+        c = self.common
+        run = c.run("run-a")
+        self.stated(run, "f1", 200.0, flight_mode="FOLLOW", role="App")
+        c.record(run, "ask", "android")
+        c.control(run, "ask", 201.0, event_role="request", command="set_mode", params='"FOLLOW"')
+        self.stated(run, "f2", 202.0, flight_mode="FOLLOW", role="App")
+        # records with a UTC time that also hold the seconds of one counter, which goes back before the third
+        for name, utc_s, seconds in (("r1", 300.0, 50.0), ("r2", 301.0, 51.0), ("r3", 302.0, 2.0)):
+            self.stated(run, name, utc_s, tracking_state="T", role="Cam")
+            c.sample(run, name, None, elapsed=("boot_elapsed_s", seconds))
+        for name, utc_s, seconds in (("i1", 400.0, 60.0), ("i2", 401.0, 61.0), ("i3", 402.0, 3.0)):
+            self.rc(run, name, utc_s, (1.0, 1.0, 1.0, 1.0))
+            c.sample(run, name, None, elapsed=("boot_elapsed_s", seconds))
+
+        self.analyse()
+
+        found = self.intervals()
+        self.assertEqual(found["f1"][:6], ("f1", 1, 0, 0.0, "asked_again", "f2"))
+        self.assertEqual(found["r1"][:6], ("r2", 2, 0, 1.0, "reset", "r3"))
+        self.assertEqual(found["r3"][:6], ("r3", 1, 0, 0.0, "stream_end", None))
+        self.assertEqual([row[:3] for row in self.axes() if row[1] == "aileron"],
+                         [("i1", "aileron", 2), ("i3", "aileron", 1)])
+
+    def test_two_utc_clocks_of_one_source_are_two_streams(self):
+        run = self.common.run("run-a")
+        for name, utc_s, clock, value in (("u1", 100.0, "UTC", "A"), ("k1", 101.0, "CAM", "B"),
+                                          ("u2", 102.0, "UTC", "A"), ("k2", 103.0, "CAM", "B")):
+            self.stated(run, name, utc_s, clock=clock, tracking_state=value, role="Cam")
+        for name, utc_s, clock in (("x1", 100.0, "UTC"), ("y1", 101.0, "CAM"), ("x2", 102.0, "UTC")):
+            self.rc(run, name, utc_s, (1.0, 2.0, 3.0, 4.0), clock=clock)
+
+        self.analyse()
+
+        # read as one stream the values would alternate, four changes that no clock shows
+        self.assertEqual({name: row[:2] + row[4:6] for name, row in self.intervals().items()},
+                         {"u1": ("u2", 2, "stream_end", None), "k1": ("k2", 2, "stream_end", None)})
+        self.assertEqual(self.rows("SELECT clock FROM state_interval ORDER BY 1"),
+                         [(f"{INPUT_A.hex()}:CAM",), (f"{INPUT_A.hex()}:UTC",)])
+        self.assertEqual([row[:3] for row in self.axes() if row[1] == "aileron"],
+                         [("x1", "aileron", 2), ("y1", "aileron", 1)])
+
+    def test_control_axes_keep_the_raw_values_of_a_stretch_and_give_no_activity(self):
+        run = self.common.run("run-a")
+        sticks = ((100.0, (512.0, 512.0, 512.0, None)), (101.0, (512.0, 600.0, 512.0, None)),
+                  (101.0, (512.0, 600.0, 512.0, None)), (102.0, (512.0, 512.0, 300.0, None)),
+                  (110.0, (0.0, 0.0, 0.0, None)))
+        for number, (utc_s, stick) in enumerate(sticks):
+            self.rc(run, f"rc{number}", utc_s, stick)
+
+        summary = self.analyse()
+
+        # the aileron never moves from 512: a constant, which COMMON does not call neutral. No axis has an activity
+        self.assertEqual(self.axes(), [
+            ("rc0", "aileron", 4, 1, 512.0, 512.0, 512.0, 512.0, 1, 0, "undetermined"),
+            ("rc0", "elevator", 4, 1, 512.0, 600.0, 512.0, 512.0, 2, 2, "undetermined"),
+            ("rc0", "throttle", 4, 1, 300.0, 512.0, 512.0, 300.0, 2, 1, "undetermined"),
+            ("rc4", "aileron", 1, 0, 0.0, 0.0, 0.0, 0.0, 1, 0, "undetermined"),
+            ("rc4", "elevator", 1, 0, 0.0, 0.0, 0.0, 0.0, 1, 0, "undetermined"),
+            ("rc4", "throttle", 1, 0, 0.0, 0.0, 0.0, 0.0, 1, 0, "undetermined")])     # no rudder value, no row
+        self.assertEqual((summary.control_axes, summary.events, summary.actions), (6, {"control_input": 2}, {}))
+
+    def test_the_flow_of_a_session_puts_its_items_in_order_on_each_timeline(self):
+        from cerberus_engine.analysis.trace import Tracer
+        c = self.common
+        run = c.run("run-a")
+        for name, utc_s, lat, height, ground in (("p0", 100.0, 37.0, 0.0, 1), ("p1", 101.0, 37.0001, 1.0, 0),
+                                                 ("p2", 102.0, 37.0002, 9.0, 0), ("p3", 110.0, 37.0003, 3.0, 0),
+                                                 ("p4", 111.0, 37.0003, 0.0, 1)):
+            c.record(run, name, "android")
+            c.sample(run, name, utc_s, role="State", key="F", lat=lat, lon=127.0, height=height,
+                     height_ref="takeoff_relative", origin="second" if name == "p2" else "takeoff")
+            c.behavior(run, name, on_ground=ground)
+        for name, utc_s, mode in (("m1", 101.5, "7"), ("m2", 103.0, "7"), ("m3", 104.0, "1")):
+            self.stated(run, name, utc_s, flight_mode=mode, role="App")
+        self.rc(run, "rc1", 102.5, (1.0, 0.0, 0.0, 0.0))
+        self.rc(run, "rc2", 103.5, (2.0, 0.0, 0.0, 0.0))
+        self.stated(run, "w1", 105.0, warning='"GNSS weak"')
+        self.stated(run, "w2", 106.0, warning="[1]", quality=EventActionTest.bits([1], ("A0", [])))
+        c.record(run, "rel", "android")                                      # of the flight, on a counter only
+        c.sample(run, "rel", None, elapsed=("boot_elapsed_s", 5.0), key="F")
+        c.behavior(run, "rel", tracking_state="T", role="Cam")
+
+        summary = self.analyse()
+
+        ((session_id,),) = self.rows("SELECT session_id FROM flight_session")
+        utc = self.flow(session_id)
+        self.assertEqual([row[1:] for row in utc], [
+            (100.0, 100.0, "boundary", "key_start", "p0", "p0", "confirmed"),
+            (100.0, 102.0, "track_segment", "segment", "p0", "p2", "confirmed"),
+            (100.0, 100.0, "event", "state_change", "p0", "p0", "confirmed"),
+            (101.0, 101.0, "boundary", "takeoff", "p1", "p1", "confirmed"),
+            (101.0, 102.0, "event", "state_change", "p1", "p2", "confirmed"),     # p3 comes 8 s later: a new interval
+            (101.5, 103.0, "event", "state_change", "m1", "m2", "unknown"),
+            (102.5, 103.5, "event", "control_input", "rc1", "rc2", "unknown"),
+            (104.0, 104.0, "event", "state_change", "m3", "m3", "unknown"),
+            (105.0, 105.0, "event", "warning", "w1", "w1", "unknown"),
+            (106.0, 106.0, "warning_interval", "A0", "w2", "w2", "reference"),     # not its observation as well
+            (110.0, 111.0, "track_segment", "segment", "p3", "p4", "confirmed"),
+            (110.0, 110.0, "event", "state_change", "p3", "p3", "confirmed"),
+            (111.0, 111.0, "boundary", "key_end", "p4", "p4", "confirmed"),      # two boundaries of one record: by name
+            (111.0, 111.0, "boundary", "landing", "p4", "p4", "confirmed"),
+            (111.0, 111.0, "event", "state_change", "p4", "p4", "confirmed")])
+        self.assertEqual([row[0] for row in utc], list(range(len(utc))))
+        # the record on a counter is a flow of its own: its seconds are compared with no UTC time
+        (clock,) = self.rows("SELECT rel_clock FROM norm_record WHERE source_record_id = 'rel'")[0]
+        self.assertEqual(self.flow(session_id, clock),
+                         [(0, 5.0, 5.0, "event", "state_change", "rel", "rel", "unknown")])
+        details = {row[0]: json.loads(row[1]) for row in self.rows(
+            "SELECT f.item || ':' || n.source_record_id, f.detail FROM session_flow f "
+            "JOIN norm_record n ON n.record_id = f.record_id WHERE f.detail IS NOT NULL")}
+        first = details["segment:p0"]
+        self.assertEqual((first["segment_no"], first["points"], first["break_before"]), (0, 3, None))
+        self.assertAlmostEqual(first["path_m"], 2e-4 * math.pi * 6_371_000.0 / 180.0, delta=0.1)
+        self.assertEqual(first["straight_m"], first["path_m"])
+        # p2 states its height from another origin: it is a point of the segment and none of its heights
+        self.assertEqual(first["height"], {"height_ref": "relative", "first_m": 0.0, "last_m": 1.0,
+                                           "min_m": 0.0, "max_m": 1.0, "points": 2})
+        self.assertEqual(details["segment:p3"]["break_before"], "gap")
+        self.assertEqual((details["key_start:p0"], sorted(d["session"] for name, d in details.items()
+                                                          if name.endswith(":p4") and "session" in d)),
+                         ({"session": "start"}, ["end"]))
+        self.assertEqual(self.rows("SELECT DISTINCT placed_by, shift_s, time_error_s, link_id FROM session_flow"),
+                         [("own_clock", 0.0, 0.0, None)])
+        self.assertEqual(summary.flow_items, {"boundary": 4, "track_segment": 2, "event": 9, "warning_interval": 1})
+        # the flow adds no event and no action: ten events, nine of them items (not the warning whose bits were read)
+        self.assertEqual((sum(summary.events.values()), summary.actions), (10, {}))
+        ids = self.record_ids()
+        (segment,) = self.rows("SELECT flow_id FROM session_flow WHERE kind = 'track_segment' AND seq = 1")[0]
+        with Tracer(self.analysis, c.path, []) as tracer:
+            self.assertEqual(tracer.records_of("session_flow", segment),
+                             [("flow_first", ids["p0"]), ("flow_last", ids["p2"])])
+
+    def test_a_linked_pair_with_an_offset_puts_the_device_items_on_the_aircraft_clock(self):
+        c = self.common
+        aircraft = c.run("run-aircraft")
+        phone = c.run("run-android", input_ref=INPUT_B, parse_run=2)
+        self.flight(aircraft, "aircraft", ("a0", "a1", "a2", "a3"), (1000.0, 1010.0, 1100.0, 1110.0),
+                    input_ref=INPUT_A, key="K1")
+        self.flight(phone, "android", ("p0", "p1", "p2", "p3"), (998.0, 1008.0, 1098.5, 1108.5),
+                    input_ref=INPUT_B, key="K1")
+        self.stated(phone, "pm", 1050.0, input_ref=INPUT_B, flight_mode="7", role="App")
+        self.flight(phone, "android", ("q0", "q1", "q2", "q3"), (9000.0, 9010.0, 9100.0, 9110.0),
+                    input_ref=INPUT_B, file_ref=FILE_3)                          # another flight, linked to nothing
+
+        self.analyse()
+
+        ((link_id, offset),) = self.rows("SELECT link_id, offset_s FROM session_link WHERE state = 'linked'")
+        self.assertEqual(offset, 1.75)
+        rows = self.rows("""SELECT s.source_type, f.placed_by, f.link_id, f.shift_s, f.time_error_s, f.from_at
+                            FROM session_flow f JOIN flight_session s ON s.session_id = f.session_id
+                            JOIN norm_record n ON n.record_id = f.record_id
+                            WHERE n.source_record_id = 'pm' ORDER BY 1""")
+        # on the aircraft clock the phone's state is its time plus the offset, whose error is not measured
+        self.assertEqual(rows, [("aircraft", "link_offset", link_id, 1.75, None, 1051.75),
+                                ("android", "own_clock", None, 0.0, 0.0, 1050.0)])
+        placed = self.rows("""SELECT s.source_type, s.group_key, count(*) FROM session_flow f
+                              JOIN flight_session s ON s.session_id = f.session_id
+                              WHERE f.placed_by = 'link_offset' GROUP BY 1, 2""")
+        self.assertEqual([row[:2] for row in placed], [("aircraft", "K1")])     # only the linked pair shares a flow
+        order = self.rows("""SELECT n.source_record_id FROM session_flow f
+                             JOIN flight_session s ON s.session_id = f.session_id
+                             JOIN norm_record n ON n.record_id = f.record_id
+                             WHERE s.source_type = 'aircraft' AND f.kind = 'event' AND f.item = 'state_change'
+                             ORDER BY f.seq""")
+        self.assertEqual([name for (name,) in order], ["p0", "a0", "p1", "a1", "pm", "a2", "p2", "a3", "p3"])
 
 
 class EvidenceFixture:
