@@ -62,6 +62,13 @@ downstream height join. Other cases cover time ties, resets, provenance, app
 clock/flight requirements, retained raw app heights, hash/identity/window bounds
 and rejection/rollback of a forged private receipt.
 
+A read-only check of the existing acquisition verified the complete mapped
+artifact hash and all 540,747 records. All 35 BOX files passed the monotonic
+clock check. The index held 112,869 native height ticks. Of 1,893 sampled GPS
+records, 1,806 had an unambiguous witness within the window; the greatest time
+difference was 0.24 seconds. Others remained unjoined. This is coverage of a
+bounded sample, not a full Common reload or a guarantee for every GPS point.
+
 ## Empty observation tree
 
 This is a separate presentation issue. The existing case contains 31,722 events
