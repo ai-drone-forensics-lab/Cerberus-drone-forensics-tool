@@ -389,9 +389,50 @@ def _projected_results(row, results):
             projected.append(result)
     _project_app_receipt_time(row, projected)
     _project_flight_correspondence(row, projected)
+    _project_witnessed_height(row, projected)
     assess_tracking_context(row, projected)
     assess_warning_conditions(row, projected)
     return projected
+
+
+def _project_witnessed_height(row, results):
+    """Publish a nearby, witnessed BOX height, never relabel an app's raw height."""
+    receipt = row.get("_verified_fimi_height")
+    if receipt is None:
+        return
+    source = receipt["source_ref"]
+    source_id, file_id = receipt["identity"]
+    reference = {"source_input_ref": source_id, "source_file_ref": file_id}
+    basis = _basis("height", "m", {
+        "description": "FIMI BOX relative altitude in metres above the takeoff origin",
+        "origin_kind": "takeoff", "axis": "up",
+        "scope": {"profile_id": source["profile_id"], "profile_revision": source["profile_revision"],
+                  "platform": "aircraft", **reference},
+        "evidence_refs": [reference],
+    })
+    for result in results:
+        values = result["values"]
+        if (result["table"] != "time_position" or result["observation_role"] != "state_sample"
+                or values.get("latitude_deg") is None or values.get("longitude_deg") is None
+                or values.get("height_m") is not None and values.get("height_ref") not in (None, "unknown")):
+            continue
+        reported = None
+        if values.get("height_m") is not None:
+            reported = {"value_m": values["height_m"], "height_ref": values.get("height_ref"),
+                        "source_refs": result["quality"]["height_m"].get("source_refs", [])}
+        context = {key: receipt[key] for key in (
+            "rule", "source_sha256", "source_boot_ms", "target_boot_ms", "apart_s", "window_s")}
+        context.update(height_source="witnessed_box_rel_alt", origin_status="confirmed",
+                       reported_mobile_height=reported)
+        for key in ("flight_key", "clock_uncertainty_s"):
+            if key in receipt:
+                context[key] = receipt[key]
+        if "flight_key" in receipt:
+            context["absolute_sensor_latency"] = "unconfirmed"
+        quality = {"status": "valid", "unit": "m", "time_basis": None, "coordinate_frame": None,
+                   "basis_refs": [basis["basis_ref"]], "rule_id": receipt["rule"],
+                   "source_refs": [source], "context": context, "reason_code": None}
+        _append_column(result, "height_m", receipt["value_m"], quality, basis)
 
 
 def _project_box_navigation(row, result):

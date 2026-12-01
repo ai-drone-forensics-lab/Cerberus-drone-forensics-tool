@@ -211,8 +211,10 @@ def _flight_verifier(root, manifest, evidence, cancel):
     from plugins.fimi_x8_se.normalization.flight_correspondence import FlightCorrespondence
     from plugins.fimi_x8_se.normalization.normalizer import _Anchors
     from plugins.fimi_x8_se.loading.box_evidence import BoxBootEvidence
+    from plugins.fimi_x8_se.loading.height_evidence import BoxHeightEvidence
     collector = FlightCorrespondence()
     collector.box_boot_evidence = BoxBootEvidence()
+    collector.box_height_evidence = BoxHeightEvidence(collector.box_boot_evidence)
     anchors = _Anchors({'android': 32, 'ios': 5})
     mapped = manifest['artifacts']['mapped']
     path = _published_path(root, mapped['path'])
@@ -226,6 +228,7 @@ def _flight_verifier(root, manifest, evidence, cancel):
                 raise ValueError('Flight correspondence needs an unchanged mapped source.')
             collector.observe(row)
             collector.box_boot_evidence.observe(row)
+            collector.box_height_evidence.observe(row)
             anchors.observe(row)
             count += 1
     if digest.hexdigest() != mapped['sha256'] or count != mapped['record_count']:
