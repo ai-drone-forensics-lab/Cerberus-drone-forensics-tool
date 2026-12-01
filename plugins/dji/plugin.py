@@ -24,6 +24,8 @@ from .neo.aircraft.normalization import (
 )
 from .neo.aircraft.common_db import EvidenceBinding, load_common_db
 from .neo.aircraft.jsonl import normalize_jsonl_in_place, write_mapping_jsonl
+from .neo.aircraft.jsonl import MappingContext
+from .neo.aircraft.performance import record_pipeline_timing, stage
 from .mavic_air2.aircraft import MavicAircraftTarget, MavicAircraftParser
 from .mavic_air2.aircraft.records import MavicParsedRecord
 from .mavic_air2.aircraft.mapping.mapper import MavicMappedRecord, map_record as map_mavic_record
@@ -176,6 +178,7 @@ class DjiNeoPlugin:
         for parsed in self.iter_aircraft_records(target):
             yield map_aircraft_record(parsed)
 
+    @record_pipeline_timing
     def run_aircraft_pipeline(
         self, target: AircraftSessionTarget, *, jsonl_path: Path,
         common_db_path: Path, run_id: str, case_id: str,
@@ -185,7 +188,7 @@ class DjiNeoPlugin:
 
         all_refs = target.dat_files + tuple(ref for ref in (
             target.cam_log, target.system_log, target.focus_track_log,
-            target.target_manager_log, target.export_list_json) if ref is not None)
+            target.target_manager_log, target.export_list_json, target.motion_log) if ref is not None)
         evidence_id = target.dat_files[0].evidence_id
         if evidence_id not in evidence:
             raise ValueError(f"missing Evidence binding: {evidence_id}")
@@ -201,23 +204,28 @@ class DjiNeoPlugin:
         summary_output = (Path(jsonl_path).parent / Path(jsonl_path).stem
                           / run_key / "mapped.jsonl")
         summary_status = "failed"
+        context = MappingContext(input_id=source_binding.input_id,file_ids=by_path)
         try:
-            mapped_count = write_mapping_jsonl(
-                (map_aircraft_record(record) for record in
-                 summary.records(self.iter_aircraft_records(target))),
-                jsonl_path, run_id=run_id)
+            with stage('parsing_mapping_jsonl_and_context'):
+                mapped_count = write_mapping_jsonl(
+                    (map_aircraft_record(record) for record in
+                     summary.records(self.iter_aircraft_records(target))),
+                    jsonl_path, run_id=run_id, context=context)
             summary_status = "completed"
         except (KeyboardInterrupt, GeneratorExit):
             summary_status = "interrupted"
             raise
         finally:
             summary.write(summary_output, status=summary_status)
-        normalized_count = normalize_jsonl_in_place(
-            jsonl_path, input_id=source_binding.input_id, file_ids=by_path)
+        with stage('normalization_jsonl'):
+            normalized_count = normalize_jsonl_in_place(
+                jsonl_path, input_id=source_binding.input_id, file_ids=by_path,context=context)
         if normalized_count != mapped_count:
             raise ValueError("mapping and normalization record counts differ")
-        loaded_count = load_common_db(
-            jsonl_path, common_db_path, case_id=case_id, evidence=bound)
+        del context  # Release anchors/collectors before the SQLite loading phase.
+        with stage('common_load'):
+            loaded_count = load_common_db(
+                jsonl_path, common_db_path, case_id=case_id, evidence=bound)
         if loaded_count != normalized_count:
             raise ValueError("normalization and COMMON DB record counts differ")
         return loaded_count
