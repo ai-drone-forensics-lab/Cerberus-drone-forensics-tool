@@ -28,6 +28,8 @@ jobs:
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-cross-model
       - name: Desktop smoke
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build
+      - name: Evidence file and Atom SD intake
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-input-intake
       - name: Evidence counts and preview availability
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-evidence-modes
       - name: Analysis stop and DJI intake
@@ -45,3 +47,5 @@ jobs:
           dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-process-cancel $python
       - name: Desktop Python syntax
         run: python -m compileall -q eng tests/desktop
+      - name: Desktop input transport validation
+        run: python -m unittest discover -s tests/desktop -p test_desktop_inputs.py -v

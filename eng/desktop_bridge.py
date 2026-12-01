@@ -65,7 +65,7 @@ def result_summary(case_dir, selection, opened, analysis_summary, engine_version
     for item in opened:
         with readonly(item.database_path) as db:
             count = db.execute("SELECT count(*) FROM file_entry WHERE entry_type NOT IN ('DIRECTORY','directory','DIR') AND sha256 IS NOT NULL AND input_source_id=?", (item.input_source_id.bytes,)).fetchone()[0]
-        sources.append({"key": item.input_role, "count": count, "database": str(item.database_path),
+        sources.append({"key": getattr(item,"desktop_key",item.input_role), "inputRole": item.input_role, "acquisitionSource": getattr(item,"desktop_acquisition_source",None), "count": count, "database": str(item.database_path),
                         "inputSourceId": str(item.input_source_id), "status": item.status})
     return {"caseId": json.loads((case_dir / "case.json").read_text("utf-8"))["case_id"],
             "caseDirectory": str(case_dir), "commonDatabase": str(common), "analysisDatabase": str(analysis),
@@ -81,7 +81,6 @@ def run(request, config):
     sys.path.insert(0, str(root / "engine/src"))
     sys.path.insert(0, str(root))
     from cerberus_engine.cases.session import CaseSession
-    from cerberus_engine.evidence.intake import EvidenceInput, open_inputs
     from cerberus_engine.plugin_runtime import PluginRegistry
     from cerberus_engine.parsing.handoff import available_profiles
     from cerberus_engine.plugin_runtime.detection import parser_profiles
@@ -98,6 +97,8 @@ def run(request, config):
     run_analysis, version = load_analysis(root, analysis_root)
     if config.get("expectedAnalysisVersion") not in (None, version):
         raise ValueError("Configured analysis version differs from the loaded engine")
+    from desktop_inputs import inputs_for, register_inputs
+    inputs = inputs_for(request)
     if request["manufacturer"] == "DJI":
         from desktop_dji_pipeline import run_dji
         return run_dji(request, config, run_analysis, version, report, emit, result_summary, sha)
@@ -136,7 +137,8 @@ def run(request, config):
     partial = False
     with CaseSession(case_dir, aircraft_model="Hover X1 Pro") as case:
         report("Detection", "증거 목록·해시 및 작업 사본 준비")
-        batch = open_inputs(case, **{k: EvidenceInput(Path(v), user_selected_platform=k) for k, v in folders.items()})
+        from types import SimpleNamespace
+        batch = SimpleNamespace(evidence=register_inputs(case,inputs))
         if any(item.status == "FAILED" for item in batch.evidence):
             raise ValueError("Evidence registration failed; inspect the Evidence databases")
         all_opened.extend(batch.evidence)

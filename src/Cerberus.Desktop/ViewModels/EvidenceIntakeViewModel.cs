@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using Cerberus.EngineClient;
 using Cerberus.Desktop.Infrastructure;
 using Cerberus.Desktop.Services;
 
@@ -24,13 +25,18 @@ public sealed class EvidenceSource(string key, string label) : ObservableObject
         get => path;
         set { if (Set(ref path, value)) { Changed(nameof(DisplayName)); Changed(nameof(HasPath)); } }
     }
-    public string DisplayName => Path is null ? "폴더 선택" : new DirectoryInfo(Path).Name;
+    public string DisplayName => Path is null ? "폴더 선택" : System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(Path)) is { Length: > 0 } name ? name : Path;
     public bool HasPath => Path is not null;
 }
 
 // A desktop-only selection snapshot; this is not an engine API contract.
 public sealed record EvidenceIntakeSelection(string Manufacturer, string Model,
-    IReadOnlyDictionary<string, string> SourceFolders, IReadOnlyList<string> FlightRecords, string WorkspaceParent, IReadOnlyDictionary<string,string>? DjiKeys = null, string? FlightRecordPlatform = null);
+    IReadOnlyDictionary<string, string> SourceFolders, IReadOnlyList<string> FlightRecords, string WorkspaceParent, IReadOnlyDictionary<string,string>? DjiKeys = null, string? FlightRecordPlatform = null, string? AtomSdPath = null)
+{
+    public IReadOnlyList<DesktopEvidenceInput> AdditionalInputs => Manufacturer=="Potensic" && Model=="ATOM 2" && AtomSdPath is {Length:>0}
+        ? [new("aircraft-sd","aircraft",AtomSdPath,"SD card")] : [];
+    public IReadOnlyDictionary<string,string> SourcePaths => SourceFolders.Concat(AdditionalInputs.Select(i=>new KeyValuePair<string,string>(i.Key,i.Path))).ToDictionary(p=>p.Key,p=>p.Value);
+}
 
 public sealed class EvidenceIntakeViewModel : ObservableObject
 {
@@ -38,13 +44,14 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public EvidenceIntakeViewModel(IIntakeDialogs dialogs)
     {
         this.dialogs = dialogs;
-        foreach (var source in Sources)
+        foreach (var source in Sources.Append(AtomSd))
             source.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EvidenceSource.Path)) UpdateSummary(); };
         SelectManufacturer = new(p => ChooseManufacturer((ManufacturerOption)p!));
         SelectStep = new(p => { Step = Convert.ToInt32(p); Notice = ""; });
         Next = new(_ => Advance());
         Previous = new(_ => { Step = Math.Max(0, Step - 1); Notice = ""; });
         PickSource = new(p => ChooseFolder((EvidenceSource)p!));
+        PickSourceFile = new(p => { var source=(EvidenceSource)p!;var path=dialogs.PickEvidenceFile(source.Label+" 증거 파일 선택");if(path is not null){source.Path=path;Notice="";UpdateSummary();} });
         RemoveSource = new(p => { ((EvidenceSource)p!).Path = null; UpdateSummary(); });
         PickWorkspace = new(_ => { var path = dialogs.PickFolder("작업 사본을 저장할 폴더 선택"); if (path is not null) WorkspacePath = path; });
         PickFlightRecords = new(p =>
@@ -67,6 +74,8 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public ObservableCollection<ManufacturerOption> Manufacturers { get; } =
     [new("HOVERAir", "X1 Pro"), new("DJI", "Neo", "Neo 2", "Mavic Air 2", "DJI Fly"), new("Potensic", "ATOM 2"), new("FIMI", "X8 SE")];
     public ObservableCollection<string> Models { get; } = ["기종 선택"];
+    public EvidenceSource AtomSd { get; } = new("aircraft-sd","SD");
+    public bool IsAtom => manufacturer?.Name=="Potensic" && SelectedModel=="ATOM 2";
     public ObservableCollection<EvidenceSource> Sources { get; } =
     [new("aircraft", "기체"), new("android", "Android"), new("ios", "iOS")];
     private ManufacturerOption? manufacturer;
@@ -85,12 +94,12 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public bool SupportsNewAnalysis => (manufacturer?.Name, SelectedModel) is ("HOVERAir", "X1 Pro") or ("Potensic", "ATOM 2") or ("FIMI", "X8 SE")
         || IsDji && SelectedModel is "Neo" or "Neo 2" or "Mavic Air 2" or "DJI Fly";
     public const string UnsupportedNotice = "선택한 기종의 새 분석 연결을 지원하지 않습니다. 분석 결과 열기를 사용하세요.";
-    public string SelectedModel { get => selectedModel; set { if (Set(ref selectedModel, value)) { UpdateSummary(); Notice = value != "기종 선택" && !SupportsNewAnalysis ? UnsupportedNotice : ""; } } }
+    public string SelectedModel { get => selectedModel; set { if (Set(ref selectedModel, value)) { if(!IsAtom)AtomSd.Path=null;Changed(nameof(IsAtom));UpdateSummary(); Notice = value != "기종 선택" && !SupportsNewAnalysis ? UnsupportedNotice : ""; } } }
     public string Notice { get => notice; set => Set(ref notice, value); }
     public string WorkspacePath { get => workspacePath; set { if (Set(ref workspacePath, value)) { PreparedSelection = null; Changed(nameof(WorkspaceCaption)); } } }
     public string WorkspaceCaption => WorkspacePath.Length == 0 ? "작업 사본을 저장할 폴더 선택" : WorkspacePath;
     public string PluginCaption => HasManufacturer && SelectedModel != "기종 선택" ? SelectedModel == "DJI Fly" ? "DJI Fly" : $"{manufacturer!.Name} {SelectedModel}" : "선택 전";
-    public string SourceCaption => $"{Sources.Count(s => s.HasPath)}개 폴더" + (IsDji && flightRecords.Length > 0 ? $" · FlightRecord {flightRecords.Length}개" : "");
+    public string SourceCaption => $"{Sources.Count(s => s.HasPath)+(IsAtom&&AtomSd.HasPath?1:0)}개 입력" + (IsDji && flightRecords.Length > 0 ? $" · FlightRecord {flightRecords.Length}개" : "");
     public string FlightRecordCaption => flightRecords.Length == 0 ? "복호화된 .bin 번들만 개별 등록 (원본·색인 파일이 같은 폴더에 필요)" : string.Join(", ", flightRecords.Select(Path.GetFileName));
     public string NextLabel => IsWorkspaceStep ? "사건 분석 시작" : "다음";
     public EvidenceIntakeSelection? PreparedSelection { get; private set; }
@@ -101,6 +110,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public RelayCommand Next { get; }
     public RelayCommand Previous { get; }
     public RelayCommand PickSource { get; }
+    public RelayCommand PickSourceFile { get; }
     public RelayCommand RemoveSource { get; }
     public RelayCommand PickWorkspace { get; }
     public RelayCommand PickFlightRecords { get; }
@@ -138,9 +148,9 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         if (!HasManufacturer || SelectedModel == "기종 선택" || !Models.Contains(SelectedModel))
         { Step = 0; Notice = "제조사와 기종을 선택하세요."; return; }
         if (Step == 0) { Step = 1; Notice = SupportsNewAnalysis ? "" : UnsupportedNotice; UpdateSummary(); return; }
-        if (!Sources.Any(s => s.HasPath) && (!IsDji || flightRecords.Length == 0))
-        { Step = 1; Notice = "증거 폴더 또는 FlightRecord 파일을 선택하세요."; return; }
-        if (Sources.Any(s => s.Path is not null && !Directory.Exists(s.Path)) || (IsDji && flightRecords.Any(p => !File.Exists(p))))
+        if (!Sources.Any(s => s.HasPath) && !(IsAtom&&AtomSd.HasPath) && (!IsDji || flightRecords.Length == 0))
+        { Step = 1; Notice = "증거 폴더 또는 파일을 선택하세요."; return; }
+        if (Sources.Concat(IsAtom?[AtomSd]:Array.Empty<EvidenceSource>()).Any(s => s.Path is not null && !Directory.Exists(s.Path) && !File.Exists(s.Path)) || (IsDji && flightRecords.Any(p => !File.Exists(p))))
         { Step = 1; Notice = "선택한 증거 경로에 접근할 수 없습니다. 다시 선택하세요."; return; }
         if(IsDji)
         {
@@ -156,7 +166,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         }
         if (Step == 1) { Step = 2; Notice = ""; UpdateSummary(); return; }
         if (!Directory.Exists(WorkspacePath)) { Notice = "작업 사본을 저장할 폴더를 선택하세요."; return; }
-        if (Sources.Any(s => s.Path is not null && Overlaps(s.Path, WorkspacePath)))
+        if (Sources.Concat(IsAtom?[AtomSd]:Array.Empty<EvidenceSource>()).Any(s => s.Path is not null && Overlaps(s.Path, WorkspacePath)))
         { Notice = "증거 폴더와 겹치지 않는 작업 폴더를 선택하세요."; return; }
         if (!SupportsNewAnalysis) { Step = 0; Notice = UnsupportedNotice; return; }
         if(IsDji && flightRecords.Length > 0 && Sources.Any(s=>s.HasPath&&s.Key==(FlightRecordPlatform=="Android"?"android":"ios")))
@@ -165,7 +175,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
             Sources.Where(s => s.HasPath).ToDictionary(s => s.Key, s => s.Path!),
             IsDji ? flightRecords.ToArray() : [], WorkspacePath,
             IsDji ? new Dictionary<string,string> { ["android"] = AndroidKeyFile, ["ios"] = IosKeyFile }.Where(p => p.Value.Length > 0).ToDictionary(p => p.Key,p => p.Value) : null,
-            IsDji && flightRecords.Length > 0 ? FlightRecordPlatform == "Android" ? "android" : "ios" : null);
+            IsDji && flightRecords.Length > 0 ? FlightRecordPlatform == "Android" ? "android" : "ios" : null, IsAtom?AtomSd.Path:null);
         Notice = "등록 준비 완료 · 엔진 연결 대기";
         SelectionPrepared?.Invoke(PreparedSelection);
     }

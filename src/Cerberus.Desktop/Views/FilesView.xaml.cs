@@ -59,21 +59,27 @@ public partial class FilesView : UserControl
     }
     public void SelectSource(string key)
     {
-        if (workspace.Roots.FirstOrDefault(n => n.Path == key) is { } node) ShowFolder(node);
+        var candidates=workspace.Roots.Where(n=>n.Path==key || key=="aircraft"&&n.Path=="aircraft-sd").ToArray();
+        if(candidates.Length>1)
+        {
+            var group=new EvidenceNode{Name="기체",Path="aircraft",IsDirectory=true,Loaded=true};
+            foreach(var item in candidates)group.Children.Add(item);ShowFolder(group);
+        }
+        else if (candidates.FirstOrDefault() is { } node) ShowFolder(node);
         else
         {
             foreach (var toggle in SourceButtons.Children.OfType<RadioButton>()) toggle.IsChecked = Convert.ToString(toggle.Tag) == folder?.Path.Split('/')[0];
-            Notice.Text = "이 출처에는 등록된 폴더가 없습니다.";
+            Notice.Text = "이 출처에는 등록된 입력이 없습니다.";
         }
     }
     private void ShowFolder(EvidenceNode node)
     {
         try
         {
-            workspace.Load(node); folder = node; Listing.ItemsSource = node.Children; Breadcrumb.Text = (workspace.IsDemo ? "예시 사본 / " : "원본 폴더 / ") + node.Path;
+            workspace.Load(node); folder = node; Listing.ItemsSource = node.Children; Breadcrumb.Text = (workspace.IsDemo ? "예시 사본 / " : "원본 입력 / ") + node.Path;
             foreach (var button in SourceButtons.Children.OfType<RadioButton>())
             {
-                var active = Convert.ToString(button.Tag) == node.Path.Split('/')[0];
+                var rootKey=node.Path.Split('/')[0];var active = Convert.ToString(button.Tag) == (rootKey=="aircraft-sd"?"aircraft":rootKey);
                 button.IsChecked = active;
             }
         }

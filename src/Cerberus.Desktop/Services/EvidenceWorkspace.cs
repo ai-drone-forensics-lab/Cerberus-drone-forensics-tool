@@ -58,8 +58,16 @@ public sealed class EvidenceWorkspace
         }
         else if (selection is not null)
         {
-            foreach (var (key, path) in selection.SourceFolders)
-                try { Roots.Add(LocalNode(path, key, key)); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Warning = ex.Message; }
+            foreach (var (key, path) in selection.SourcePaths)
+                try
+                {
+                    if(Directory.Exists(path))Roots.Add(LocalNode(path,key,key=="aircraft-sd"?"SD":key));
+                    else
+                    {
+                        var root=new EvidenceNode{Name=key=="aircraft-sd"?"SD":key,Path=key,IsDirectory=true,Loaded=true};
+                        root.Children.Add(LocalNode(path,key+"/"+System.IO.Path.GetFileName(path)));Roots.Add(root);
+                    }
+                } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Warning = ex.Message; }
             foreach (var path in selection.FlightRecords)
                 try { Roots.Add(LocalNode(path, "flightrecord/" + System.IO.Path.GetFileName(path))); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Warning = ex.Message; }
         }

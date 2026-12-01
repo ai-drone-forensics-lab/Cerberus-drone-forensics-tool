@@ -71,7 +71,7 @@ public sealed class AnalysisProgressViewModel : ObservableObject
         stopAllowed = stopping = false; Changed(nameof(CanStop)); clock.Reset(); current = -1; terminal = false; Running = false; CanReturn = true;
         foreach (var step in Steps) step.State = "대기";
         Title = "분석 준비";
-        Context = $"{selection.Manufacturer} {selection.Model} · 입력 폴더 {selection.SourceFolders.Count}개";
+        Context = $"{selection.Manufacturer} {selection.Model} · 입력 {selection.SourcePaths.Count}개";
         Detail = "입력 등록 완료 · 엔진 연결 대기";
         Error = Count = ""; Elapsed = "00:00"; SetProgress(null);
     }

@@ -11,7 +11,7 @@ public static class EvidenceFileInventory
     public static IReadOnlyList<EvidenceFileCount> Count(EvidenceIntakeSelection selection, CancellationToken cancellation = default)
     {
         var counts = new List<EvidenceFileCount>();
-        foreach (var (key, root) in selection.SourceFolders)
+        foreach (var (key, root) in selection.SourcePaths)
         {
             long count = 0; var complete = true; var pending = new Stack<string>(); pending.Push(root);
             while (pending.TryPop(out var directory))
@@ -21,7 +21,7 @@ public static class EvidenceFileInventory
                 {
                     var attributes = File.GetAttributes(directory);
                     if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    if ((attributes & FileAttributes.Directory) == 0) { complete = false; continue; }
+                    if ((attributes & FileAttributes.Directory) == 0) { count++; continue; }
                     foreach (var path in Directory.EnumerateFileSystemEntries(directory))
                     {
                         cancellation.ThrowIfCancellationRequested();

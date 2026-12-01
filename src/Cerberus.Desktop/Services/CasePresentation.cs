@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using Cerberus.Desktop.Models;
@@ -206,8 +206,9 @@ public sealed class CasePresentation
     }
     private IReadOnlyDictionary<string,string> originFolders = new Dictionary<string,string>();
     private ExternalEvidenceLink[] originLinks = [];
+    private bool originsConfigured;
     public void ConfigureOrigins(IReadOnlyDictionary<string,string> folders, ExternalEvidenceLink[] links)
-    { originFolders = folders; originLinks = links; records.Clear(); }
+    { originFolders = folders; originLinks = links; originsConfigured=true; records.Clear(); }
     public (string Path, string Locator, string Raw, bool Available) Origin(string sourceRecordId)
     {
         using var common = AnalysisResultReader.Open(Result.CommonDatabase); using var command = common.CreateCommand();
@@ -226,7 +227,10 @@ public sealed class CasePresentation
         var logical = Convert.ToString(lookup.ExecuteScalar());
         var path = logical is null ? null : SourceLocator.RelativePath(logical, explicitLink?.LogicalPrefix ?? "");
         if (path is null) return ("", locator, raw, false);
-        var available = explicitLink is null || originFolders.TryGetValue(key, out var root) && System.IO.File.Exists(System.IO.Path.Combine(root,path.Replace('/',System.IO.Path.DirectorySeparatorChar)));
+        var available = !originsConfigured && explicitLink is null;
+        if(originFolders.TryGetValue(key,out var root))
+            available = System.IO.Directory.Exists(root) ? System.IO.File.Exists(System.IO.Path.Combine(root,path.Replace('/',System.IO.Path.DirectorySeparatorChar)))
+                : System.IO.File.Exists(root) && path==System.IO.Path.GetFileName(root);
         return (key+"/"+path, locator, raw, available);
     }
 

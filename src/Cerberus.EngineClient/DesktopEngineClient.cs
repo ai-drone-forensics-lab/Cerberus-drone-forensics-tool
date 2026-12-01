@@ -5,10 +5,11 @@ using System.Text.Json;
 namespace Cerberus.EngineClient;
 
 // Desktop transport types are not replacements for the engine's approved contracts.
+public sealed record DesktopEvidenceInput(string Key, string Role, string Path, string? AcquisitionSource = null);
 public sealed record DesktopRunRequest(string Manufacturer, string Model, IReadOnlyDictionary<string, string> SourceFolders,
-    IReadOnlyList<string> FlightRecords, string CaseDirectory, IReadOnlyDictionary<string,string>? DjiKeys = null, string? FlightRecordPlatform = null);
+    IReadOnlyList<string> FlightRecords, string CaseDirectory, IReadOnlyDictionary<string,string>? DjiKeys = null, string? FlightRecordPlatform = null, IReadOnlyList<DesktopEvidenceInput>? AdditionalInputs = null);
 public sealed record EngineProgress(string Type, string Detail, string? Stage = null, long? Processed = null, long? Total = null);
-public sealed record ResultSource(string Key, long Count, string Database, string InputSourceId, string Status);
+public sealed record ResultSource(string Key, long Count, string Database, string InputSourceId, string Status, string? InputRole = null, string? AcquisitionSource = null);
 public sealed record DesktopRunResult(string CaseId, string CaseDirectory, string CommonDatabase, string AnalysisDatabase,
     long AnalysisRunId, string EngineVersion, long RecordCount, long SessionCount, long EventCount, long ActionCount,
     double? StartUtc, double? EndUtc, List<ResultSource> Sources, bool Partial, string AnalysisSha256, string CommonSha256);

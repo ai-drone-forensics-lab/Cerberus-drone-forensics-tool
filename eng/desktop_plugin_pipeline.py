@@ -12,7 +12,6 @@ ROUTES = {
 
 def run_plugin(request, config, run_analysis, version, report, emit, summarize, sha):
     from cerberus_engine.cases.session import CaseSession
-    from cerberus_engine.evidence.intake import EvidenceInput, open_inputs
     from cerberus_engine.plugin_runtime import PluginRegistry
     from cerberus_engine.parsing.handoff import available_profiles
     from cerberus_engine.plugin_runtime.detection import parser_profiles
@@ -20,16 +19,17 @@ def run_plugin(request, config, run_analysis, version, report, emit, summarize, 
 
     plugin, model = ROUTES[(request["manufacturer"], request["model"])]
     root = Path(config["engineRoot"]).resolve()
-    folders = request.get("sourceFolders") or {}
-    if not folders or any(k not in {"aircraft", "android", "ios"} for k in folders) or request.get("flightRecords"):
-        raise ValueError("Select aircraft/Android/iOS evidence folders for this model")
+    from desktop_inputs import inputs_for, register_inputs
+    inputs = inputs_for(request)
+    if not inputs or request.get("flightRecords"):
+        raise ValueError("Select aircraft/Android/iOS evidence files or folders for this model")
     case_dir = Path(request["caseDirectory"]).resolve()
     if case_dir.exists() or any(c in str(case_dir) for c in "#?%"):
         raise ValueError("Choose a new case directory without #, ? or %")
-    for value in folders.values():
-        source = Path(value).resolve(strict=True)
-        if not source.is_dir():
-            raise ValueError("The Desktop intake requires folders; archives may remain inside the selected folder")
+    for entry in inputs:
+        source = Path(entry["path"]).resolve(strict=True)
+        if not (source.is_dir() or source.is_file()):
+            raise ValueError("Select an existing evidence file or folder")
         if source == case_dir or source in case_dir.parents or case_dir in source.parents:
             raise ValueError("Case storage must not overlap an evidence input")
     registry = PluginRegistry()
@@ -49,13 +49,13 @@ def run_plugin(request, config, run_analysis, version, report, emit, summarize, 
     partial = False
     with CaseSession(case_dir, aircraft_model=model) as case:
         report("Detection", "증거 등록·SHA-256·작업 사본 및 아티팩트 탐지")
-        opened = open_inputs(case, **{k: EvidenceInput(Path(v), user_selected_platform=k) for k,v in folders.items()}).evidence
+        opened = register_inputs(case,inputs)
         if any(item.status not in {"SUCCEEDED", "PARTIAL"} for item in opened):
             raise ValueError("Evidence registration did not complete; inspect the Evidence DB diagnostics")
         partial |= any(item.status == "PARTIAL" for item in opened)
         prepared_inputs = []
         for item in opened:
-            report("Detection", f"{item.input_role} · {model} 파싱 타깃 탐지")
+            report("Detection", f"{item.desktop_key} · {model} 파싱 타깃 탐지")
             ((detection, prepared),) = detect_and_prepare_inputs(case, (item.input_source_id,),
                 parser_profiles=parser_profiles(registry, profiles), available_profiles=profiles)
             if detection.status == "INCOMPLETE" or prepared is None or not prepared.targets:
@@ -63,8 +63,8 @@ def run_plugin(request, config, run_analysis, version, report, emit, summarize, 
             prepared_inputs.append(prepared)
         if plugin == "potensic_atom2":
             for item in opened:
-                emit("source", detail=f"{model} · {item.input_role}")
-                report("Detection", f"{item.input_role} 파싱 타깃 확인 완료")
+                emit("source", detail=f"{model} · {item.desktop_key}")
+                report("Detection", f"{item.desktop_key} 파싱 타깃 확인 완료")
                 report("Parsing", "Atom2 파싱·매핑·정규화·Common 적재 (플러그인 일괄 실행)")
                 # The public job entry point revalidates its target snapshot before processing.
                 result = process_input(case, item.input_source_id, registry, case_dir/"results"/str(item.input_source_id))

@@ -255,7 +255,7 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
 
 - #162: WPF 및 팀 결과 검증 기능과 HOVER/DJI 실행 경로를 구현·검증했습니다. PR #163 검토·병합 후 종료 대상입니다.
 - #164: 타임라인 누락·원본 연결·집계·날짜·끊김 표시를 반영했습니다. Atom2 새 분석도 공개 플러그인 처리 경로에 연결했습니다.
-  기존 폴더 입력과 폴더 안의 ZIP을 검증했으며 파일 직접 선택·다중 루트 선택 UI의 추가는 아닙니다.
+  기존 폴더 입력과 폴더 안의 ZIP을 검증했습니다. 파일 직접 선택과 Atom2 추가 SD 입력은 #189에서 확장합니다.
 - #169: LF/바이트 원문 위치, SQLite 행 선택, 앞뒤 페이지, 바이너리 HEX 열기, 독립 위치 표본의
   원본 연결과 확장 locator 표시를 수정했습니다. 원본 무변경 및 native WPF/WebView2 회귀 검사 후 PR #163 종료 대상입니다.
 - #174: 엔진 PR #175로 이미 종료됐습니다. Desktop 실행 설정도 그 수정이 포함된 엔진을 가리켜야 합니다.
@@ -271,7 +271,7 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
 
 ## Atom2 / FIMI 새 사건 실행
 
-- 기존 제조사·기종과 기체/Android/iOS 폴더를 고른 후 작업 폴더에서 **사건 분석 시작**을 누릅니다.
+- 기존 제조사·기종과 기체/Android/iOS 입력을 고른 후 작업 폴더에서 **사건 분석 시작**을 누릅니다.
   실제 증거 등록·SHA-256·탐지·플러그인 파싱/매핑/정규화·Common 적재·Analysis DB 생성과 검증 뒤 대시보드가 열립니다.
 - Atom2는 `plugins.potensic_atom2.processing.process_input`을 입력별로 호출합니다. 이 공개 함수는
   작업 소유권과 스냅샷을 재확인하므로 선행 UI 탐지 후 내부에서 탐지를 다시 검증합니다. Common 적재는 한 번씩 수행합니다.
@@ -289,3 +289,42 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
 - `--engine-integration`은 `CERBERUS_TEST_MANUFACTURER`, `CERBERUS_TEST_MODEL`, `CERBERUS_TEST_SOURCE`와
   선택적 `CERBERUS_TEST_INPUTS`(aircraft/android/ios 경로의 JSON 객체)로 실제 WPF 시작 경로를 검증합니다.
   테스트의 합성 입력을 실제 취득 사건 전체의 분석 정확성 검증으로 해석하지 마세요.
+
+## 파일 입력 및 Atom2 SD (#189, 명세 5.2)
+
+- 기체/Android/iOS의 기존 폴더 버튼 옆 **파일 선택**으로 ZIP, TAR, TAR.GZ, IMG 또는 개별 파일을
+  선택합니다. 외부에서 복호화해 제공한 파일도 선택할 수 있지만 실제 파서가 인식하는 구조여야 합니다.
+  취소하면 이전 경로를 유지합니다. 확장자 필터는 제조사별 파서나 모든 이미지 파일시스템 지원을 보장하지 않습니다.
+- `Potensic` → `ATOM 2`를 선택한 뒤에만 선택 사항인 **SD** 행이 나타납니다. 폴더/파일/해제와 전체 경로
+  툴팁을 제공하며, SD만 선택해 시작해도 됩니다. 모델·제조사를 바꾸면 SD 선택을 지웁니다.
+  DJI FlightRecord와 플랫폼별 키/IV 메모 입력은 기존 조건과 동작을 유지합니다.
+- 공개 생성 DTO와 DB migration은 바꾸지 않습니다. 기존 private Desktop `sourceFolders` 객체는 호환을 위해
+  이름을 유지하되 파일 경로도 받습니다. 선택적 `additionalInputs`에 다음 값을 추가합니다.
+
+  ```json
+  { "key": "aircraft-sd", "role": "aircraft", "path": "D:/case/sd.img", "acquisitionSource": "SD card" }
+  ```
+
+  `key`는 Desktop 탐색기 루트 구분이며 플랫폼 enum이 아닙니다. 같은 케이스에 엔진의 `open_inputs`를
+  입력마다 호출하여 별도 UUID·Evidence DB·원본 URI를 보존합니다. 기체와 SD 결과를 같은 Common에 각각
+  적재한 뒤 Analysis를 한 번 실행합니다. 동일 물리 경로의 중복 선택은 오류로 거부합니다.
+- 플랫폼 선택은 `EvidenceInput.user_selected_platform` 참고 정보로만 전달합니다. `source_platform`을
+  UI에서 강제하지 않으며 `sd` 플랫폼을 만들지 않습니다. 확인값 또는 NULL은 엔진 판정 결과를 따릅니다.
+  `acquisition_source`는 기존 자유 텍스트 필드의 `SD card`이며 기존 SD 탐지 규칙으로 인식됩니다.
+- UI는 파일을 자체 전개하지 않습니다. 목록·준비는 엔진의 iLEAPP FileSeeker 경로, 이미지 접근은 dfVFS 경로를
+  사용합니다. 링크·내부 아카이브 순서·원본/작업 위치·전개 실패·미열거 이력과 형식/앱/펌웨어 버전 판정도
+  엔진의 책임입니다. Desktop에서 이 값을 추정하거나 누락을 성공으로 바꾸지 않습니다.
+- 탐색기는 선택한 물리 폴더/파일을 표시합니다. 이미지·압축 파일은 컨테이너 하나로 보이며 내부 가상 파일
+  탐색기는 이번 변경에 포함되지 않습니다. 증거 카드의 로컬 집계도 이 물리 파일 기준입니다. 가상 멤버와
+  컨테이너를 같은 원문으로 잘못 연결하지 않으며, 실제 파일이 연결되지 않은 원문 버튼은 비활성화합니다.
+- 손상 압축, 판독 불가 이미지, 공간 예산 초과 등은 엔진 오류를 로딩 화면에 전달합니다. 선택 가능과
+  제조사별 처리 가능은 다릅니다. 특히 DJI Fly는 기존 공개 runner의 입력·키 요구사항을 따르며, iOS runner의
+  폴더 전용 경로 등 엔진이 지원하지 않는 조합을 UI가 임의 해제하여 우회하지 않습니다.
+- 합성 Atom2 입력으로 폴더, ZIP, TAR, TAR.GZ, 개별 SRT, dfVFS FAT12 이미지의 등록→탐지→Common→Analysis를
+  검증합니다. SD 단독 폴더/이미지, 기체 ZIP+SD 이미지의 UUID/원본 URI/매체 정보/Common 파일 참조 분리를
+  확인하며 한글·공백 경로와 입력 SHA-256 무변경을 검사합니다. 손상 ZIP/IMG·미인식 파일은 실패해야 합니다.
+  다른 이미지 형식·실제 취득 자료 전체에 대한 보장은 별도 검증이 필요합니다.
+- `python -m unittest discover -s tests/desktop -p test_desktop_inputs.py -v`는 private transport 검증입니다.
+  `CERBERUS_ENGINE_CONFIG`를 설정한 뒤 `test_desktop_input_formats.py`로 위 실제 엔진 검증을 실행합니다.
+  Native `--verify-input-intake`는 파일 선택/취소/SD 조건/집계/실제 WPF 레이아웃을 확인합니다.
+  `--engine-integration`에 `CERBERUS_TEST_ATOM_SD`를 추가하면 실제 사건 시작 경로에도 SD를 전달합니다.

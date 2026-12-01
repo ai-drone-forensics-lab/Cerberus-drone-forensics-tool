@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text.Json;
 using System.Security.Cryptography;
 using Cerberus.EngineClient;
@@ -33,16 +33,16 @@ public static class ExternalAnalysisReader
         var sources = new Dictionary<string, string>();
         foreach (var (key, folder) in manifest.SourceFolders ?? [])
         {
-            if (key is not ("aircraft" or "android" or "ios")) throw new InvalidDataException("증거 폴더 키는 aircraft, android, ios만 가능합니다.");
+            if (key is not ("aircraft" or "android" or "ios") && !(key=="aircraft-sd"&&manifest.Manufacturer=="Potensic"&&manifest.Model=="ATOM 2")) throw new InvalidDataException("증거 입력 키는 aircraft, android, ios 및 Atom2의 aircraft-sd만 가능합니다.");
             var resolved = Path.GetFullPath(folder, parent);
-            if (!Directory.Exists(resolved)) throw new DirectoryNotFoundException($"증거 폴더를 찾을 수 없습니다: {resolved}");
+            if (!Directory.Exists(resolved) && !File.Exists(resolved)) throw new FileNotFoundException($"증거 입력을 찾을 수 없습니다: {resolved}");
             sources.Add(key, resolved);
         }
         var links = new List<ExternalEvidenceLink>();
         foreach (var link in manifest.EvidenceLinks ?? [])
         {
-            if (!Guid.TryParse(link.InputSourceId, out _) || link.RootKey is not ("aircraft" or "android" or "ios"))
-                throw new InvalidDataException("evidenceLinks에는 유효한 inputSourceId와 aircraft/android/ios rootKey가 필요합니다.");
+            if (!Guid.TryParse(link.InputSourceId, out _) || (link.RootKey is not ("aircraft" or "android" or "ios") && !(link.RootKey=="aircraft-sd"&&manifest.Manufacturer=="Potensic"&&manifest.Model=="ATOM 2")))
+                throw new InvalidDataException("evidenceLinks에는 유효한 inputSourceId와 aircraft/android/ios 또는 Atom2 aircraft-sd rootKey가 필요합니다.");
             var inventory = Path.GetFullPath(link.EvidenceDatabase, parent);
             using var evidence = AnalysisResultReader.Open(inventory); using var probe = evidence.CreateCommand();
             probe.CommandText = "SELECT count(*) FROM file_entry WHERE lower(hex(input_source_id))=$input";

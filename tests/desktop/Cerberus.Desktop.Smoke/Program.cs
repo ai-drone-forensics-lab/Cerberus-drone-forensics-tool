@@ -18,6 +18,7 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Contains("--verify-input-intake")) { VerifyInputIntake(); return; }
         if (args.Length>1 && args[0]=="--verify-point-origins") { VerifyPointOrigins(args[1]); return; }
         if (args.Length>1 && args[0]=="--verify-process-cancel") { VerifyProcessCancellation(args[1]); return; }
         if (args.Length>1 && args[0]=="--verify-result-schema") { VerifyResultSchema(args[1]); return; }
@@ -525,7 +526,9 @@ internal static partial class Program
         vm.SelectManufacturer.Execute(vm.Manufacturers.Single(m=>m.Name==manufacturer)); vm.SelectedModel = model;
         if(Environment.GetEnvironmentVariable("CERBERUS_TEST_INPUTS") is {} inputs)
             foreach(var (role,path) in JsonSerializer.Deserialize<Dictionary<string,string>>(inputs)!)vm.Sources.Single(s=>s.Key==role).Path=path;
-        else vm.Sources.Single(s => s.Key == (manufacturer=="HOVERAir" ? "ios" : "aircraft")).Path = source; vm.WorkspacePath = output; vm.Step = 2;
+        else vm.Sources.Single(s => s.Key == (manufacturer=="HOVERAir" ? "ios" : "aircraft")).Path = source;
+        if(Environment.GetEnvironmentVariable("CERBERUS_TEST_ATOM_SD") is {} sd) vm.AtomSd.Path = sd;
+        vm.WorkspacePath = output; vm.Step = 2;
         vm.Next.Execute(null);
         var task = shell.CurrentAnalysisTask ?? throw new Exception("Case start did not invoke the engine");
         var frame = new DispatcherFrame();
@@ -563,6 +566,8 @@ internal static partial class Program
     }
     private sealed class FakeDialogs : IIntakeDialogs
     {
+        public string? EvidenceFile { get; set; }
+        public string? PickEvidenceFile(string title) => EvidenceFile;
         public string? Folder { get; set; }
         public int Messages { get; private set; }
         public string[] FlightRecords { get; set; } = [];

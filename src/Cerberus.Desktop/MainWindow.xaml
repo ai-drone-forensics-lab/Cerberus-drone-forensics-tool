@@ -46,14 +46,22 @@
           <ComboBox Style="{StaticResource WarmSelect}" ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel}" IsEnabled="{Binding HasManufacturer}" Height="32" FontFamily="{StaticResource BodyFont}" FontSize="11" Padding="9,4" AutomationProperties.Name="기종" />
          </StackPanel>
          <StackPanel Visibility="{Binding IsSourceStep, Converter={StaticResource Visible}}">
-          <TextBlock Text="출처별 폴더" FontSize="12" FontWeight="Bold" Margin="0,0,0,11" />
+          <TextBlock Text="출처별 증거" FontSize="12" FontWeight="Bold" Margin="0,0,0,11" />
           <ItemsControl ItemsSource="{Binding Sources}"><ItemsControl.ItemTemplate><DataTemplate>
-           <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="67" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+           <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="55" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="{Binding Label}" VerticalAlignment="Center" FontWeight="Bold" />
-            <Button Grid.Column="1" Content="{Binding DisplayName}" ToolTip="{Binding Path}" HorizontalContentAlignment="Left" Command="{Binding DataContext.PickSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 폴더 선택}" />
-            <Button Grid.Column="2" Content="등록 해제" Padding="5,4" Margin="4,0,0,0" Visibility="{Binding HasPath, Converter={StaticResource Visible}}" Command="{Binding DataContext.RemoveSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
+            <Button Grid.Column="1" ToolTip="{Binding Path}" HorizontalContentAlignment="Stretch" Command="{Binding DataContext.PickSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 폴더 선택}"><TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" /></Button>
+            <Button Grid.Column="2" Content="파일 선택" Padding="5,4" Margin="4,0,0,0" Command="{Binding DataContext.PickSourceFile, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
+            <Button Grid.Column="3" Content="등록 해제" Padding="5,4" Margin="4,0,0,0" Visibility="{Binding HasPath, Converter={StaticResource Visible}}" Command="{Binding DataContext.RemoveSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
            </Grid>
           </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+          <Border x:Name="AtomSdPanel" BorderThickness="0,1,0,0" BorderBrush="#3D8B7765" Padding="0,10,0,0" Margin="0,5,0,0" Visibility="{Binding IsAtom, Converter={StaticResource Visible}}">
+           <StackPanel><DockPanel><TextBlock Text="SD" FontWeight="Bold" VerticalAlignment="Center"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="폴더 선택" Command="{Binding PickSource}" CommandParameter="{Binding AtomSd}" Padding="5,4"/>
+            <Button Content="파일 선택" Command="{Binding PickSourceFile}" CommandParameter="{Binding AtomSd}" Padding="5,4" Margin="4,0,0,0"/>
+            <Button Content="해제" Command="{Binding RemoveSource}" CommandParameter="{Binding AtomSd}" Padding="5,4" Margin="4,0,0,0" Visibility="{Binding AtomSd.HasPath, Converter={StaticResource Visible}}"/>
+           </StackPanel></DockPanel><TextBlock Text="{Binding AtomSd.Path}" ToolTip="{Binding AtomSd.Path}" TextTrimming="CharacterEllipsis" FontSize="10" Margin="0,5,0,0" Visibility="{Binding AtomSd.HasPath, Converter={StaticResource Visible}}"/></StackPanel>
+          </Border>
           <Border BorderThickness="0,1,0,0" BorderBrush="#3D8B7765" Padding="0,12,0,0" Margin="0,5,0,0" Visibility="{Binding IsDji, Converter={StaticResource Visible}}">
            <StackPanel><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="Android 파일" Command="{Binding PickFlightRecords}" CommandParameter="android" Padding="5,4"/><Button Content="iOS 파일" Command="{Binding PickFlightRecords}" CommandParameter="ios" Padding="5,4" Margin="4,0,0,0"/></StackPanel><StackPanel><TextBlock Text="DJI FlightRecord" FontWeight="Bold" /><TextBlock Text="복호화 필요" Foreground="#8B6244" Margin="0,3,0,0" /></StackPanel></DockPanel><TextBlock Text="{Binding FlightRecordCaption}" TextWrapping="Wrap" Margin="0,8,0,0" />
             <Button Content="{Binding AndroidKeyCaption}" Command="{Binding PickKeyMemo}" CommandParameter="android" Margin="0,8,0,0" />
@@ -66,7 +74,7 @@
           <Button Command="{Binding PickWorkspace}" HorizontalContentAlignment="Stretch" MinHeight="34"><TextBlock Text="{Binding WorkspaceCaption}" TextTrimming="CharacterEllipsis" ToolTip="{Binding WorkspacePath}" /></Button>
           <Grid Margin="0,16,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="78" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
            <TextBlock Text="플러그인" Foreground="{StaticResource Muted}" /><TextBlock Grid.Column="1" Text="{Binding PluginCaption}" />
-           <TextBlock Grid.Row="1" Text="증거 폴더" Foreground="{StaticResource Muted}" Margin="0,9,0,0" /><TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SourceCaption}" Margin="0,9,0,0" />
+           <TextBlock Grid.Row="1" Text="증거 입력" Foreground="{StaticResource Muted}" Margin="0,9,0,0" /><TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SourceCaption}" Margin="0,9,0,0" />
           </Grid>
          </StackPanel>
         </Grid>

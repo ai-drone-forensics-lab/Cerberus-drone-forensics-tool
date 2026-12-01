@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.IO;
 using Cerberus.EngineClient;
 using Cerberus.Desktop.Services;
@@ -77,9 +77,9 @@ public sealed class DashboardViewModel : ObservableObject
         Presentation = null; SelectedFlight = null; Result = null; IsDemo = false; CaseId = "등록 자료";
         Plugin = selection.Manufacturer + " " + selection.Model; Period = selection.WorkspaceParent;
         Sources.Clear(); Files.Clear();
-        foreach (var (key, path) in selection.SourceFolders)
+        foreach (var (key, path) in selection.SourcePaths)
         {
-            var label = key switch { "aircraft" => "기체", "android" => "Android", "ios" => "iOS", _ => key };
+            var label = key switch { "aircraft" => "기체", "android" => "Android", "ios" => "iOS", "aircraft-sd" => "기체 SD", _ => key };
             Sources.Add(new(key, label, null, 0));
             Files.Add(new(label, new DirectoryInfo(path).Name, path));
         }
@@ -101,7 +101,7 @@ public sealed class DashboardViewModel : ObservableObject
         foreach (var count in folderCounts ?? EvidenceFileInventory.Count(selection)) counts[count.Key] = count;
         var total = counts.Values.Sum(s => s.Count);
         foreach (var count in counts.Values)
-            Sources.Add(new(count.Key, count.Key switch { "aircraft" => "기체", "android" => "Android", "ios" => "iOS", "flightrecord" => "DJI FlightRecord", _ => count.Key }, count.Count, total == 0 ? 0 : (double)count.Count / total, count.Complete));
+            Sources.Add(new(count.Key, count.Key switch { "aircraft" => "기체", "android" => "Android", "ios" => "iOS", "aircraft-sd" => "기체 SD", "flightrecord" => "DJI FlightRecord", _ => count.Key }, count.Count, total == 0 ? 0 : (double)count.Count / total, count.Complete));
         Refresh();
     }
     public void SelectFlight(string id)
