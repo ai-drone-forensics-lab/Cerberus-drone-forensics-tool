@@ -547,7 +547,11 @@ class _Reader:
             if not has_members:
                 return
         source = archive.source
-        contents = archive.contents or self.claim(source.parent, f"{source.name}.contents")
+        contents_name = f"{source.name}.contents"
+        if os.name == "nt" and len(str(source.parent / contents_name)) >= 190:
+            digest = hashlib.sha256(source.name.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+            contents_name = f"archive-{digest}"
+        contents = archive.contents or self.claim(source.parent, contents_name)
         resolve_member_path = self.member_paths(contents)
         nested: list[_Archive] = []
         try:
@@ -600,6 +604,10 @@ class _Reader:
                 if kind != "directory":
                     raise ValueError("Archive member path is empty.")
                 return contents
+            if os.name == "nt" and len(str(contents.joinpath(*parts))) >= 240:
+                digest = hashlib.sha256(name.encode("utf-8", errors="surrogatepass")).hexdigest()[:24]
+                suffix = Path(parts[-1]).suffix[:10] if kind == "file" else ""
+                return self.claim(contents, f"member-{digest}{suffix}")
             work_dir = contents
             for index, component in enumerate(parts[:-1], start=1):
                 prefix = parts[:index]
