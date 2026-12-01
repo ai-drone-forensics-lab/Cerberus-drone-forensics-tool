@@ -74,7 +74,7 @@ An unknown role fails before a parse run is created; no file is guessed by
 name. A target must have at least one DAT and all of its members must belong
 to one Evidence `input_source`.
 
-Neo 2 accepts the NEO companion role names plus `vp_log`, `unrd_info`,
+Neo 2 accepts the NEO companion role names plus `fl_motion_log`, `vp_log`, `unrd_info`,
 `export_list_json`, `edcf_db`, and explicitly selected `srt` or `media` files.
 
 After preflight, the runner creates a `parse_run` and audit event in the

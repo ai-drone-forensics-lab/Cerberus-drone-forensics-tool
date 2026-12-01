@@ -18,7 +18,7 @@ class NoAircraftTargetsError(LookupError):
 
 
 _MODEL_CONFIG = {
-    "neo": ("DJI NEO", "dji.neo.aircraft.flylog", "dji.neo.aircraft.evidence_selection.v1"),
+    "neo": ("DJI NEO", "dji.neo.aircraft.flylog", "dji.neo.aircraft.evidence_selection.v2"),
     "neo2": ("DJI NEO2", "dji.neo2.aircraft.flylog", "dji.neo2.aircraft.evidence_selection.v1"),
     "mavic_air2": ("DJI Mavic Air 2", "dji.mavic_air2.aircraft.flylog",
                    "dji.mavic_air2.aircraft.evidence_selection.v1"),
