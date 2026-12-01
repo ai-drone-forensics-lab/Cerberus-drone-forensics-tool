@@ -50,8 +50,8 @@
           <ItemsControl ItemsSource="{Binding Sources}"><ItemsControl.ItemTemplate><DataTemplate>
            <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="55" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="{Binding Label}" VerticalAlignment="Center" FontWeight="Bold" />
-            <Button Grid.Column="1" ToolTip="{Binding Path}" HorizontalContentAlignment="Stretch" Command="{Binding DataContext.PickSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 폴더 선택}"><TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" /></Button>
-            <Button Grid.Column="2" Content="파일 선택" Padding="5,4" Margin="4,0,0,0" Command="{Binding DataContext.PickSourceFile, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
+            <Button Grid.Column="1" Content="폴더 선택" Command="{Binding DataContext.PickSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 폴더 선택}" />
+            <Button Grid.Column="2" Content="파일 선택" Padding="5,4" Margin="4,0,0,0" Command="{Binding DataContext.PickSourceFile, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 파일 선택}" />
             <Button Grid.Column="3" Content="등록 해제" Padding="5,4" Margin="4,0,0,0" Visibility="{Binding HasPath, Converter={StaticResource Visible}}" Command="{Binding DataContext.RemoveSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
            </Grid>
           </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>

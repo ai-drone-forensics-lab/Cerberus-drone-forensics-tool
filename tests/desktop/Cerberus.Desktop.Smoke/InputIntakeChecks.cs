@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Cerberus.Desktop.Services;
@@ -51,11 +52,36 @@ internal static partial class Program
             Check(JsonDocument.Parse(json).RootElement.GetProperty("additionalInputs")[0].GetProperty("role").GetString() == "aircraft", "Private request preserves aircraft role without creating an sd platform");
             var app = new Cerberus.Desktop.App(); app.InitializeComponent(); app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var shell = new Cerberus.Desktop.MainWindow();
-            var intake = (EvidenceIntakeViewModel)shell.DataContext;
+            var intake = new EvidenceIntakeViewModel(dialogs);shell.DataContext=intake;
             intake.SelectManufacturer.Execute(intake.Manufacturers.Single(m => m.Name == "Potensic")); intake.SelectedModel = "ATOM 2"; intake.Next.Execute(null); intake.AtomSd.Path = sd;
             shell.ShowActivated = false; shell.Show();
             shell.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
             shell.Measure(new Size(1280,800)); shell.Arrange(new Rect(0,0,1280,800)); shell.UpdateLayout();
+            IEnumerable<DependencyObject> Visuals(DependencyObject parent)
+            {
+                for(var i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++)
+                {var child=VisualTreeHelper.GetChild(parent,i);yield return child;foreach(var nested in Visuals(child))yield return nested;}
+            }
+            var ordinaryFolder=Directory.CreateDirectory(Path.Combine(root,"일반 폴더")).FullName;
+            foreach(var source in intake.Sources)
+            {
+                var buttons=Visuals(shell).OfType<Button>().Where(b=>ReferenceEquals(b.DataContext,source)).ToArray();
+                var folderButton=buttons.Single(b=>ReferenceEquals(b.Command,intake.PickSource));
+                var fileButton=buttons.Single(b=>ReferenceEquals(b.Command,intake.PickSourceFile));
+                dialogs.Folder=ordinaryFolder;folderButton.Command.Execute(folderButton.CommandParameter);
+                Check(source.Path==ordinaryFolder&&Convert.ToString(folderButton.Content)=="폴더 선택","Rendered folder button selects a directory and keeps its label: "+source.Key);
+                dialogs.Folder=null;folderButton.Command.Execute(folderButton.CommandParameter);
+                Check(source.Path==ordinaryFolder,"Folder picker cancellation preserves the path: "+source.Key);
+                foreach(var extension in new[]{"zip","tar","tar.gz","img"})
+                {
+                    dialogs.EvidenceFile=Path.Combine(root,"입력."+extension);File.WriteAllText(dialogs.EvidenceFile,"picker fixture");
+                    fileButton.Command.Execute(fileButton.CommandParameter);
+                    Check(source.Path==dialogs.EvidenceFile&&Convert.ToString(folderButton.Content)=="폴더 선택"&&Convert.ToString(fileButton.Content)=="파일 선택","File choice retains both distinct picker buttons: "+source.Key+" "+extension);
+                }
+                dialogs.Folder=ordinaryFolder;folderButton.Command.Execute(folderButton.CommandParameter);
+                Check(source.Path==ordinaryFolder,"A file selection can be replaced directly with an ordinary folder: "+source.Key);
+            }
+            shell.UpdateLayout();
             Check(((FrameworkElement)shell.FindName("AtomSdPanel")).Visibility == Visibility.Visible, "Atom SD is visible in the actual WPF intake");
             var surface = (FrameworkElement)shell.Content;
             var bitmap = new RenderTargetBitmap((int)surface.ActualWidth,(int)surface.ActualHeight,96,96,PixelFormats.Pbgra32); bitmap.Render(surface);
