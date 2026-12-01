@@ -8,6 +8,7 @@ public interface IIntakeDialogs
     string? PickFolder(string title);
     string[] PickFlightRecords();
     string? PickKeyMemo(string platform) => null;
+    string? PickDjiKeyFile(string platform) => PickKeyMemo(platform);
     void ShowInformation(string message);
 }
 
@@ -22,15 +23,14 @@ public sealed class IntakeDialogs : IIntakeDialogs
     {
         var dialog = new OpenFileDialog
         {
-            Title = "DJI FlightRecord 파일 선택", Multiselect = true, CheckFileExists = true,
-            Filter = "FlightRecord 파일 (*.txt;*.dat;*.log)|*.txt;*.dat;*.log|모든 파일 (*.*)|*.*"
+            Title = "DJI Fly 준비된 번들 선택", Multiselect = true, CheckFileExists = true,
+            Filter = "준비된 번들 (*.bin)|*.bin|모든 파일 (*.*)|*.*"
         };
         return dialog.ShowDialog(Application.Current.MainWindow) == true ? dialog.FileNames : [];
     }
-    public string? PickKeyMemo(string platform)
+    public string? PickDjiKeyFile(string platform)
     {
-        var dialog = new OpenFileDialog { Title = $"{platform} 키/IV 메모 선택", CheckFileExists = true,
-            Filter = "키/IV 메모 (*.txt;*.json)|*.txt;*.json|모든 파일 (*.*)|*.*" };
+        var dialog = new OpenFileDialog { Title = $"DJI Fly {platform} 로컬 키/IV 메모", CheckFileExists = true, Filter = "키 메모 (*.txt)|*.txt|모든 파일 (*.*)|*.*" };
         return dialog.ShowDialog(Application.Current.MainWindow) == true ? dialog.FileName : null;
     }
     public void ShowInformation(string message) =>

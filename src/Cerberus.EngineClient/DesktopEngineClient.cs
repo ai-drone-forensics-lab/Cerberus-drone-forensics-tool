@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -6,7 +6,7 @@ namespace Cerberus.EngineClient;
 
 // Desktop transport types are not replacements for the engine's approved contracts.
 public sealed record DesktopRunRequest(string Manufacturer, string Model, IReadOnlyDictionary<string, string> SourceFolders,
-    IReadOnlyList<string> FlightRecords, string CaseDirectory);
+    IReadOnlyList<string> FlightRecords, string CaseDirectory, IReadOnlyDictionary<string,string>? DjiKeys = null, string? FlightRecordPlatform = null);
 public sealed record EngineProgress(string Type, string Detail, string? Stage = null, long? Processed = null, long? Total = null);
 public sealed record ResultSource(string Key, long Count, string Database, string InputSourceId, string Status);
 public sealed record DesktopRunResult(string CaseId, string CaseDirectory, string CommonDatabase, string AnalysisDatabase,

@@ -55,7 +55,7 @@
            </Grid>
           </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
           <Border BorderThickness="0,1,0,0" BorderBrush="#3D8B7765" Padding="0,12,0,0" Margin="0,5,0,0" Visibility="{Binding IsDji, Converter={StaticResource Visible}}">
-           <StackPanel><DockPanel><Button DockPanel.Dock="Right" Content="파일 선택" Command="{Binding PickFlightRecords}" /><StackPanel><TextBlock Text="DJI FlightRecord" FontWeight="Bold" /><TextBlock Text="복호화 필요" Foreground="#8B6244" Margin="0,3,0,0" /></StackPanel></DockPanel><TextBlock Text="{Binding FlightRecordCaption}" TextWrapping="Wrap" Margin="0,8,0,0" />
+           <StackPanel><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="Android 파일" Command="{Binding PickFlightRecords}" CommandParameter="android" Padding="5,4"/><Button Content="iOS 파일" Command="{Binding PickFlightRecords}" CommandParameter="ios" Padding="5,4" Margin="4,0,0,0"/></StackPanel><StackPanel><TextBlock Text="DJI FlightRecord" FontWeight="Bold" /><TextBlock Text="복호화 필요" Foreground="#8B6244" Margin="0,3,0,0" /></StackPanel></DockPanel><TextBlock Text="{Binding FlightRecordCaption}" TextWrapping="Wrap" Margin="0,8,0,0" />
             <Button Content="{Binding AndroidKeyCaption}" Command="{Binding PickKeyMemo}" CommandParameter="android" Margin="0,8,0,0" />
             <Button Content="{Binding IosKeyCaption}" Command="{Binding PickKeyMemo}" CommandParameter="ios" Margin="0,8,0,0" />
            </StackPanel>
