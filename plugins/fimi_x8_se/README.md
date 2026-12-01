@@ -22,21 +22,37 @@ python -m unittest discover -s engine/tests/integration -p test_fimi_source_pars
 Call `map_prepared_inputs` with the open case, prepared inputs, a new output directory, and the plugin registry used by the common parser.
 
 ```python
-from plugins.fimi_x8_se.mapping_handoff import map_prepared_inputs
+from plugins.fimi_x8_se.mapping.jsonl import map_prepared_inputs
 
 mapped = map_prepared_inputs(case, prepared_inputs, output_dir, registry=registry)
 ```
 
 Each mapped JSONL line contains one source record, its typed parse snapshot, and its mapped observations. The manifest records the selected parse runs, record ranges, and SHA-256. Records from unconfirmed attempts stay in the separate partial artifact.
 
-For an independently verified mobile acquisition, pass `app_evidence_scopes={input_source_id: scope_id}` using the registered input UUID. The scope allows later stages to check whether playback and relay logs belong to the same app acquisition.
+Default processing derives clock-matching scopes from the registered original mobile inputs. It checks the inventory status, selected file hashes, known Android package or iOS AppDomain root, and recorded container links. Different roots and nested acquisitions get different matching boundaries, even when their filenames share a recording label. The scope basis stays in each mapped record for tracing.
+
+```python
+from plugins.fimi_x8_se.pipeline import process_prepared_inputs
+
+result = process_prepared_inputs(case, prepared_inputs, output_dir, registry=registry)
+```
+
+No clock scope argument is needed for supported registered app roots. UTC still requires a unique ordered playback/relay body match within the configured residual tolerance. A recording label groups candidates; it is never used as the UTC timestamp. The resulting UTC describes the app record or reception clock, not an authenticated sensor clock or proof of device identity.
+
+Partial inventories, external processing, unknown app roots, and inconsistent registration or container hashes do not supply automatic scopes. Their timestamps remain unconfirmed by default. Passing `app_evidence_scopes={}` opts out of automatic scope derivation. Explicit scopes and scopes already registered in source metadata retain their existing validation rules; verified callers may still pass `{input_source_id: scope_id}` with UUID keys.
+
+Rejected automatic scopes report `FIMI_APP_SCOPE_UNVERIFIED` with a reason and the affected file when available. IDs under `fimi.registered-mobile.v1:` are generated output evidence and cannot be supplied as caller labels.
+
+Mapping v4 records this behavior. Existing v1-v3 artifacts remain readable, but a new processing request does not adopt an older unscoped publication as its completed result.
+
+The selected parser profile is not an observed aircraft model. The supported mappings do not promote that selection to `aircraft.model`. They also keep takeoff phase bits, capability flags, RC inputs, and settings responses separate from verified request or execution commands. Missing model or action evidence stays missing after UTC is resolved.
 
 ## Normalization
 
 Pass the mapped manifest and a new output directory to the normalizer.
 
 ```python
-from plugins.fimi_x8_se.normalization_handoff import normalize_mapped_handoff
+from plugins.fimi_x8_se.normalization.runner import normalize_mapped_handoff
 
 final = normalize_mapped_handoff(mapped.mapped_manifest, final_dir)
 ```
