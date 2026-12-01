@@ -104,13 +104,13 @@ class CommonFixture:
     def sample(self, run_id, record_id, utc_s=None, occurrence=0, *, role=None, lat=None, lon=None, x=None, y=None,
                height=None, height_ref=None, status=None, key=None, elapsed=None, frame=None, clock=None, origin="takeoff"):
         """One time_position row. elapsed is (column, seconds); frame names the position basis; clock names the
-        time basis variant of a row without a UTC time (relative by default)."""
+        time basis variant of the row (UTC for a UTC time and relative for one without, by default)."""
         columns = {"boot_elapsed_s": None, "log_elapsed_s": None, "flight_elapsed_s": None}
         if elapsed is not None:     # one (column, seconds) pair, or a tuple of them
             for column, seconds in (elapsed if isinstance(elapsed[0], tuple) else (elapsed,)):
                 columns[column] = seconds
         timed = utc_s is not None or elapsed is not None
-        variant = "UTC" if utc_s is not None else (clock or "relative")
+        variant = clock or ("UTC" if utc_s is not None else "relative")
         time_basis = self._basis(run_id, "time", variant) if timed else None
         placed = lat is not None or x is not None or y is not None
         pos_basis = self._basis(run_id, "position", frame or ("WGS84" if lat is not None else "NEU")) if placed else None
@@ -1585,6 +1585,9 @@ class TrackTest(EngineCase):
                                   "height_ref": "relative", "observation_role": "Gps",
                                   "height_basis": {"common_run_id": "run-android", "basis_id": "run-android.height.takeoff"},
                                   "heights_left_out": 1,            # p5: a height of an unknown reference
+                                  # issue #148: p3 states a height alone; p6, q and p-late have none within 1 s of it
+                                  "height_join": {"joined": 0, "max_apart_s": None, "window_s": 1.0,
+                                                  "not_joined": {"no_record": 3}},
                                   "other_streams": [{"pos_kind": "vio", "observation_role": "Vio", "records": 1}]})
         self.assertAlmostEqual(mean_lat, sum(lats) / len(lats), places=12)
         self.assertAlmostEqual(m_per_deg, math.pi * 6_371_000 / 180, places=9)
@@ -1593,6 +1596,95 @@ class TrackTest(EngineCase):
         self.assertEqual(axis["alt"], 6.0)
         self.assertEqual(summary.track_points, 9)
         self.assertEqual(self.rows("SELECT count(*) FROM norm_record WHERE alt_record_id IS NOT NULL"), [(0,)])
+
+    def test_a_height_of_another_record_is_not_taken_when_it_is_far_ambiguous_or_of_an_unknown_reference(self):
+        # issue #148: every fix but "own" states no height; the height records are of the same session
+        c = self.common
+        run = c.run("run-android")
+        new = lambda name: c.record(run, name, "android")  # noqa: E731
+        fix = lambda name, utc_s, **more: c.sample(run, new(name), utc_s, role="Gps", lat=37.0, lon=127.0,  # noqa: E731
+                                                   key="F", **more)
+        alt = lambda name, utc_s, value, role="Alt", ref="takeoff_relative", **more: c.sample(  # noqa: E731
+            run, new(name), utc_s, role=role, height=value, height_ref=ref, key="F", **more)
+        fix("own", 100.0, height=5.0, height_ref="takeoff_relative")
+        alt("a-own", 100.0, 50.0)                               # the fix keeps its own height
+        fix("tie", 110.0)
+        alt("t1", 109.5, 1.0)
+        alt("t2", 110.5, 2.0)                                   # as near as t1, another height
+        fix("same", 120.0)
+        alt("e1", 119.5, 3.0)
+        alt("e2", 120.5, 3.0)                                   # as near as e1, the same height: e1, the earlier
+        fix("roles", 130.0)
+        alt("r1", 130.1, 4.0)
+        alt("r2", 130.8, 4.5, role="Baro")                      # a second height stream in the window
+        fix("origins", 140.0)
+        alt("o1", 140.1, 6.0)
+        alt("o2", 140.2, 6.5, origin="second")                  # a second height origin in the window
+        fix("unknown", 150.0)
+        alt("u1", 150.0, 7.0, ref="weird")                      # a height of an unknown reference is no candidate
+        fix("far", 160.0)
+        alt("f1", 161.5, 8.0)                                   # 1.5 s away
+        fix("clock", 170.0)
+        alt("c1", 170.0, 9.0, clock="CAM")                      # the same second on another clock
+        fix("run", 180.0)
+        other = c.run("run-android-2", parse_run=2)             # the same second in another COMMON run: its height
+        c.sample(other, c.record(other, "x1", "android"), 180.0, role="Alt", height=9.5,     # basis is another row
+                 height_ref="takeoff_relative", key="F")
+        fix("coord", 190.0)
+        c.sample(run, new("g2"), 190.2, role="Gps2", lat=37.0, lon=127.0, height=4.0,        # a fix of another
+                 height_ref="takeoff_relative", key="F")                                     # stream, no height record
+
+        self.analyse()
+
+        ids = self.record_ids()
+        self.assertEqual(self.rows("SELECT source_record_id, alt_m, height_ref, alt_record_id FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY utc_s"), [
+            ("own", 5.0, "relative", None), ("tie", None, None, None), ("same", 3.0, "relative", ids["e1"]),
+            ("roles", None, None, None), ("origins", None, None, None), ("unknown", None, None, None),
+            ("far", None, None, None), ("clock", None, None, None), ("run", None, None, None),
+            ("coord", None, None, None)])
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])
+        self.assertEqual(bounds["height_join"], {"joined": 1, "max_apart_s": 0.5, "window_s": 1.0, "not_joined": {
+            "no_record": 5, "several_streams": 2, "tie": 1}})
+        self.assertEqual((bounds["alt_m"], bounds["height_ref"], bounds["heights_left_out"]), ([3.0, 5.0], "relative", 0))
+        # the height records are as COMMON holds them, and no point of the track
+        self.assertEqual(self.rows("SELECT count(*), count(alt_record_id), count(segment_no) FROM norm_record "
+                                   "WHERE pos_kind IS NULL AND alt_m IS NOT NULL"), [(13, 0, 0)])
+
+    def test_height_records_equally_near_in_milliseconds_are_a_tie_whatever_the_doubles_compute(self):
+        # issue #157: the times of the source are whole milliseconds. 1428.169 - 1428.109 computes
+        # 0.060000000000172804 and 1428.229 - 1428.169 computes 0.05999999999994543: both are 60 ms
+        c = self.common
+        run = c.run("run-android")
+        new = lambda name: c.record(run, name, "android")  # noqa: E731
+        fix = lambda name, utc_s: c.sample(run, new(name), utc_s, role="Gps", lat=37.0, lon=127.0, key="F")  # noqa: E731
+        alt = lambda name, utc_s, value: c.sample(run, new(name), utc_s, role="Alt", height=value,  # noqa: E731
+                                                   height_ref="takeoff_relative", key="F")
+        self.assertNotEqual(1428.169 - 1428.109, 1428.229 - 1428.169)
+        alt("t1", 1428.109, 0.01739501953125)
+        fix("tie", 1428.169)                        # the record of the issue: 60 ms after t1, 60 ms before t2
+        alt("t2", 1428.229, 0.021728515625)
+        alt("n1", 1438.109, 1.0)
+        fix("nearer", 1438.169)                     # 60 ms after n1, 61 ms before n2: n1 is nearer
+        alt("n2", 1438.230, 2.0)
+        alt("e1", 1448.109, 3.0)
+        fix("same", 1448.169)                       # 60 ms on each side, one height: the earlier record is named
+        alt("e2", 1448.229, 3.0)
+        alt("w1", 2047.001, 4.0)                    # 1 s before, across a power of two: 2048.001 - 2047.001
+        fix("edge", 2048.001)                       # computes 1.0000000000002274, and is within the window
+        alt("x1", 2057.0, 5.0)                      # 1.001 s before: outside the window
+        fix("out", 2058.001)
+        self.assertGreater(2048.001 - 2047.001, 1.0)
+
+        self.analyse()
+
+        ids = self.record_ids()
+        self.assertEqual(self.rows("SELECT source_record_id, alt_m, alt_record_id FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY utc_s"), [
+            ("tie", None, None), ("nearer", 1.0, ids["n1"]), ("same", 3.0, ids["e1"]), ("edge", 4.0, ids["w1"]),
+            ("out", None, None)])
+        join = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["height_join"]
+        self.assertEqual((join["joined"], join["not_joined"]), (3, {"no_record": 1, "tie": 1}))
 
     def test_no_point_when_no_track_record_is_near_the_transition(self):
         c = self.common
@@ -1747,6 +1839,52 @@ class RelativeClockTest(EngineCase):
         self.assertEqual({clocks[name] for name in ("r0", "r1", "r2")}, {f"{base}#0"})
         self.assertEqual({clocks[name] for name in ("r3", "r4", "r5")}, {f"{base}#{FILE_1.hex()}:1"})
         self.assertEqual(summary.track_points, 5)
+
+    def test_a_fix_without_a_height_takes_the_height_record_nearest_on_its_clock_stretch(self):
+        # issue #148: an aircraft writes its fixes and its heights in two kinds of records of one boot counter
+        c = self.common
+        run = c.run("run-aircraft")
+
+        def height(name, seconds, value, clock=None):
+            c.sample(run, c.record(run, name, "aircraft"), role="Alt", height=value, height_ref="takeoff_relative",
+                     key="K", elapsed=("boot_elapsed_s", seconds), clock=clock)
+
+        height("h0", 1.0, 10.0)
+        self.rel(run, "p0", 1.0, lat=37.0, key="K")             # the same second
+        height("h1", 1.9, 12.0)
+        self.rel(run, "p1", 2.0, lat=37.001, key="K")           # h0, h1 and h2 are within 1 s: h1 is the nearest
+        height("h2", 2.4, 13.0)
+        self.rel(run, "p2", 3.0, lat=37.002, key="K")           # 0.6 s after h2
+        self.rel(run, "p3", 4.5, lat=37.003, key="K")           # 2.1 s after h2: not filled with the last value
+        height("other", 4.5, 99.0, clock="BOOTB")               # the same second of another counter
+        self.rel(run, "p4", 0.5, lat=37.004, key="K")           # the counter was reset: h0 is on the stretch before
+        height("h3", 2.0, 1.0)
+        self.rel(run, "p5", 2.0, lat=37.005, key="K")
+
+        self.analyse()
+
+        ids = self.record_ids()
+        basis = "run-aircraft.height.takeoff"
+        self.assertEqual(self.rows("SELECT source_record_id, alt_m, height_ref, height_basis_ref, alt_record_id, break_before "
+                                   "FROM norm_record WHERE segment_no IS NOT NULL ORDER BY record_id"), [
+            ("p0", 10.0, "relative", basis, ids["h0"], None), ("p1", 12.0, "relative", basis, ids["h1"], None),
+            ("p2", 13.0, "relative", basis, ids["h2"], None), ("p3", None, None, None, None, None),
+            ("p4", None, None, None, None, "reset"), ("p5", 1.0, "relative", basis, ids["h3"], None)])
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session WHERE track_pos_kind = 'gnss'")[0][0])
+        join = bounds.pop("height_join")
+        self.assertAlmostEqual(join.pop("max_apart_s"), 0.6, places=9)
+        self.assertEqual(join, {"joined": 4, "window_s": 1.0, "not_joined": {"no_record": 2}})
+        self.assertEqual((bounds["alt_m"], bounds["height_ref"], bounds["height_basis"], bounds["heights_left_out"]),
+                         ([1.0, 13.0], "relative", {"common_run_id": "run-aircraft", "basis_id": basis}, 0))
+        self.assertEqual(bounds["axis_m"]["alt"], 12.0)
+        # the height records keep their own rows: no coordinate, no track segment
+        self.assertEqual(self.rows("SELECT count(*), count(lat), count(segment_no), count(alt_record_id) FROM norm_record "
+                                   "WHERE source_record_id IN ('h0', 'h1', 'h2', 'h3', 'other')"), [(5, 0, 0, 0)])
+        from cerberus_engine.analysis.trace import Tracer
+        with Tracer(self.analysis, c.path, []) as tracer:       # the trace of a point reaches its height record
+            self.assertEqual(tracer.records_of("norm_record", ids["p1"]),
+                             [("record", ids["p1"]), ("height_record", ids["h1"])])
+            self.assertEqual(tracer.records_of("norm_record", ids["p3"]), [("record", ids["p3"])])
 
     def test_equal_streams_of_evidence_registered_again_draw_the_same_track(self):
         # issue #129: the same two logs under other input and file ids. The relative clock names carry the ids and

@@ -139,8 +139,9 @@ class Tracer:
     def records_of(self, table: str, row_id: int) -> list[tuple[str, int]]:
         """The norm_record rows an analysis row rests on, each with its role in that row."""
         found = self._found(table, row_id)
-        if table == "norm_record":
-            return [("record", row_id)]
+        if table == "norm_record":      # with the record a track point takes its height from (issue #148)
+            return [("record", row_id)] + \
+                   ([("height_record", found["alt_record_id"])] if found["alt_record_id"] is not None else [])
         if table == "identity":
             return [("identity", found["record_id"])]
         if table == "event":
