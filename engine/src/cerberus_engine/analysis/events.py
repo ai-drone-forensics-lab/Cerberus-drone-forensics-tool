@@ -131,8 +131,9 @@ caused the other.
 Compound events (issue #140, spec 11.10). A candidate such as a crash, a lost or reacquired target or an emergency is
 made only from COMMON values whose meaning the spec fixes for every aircraft, and it would name the records that
 support it, those against it and the links that are missing, on one source and one timeline. COMMON has no such
-values for these events: a codebook label, a warning definition, a condition result or an overlap is none. So the
-engine makes no compound event, and no request or action either.
+values for these events: a codebook label, a warning definition, a condition result or an overlap is none. So step
+4 makes no compound event, and no request or action either. Where a plugin gives the common meaning of a state under
+the contract of issue #171, step 10 (assess.py, issue #179) evaluates the rules the spec defines over it.
 """
 
 import json
