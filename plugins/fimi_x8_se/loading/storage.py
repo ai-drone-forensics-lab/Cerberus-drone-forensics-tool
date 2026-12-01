@@ -1,10 +1,11 @@
 """Store FIMI projections with record-level rollback."""
 
 from collections import ChainMap
+from functools import lru_cache
 import sqlite3
 from uuid import UUID, uuid5
 from cerberus_engine.persistence.common_database import COMMON_SCHEMA_VERSION
-from plugins.fimi_x8_se.loading.observations import augment_quality
+from plugins.fimi_x8_se.loading.observations import _RecordTimes, augment_quality
 from plugins.fimi_x8_se.loading.projection import LEGACY_NORMALIZATION_VERSION, _confirmed_clock_context, project_results
 from plugins.fimi_x8_se.loading.models import _CommonRun, _RejectedDependency
 from plugins.fimi_x8_se.loading.rules import _FIXED_COLUMNS, _LINKS, _LOADER_VERSION, _TABLES, _TEXT_FORMS, _TIMING_VERSION
@@ -179,8 +180,14 @@ def _check_result_columns(columns, result):
     return data_columns
 
 
+@lru_cache(maxsize=256)
+def _insert_statement(table, columns):
+    """Cache SQL shapes only, never evidence values or connections."""
+    return f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})"
+
+
 def _store_result(db, columns, run, row, file_id, record_id, result, bases, identities,
-                  *, primary_time=False, frame_height=None):
+                  *, primary_time=False, frame_height=None, record_times=None):
     table = result["table"]
     data_columns = _check_result_columns(columns, result)
     values = result["values"]
@@ -219,10 +226,11 @@ def _store_result(db, columns, run, row, file_id, record_id, result, bases, iden
     for column, value in values.items():
         attrs[column] = _sql_value(table, column, data_columns[column], value)
     attrs["quality_json"] = _json(augment_quality(
-        db, row, attrs, quality, primary_time=primary_time, frame_height=frame_height))
-    names = ", ".join(attrs)
-    parameters = ", ".join("?" for _ in attrs)
-    db.execute(f"INSERT INTO {table} ({names}) VALUES ({parameters})", tuple(attrs.values()))
+        db, row, attrs, quality, primary_time=primary_time, frame_height=frame_height,
+        record_times=record_times))
+    db.execute(_insert_statement(table, tuple(attrs)), tuple(attrs.values()))
+    if table == "time_position" and record_times is not None:
+        record_times.observe(attrs)
 
 
 def _value_columns(db):
@@ -309,6 +317,7 @@ def _store_row(db, columns, run, row, file_id, published):
     db.execute("SAVEPOINT fimi_record")
     try:
         record_id = _store_source(db, run, row, file_id, timing)
+        record_times = _RecordTimes(str(run.id), record_id)
         for basis in definitions:
             _store_basis(db, run, row, basis, bases)
         times = [result for result in results if result["table"] == "time_position"]
@@ -327,7 +336,7 @@ def _store_row(db, columns, run, row, file_id, published):
         rank = {"aircraft": 0, "device": 0, "time_position": 1}
         for result in sorted(results, key=lambda item: rank.get(item["table"], 2)):
             _store_result(db, columns, run, row, file_id, record_id, result, bases, identities,
-                          primary_time=result is primary, frame_height=height)
+                          primary_time=result is primary, frame_height=height, record_times=record_times)
     except (sqlite3.IntegrityError, _RejectedDependency) as error:
         if not db.in_transaction:
             raise

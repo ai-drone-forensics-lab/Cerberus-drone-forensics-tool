@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -316,16 +317,29 @@ def _unavailable(column, reason, **kwargs):
     return _Value(column, status="unavailable", reason=reason, **kwargs)
 
 
-def _format_value(row, observation, value, basis_kind, formula, params, *, height_ref=None):
-    sources = observation["source_fields"]
-    basis = {
+def _format_basis(basis_kind, formula, params, height_ref, platform, profile_id, profile_revision, formats):
+    return {
         "basis_kind": basis_kind, "formula": formula, "params": params, "height_ref": height_ref,
-        "status": "confirmed", "platform": row["platform"], "profile_id": row["profile_id"],
-        "profile_revision": row["profile_revision"],
-        "source_format": [{"field_path": source["field_path"], "value_type": source["value_type"]}
-                          for source in sources],
+        "status": "confirmed", "platform": platform, "profile_id": profile_id,
+        "profile_revision": profile_revision,
+        "source_format": [{"field_path": path, "value_type": kind} for path, kind in formats],
     }
-    return {"value": value, "norm_status": "confirmed", "basis_id": f"fimi.format.{_key(basis)}",
+
+
+@lru_cache(maxsize=256)
+def _format_basis_id(basis_kind, formula, params_json, height_ref, platform, profile_id, profile_revision, formats):
+    # Only format metadata is retained. Each output receives its own mutable basis.
+    basis = _format_basis(basis_kind, formula, json.loads(params_json), height_ref,
+                          platform, profile_id, profile_revision, formats)
+    return f"fimi.format.{_key(basis)}"
+
+
+def _format_value(row, observation, value, basis_kind, formula, params, *, height_ref=None):
+    formats = tuple((source["field_path"], source["value_type"]) for source in observation["source_fields"])
+    metadata = height_ref, row["platform"], row["profile_id"], row["profile_revision"], formats
+    basis = _format_basis(basis_kind, formula, params, *metadata)
+    return {"value": value, "norm_status": "confirmed",
+            "basis_id": _format_basis_id(basis_kind, formula, _json(params), *metadata),
             "value_basis": basis}
 
 
