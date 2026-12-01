@@ -60,7 +60,7 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
                     raise ValueError("Rules or normalization settings changed within the same final artifact.")
                 input_id, file_id = _source_location(row, span, evidence)
                 if any(key in row for key in ('_verified_fimi_flight', '_verified_fimi_box_boot',
-                                              '_verified_fimi_app_clock')):
+                                              '_verified_fimi_app_clock', '_verified_fimi_height')):
                     raise ValueError('A normalized artifact cannot grant a private verification receipt.')
                 claim = final.get('flight_correspondence')
                 if claim is not None:
@@ -78,6 +78,9 @@ def _read_final(db, final_path, artifact, manifest, spans, evidence, cancel):
                     row = {**row, '_verified_fimi_box_boot': box_boot}
                 if proof is not None:
                     row = {**row, '_verified_fimi_flight': proof}
+                height = flight_verifier[0].box_height_evidence.for_row(row, proof, app_clock)
+                if height is not None:
+                    row = {**row, '_verified_fimi_height': height}
                 key = span.parse_run_id, input_id
                 if key not in runs:
                     runs[key] = _start_run(db, manifest, final_path, artifact, span, input_id, evidence, row)

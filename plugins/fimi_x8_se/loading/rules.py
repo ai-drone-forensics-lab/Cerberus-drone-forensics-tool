@@ -17,7 +17,7 @@ _NORMALIZED_MANIFEST_VERSION = "cerberus.normalized_manifest.v1"
 _COMMON_LOAD_VERSION = "cerberus.common_load.v1"
 
 
-_LOADER_VERSION = "fimi.common.v13.observations-v1"
+_LOADER_VERSION = "fimi.common.v14.witnessed-height"
 
 
 _SHA256 = re.compile("[0-9a-f]{64}")
