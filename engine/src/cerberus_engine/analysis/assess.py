@@ -49,31 +49,51 @@ Rules (rule_version 1 each).
     record_end.without_landing      observed. The records of a session end while the aircraft was last observed in
                                     the air (boundary last_observed on on_ground) and no stream reports a landing
                                     phase at its end. The end of a record is not the end of a flight
+    record_end.flight_phase         for a session without an on_ground end (one whose key ends, say): how its
+                                    records end by the flight phase its source last reported, on each stream of
+                                    flight_state or flight_substate that has a phase key and compares with the last
+                                    record. observed with end_reading in_flight_phase (takeoff or airborne, last
+                                    recorded no more than STATE_GAP_S before the end), landing_reported (a landing
+                                    phase last, or before a preflight) or before_flight (preflight and no flight
+                                    phase before it). insufficient when neither is shown: a flight phase and then
+                                    preflight with no landing phase between (the last phase is not taken for a
+                                    landing, and the flight phase is not drawn on to the end), a flight phase last
+                                    recorded longer before the end, two streams that read the end two ways, codes
+                                    without a phase key, no stream on the clock, or no record of a phase at all.
+                                    A confirmed reset is not looked across
     impact                          candidate, never met: the spec defines no criterion for a change of
-                                    acceleration, attitude or height, and the engine fits none. For a session
-                                    with record_end.without_landing it is insufficient, with the series that are
-                                    there. One record's value, or a record that ends, is no impact
+                                    acceleration, attitude or height, and the engine fits none. Where a session's
+                                    records end with no landing shown (record_end.without_landing, or a flight
+                                    phase reported under record_end.flight_phase) it is insufficient: it names the
+                                    criterion and each series it would need that is not there, with those that
+                                    are. One record's value, or a record that ends, is no impact
 """
 
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .events import STATE, STREAM_END, Event, WarningInterval, line_key
+from .events import STATE, STATE_GAP_S, STREAM_END, Event, WarningInterval, line_key
 from .links import LINKED, Link
 from .observations import NEUTRAL, NON_NEUTRAL, ControlPart, Series
 from .records import Rec, source_key
 from .sessions import Session
 
-RULE_VERSION = "0.1.0"
+RULE_VERSION = "0.2.0"       # 0.2.0: record_end.flight_phase, impact 2 (#181)
 OBSERVED, CANDIDATE, INSUFFICIENT = "observed", "candidate", "insufficient"
-MODE_REENTRY, INPUT_WHILE_LEFT, TARGET_LOST, RECORD_END, IMPACT = (
-    "mode.reentry", "control.input_while_mode_left", "tracking.target_lost", "record_end.without_landing", "impact")
-RULES = {MODE_REENTRY: "1", INPUT_WHILE_LEFT: "1", TARGET_LOST: "1", RECORD_END: "1", IMPACT: "1"}
+MODE_REENTRY, INPUT_WHILE_LEFT, TARGET_LOST, RECORD_END, RECORD_PHASE, IMPACT = (
+    "mode.reentry", "control.input_while_mode_left", "tracking.target_lost", "record_end.without_landing",
+    "record_end.flight_phase", "impact")
+RULES = {MODE_REENTRY: "1", INPUT_WHILE_LEFT: "1", TARGET_LOST: "1", RECORD_END: "1", RECORD_PHASE: "1", IMPACT: "2"}
 MODE_COLUMNS = ("flight_mode", "flight_task")
 TRACKING_COLUMNS = ("tracking_state", "target_detection_state")
 MODE, PHASE = "flight.mode.", "flight.phase."
 PRESENT, ABSENT = "tracking.target_present", "tracking.target_absent"
+PHASE_COLUMNS = ("flight_state", "flight_substate")
+FLIGHT_PHASES = ("flight.phase.takeoff", "flight.phase.airborne")
 LANDING_PHASES = ("flight.phase.landing", "flight.phase.landed", "flight.phase.ground")
+# how record_end.flight_phase reads the end of a session's records
+IN_FLIGHT, LANDING_REPORTED, BEFORE_FLIGHT = "in_flight_phase", "landing_reported", "before_flight"
+IMPACT_QUANTITIES = ("acceleration_norm", "height")     # the series a criterion for an impact would be held against
 RESET = "reset"
 LEAVING, AWAY, ENTERING = "leaving", "away", "entering"
 # what an assessment does not say, by rule
@@ -82,6 +102,7 @@ LIMITS = {
     INPUT_WHILE_LEFT: ["recorded_value_outside_the_neutral_band", "no_statement_on_an_operator"],
     TARGET_LOST: ["tracker_report_only", "no_identity_of_a_target"],
     RECORD_END: ["end_of_record_not_end_of_flight", "no_impact_judged"],
+    RECORD_PHASE: ["end_of_record_not_end_of_flight", "reported_phase_only", "no_impact_judged"],
     IMPACT: ["no_criterion_in_the_spec"],
 }
 NOT_COMBINED = "linked_session_not_combined"        # limit of an assessment whose session has a linked pair
@@ -302,43 +323,153 @@ class Assessor:
         return found
 
     def _record_end(self, session: Session) -> list[Assessment]:
+        """What is said of the end of a session's records: by on_ground where the session has such an end, else by
+        the flight phase the source last reported (_phase_end)."""
         end = next((boundary for boundary in session.boundaries
                     if boundary.kind == "last_observed" and boundary.state == "on_ground"), None)
+        if end is None:
+            if any(boundary.kind == "landing" for boundary in session.boundaries):
+                return []       # on_ground shows the landing
+            return self._phase_end(session)
+        if end.rec.line is None:
+            return []
+        at = end.rec.at
+        last_states = self._last_states(session, end.rec)
+        if any(event.semantic_key in LANDING_PHASES for event in last_states):
+            return []       # a landing phase was reported at the end of a stream
+        last_record = Evidence("last_record", "boundary", end.rec, end.rec,
+                               detail={"kind": end.kind, "state": end.state})
+        states = [_with(_state(event, "last_state"), before_end_s=at - event.until.at) for event in last_states]
+        measured = self._measured(session, end.rec)
+        ended = Assessment(session, RECORD_END, OBSERVED, end.rec, end.rec, detail={"boundary": end.kind},
+                           evidence=[last_record, *states, *self._last_control(session, end.rec), *measured])
+        return [ended, self._impact(session, end.rec, last_record, measured)]
+
+    def _phase_end(self, session: Session) -> list[Assessment]:
+        """record_end.flight_phase: the end of a session without an on_ground end (its key ends, say), read from the
+        flight phase its source last reported."""
+        end = session.end
         if end is None or end.rec.line is None:
             return []
         at = end.rec.at
-        last_states = [stream[-1] for stream in self._streams(session, tuple(
-            {event.state_item for event in self.states.get(id(session), ())}))
-            if comparable(stream[-1].rec, end.rec)]
-        if any(event.semantic_key in LANDING_PHASES for event in last_states):
-            return []       # a landing phase was reported at the end of a stream
-        evidence = [Evidence("last_record", "boundary", end.rec, end.rec, detail={"kind": end.kind, "state": end.state})]
-        evidence += [_with(_state(event, "last_state"), before_end_s=at - event.until.at) for event in last_states]
-        measured = []
+        streams = self._streams(session, PHASE_COLUMNS)
+        near = [stream for stream in streams if comparable(stream[-1].rec, end.rec)]
+        keyed = [stream for stream in near if any((event.semantic_key or "").startswith(PHASE) for event in stream)]
+        last_record = Evidence("last_record", "boundary", end.rec, end.rec, detail={"kind": end.kind})
+        evidence, missing, detail = [last_record], [], {"boundary": end.kind, "end_reading": None}
+        found = [self._phase_reading(stream, at) for stream in keyed]
+        readings = sorted({reading for reading, *_ in found if reading is not None})
+        if not keyed:       # nothing to read: no record of a phase, none on this clock, or codes without a meaning
+            evidence += [_with(_state(stream[-1], "last_phase"), before_end_s=max(at - stream[-1].until.at, 0.0))
+                         for stream in near]
+            missing = ([{"requirement": "semantic_key", "state_item": stream[-1].state_item, "value": stream[-1].value}
+                        for stream in near]
+                       or [{"requirement": "comparable_clock", "streams": len(streams)}] if streams
+                       else [{"requirement": "flight_phase_record"}])
+        else:
+            for _, lacking, items, facts, _, _ in found:
+                evidence += items
+                missing += lacking
+                detail = {**facts, **detail}
+            if len(readings) > 1:       # two streams read the end two ways
+                missing.insert(0, {"requirement": "agreement", "readings": readings})
+        observed = len(readings) == 1 and not missing
+        if observed:
+            detail["end_reading"] = readings[0]
+        flown = any(seen for *_, seen in found)
+        since = next((rec for *_, rec, seen in found if seen and rec is not None and rec.at <= at), None)
+        others = [event for event in self._last_states(session, end.rec) if event.state_item not in PHASE_COLUMNS]
+        evidence += [_with(_state(event, "last_state"), before_end_s=at - event.until.at) for event in others]
+        measured = self._measured(session, end.rec)
+        ended = Assessment(
+            session, RECORD_PHASE, OBSERVED if observed else INSUFFICIENT,
+            end.rec if observed or since is None else since, end.rec, missing=missing, detail=detail,
+            evidence=[*evidence, *self._last_control(session, end.rec), *measured])
+        if flown and (not observed or readings == [IN_FLIGHT]):     # a flight phase was reported and no landing
+            return [ended, self._impact(session, end.rec, last_record, measured)]
+        return [ended]
+
+    @staticmethod
+    def _phase_reading(stream: list[Event], at: float) -> tuple:
+        """How one phase stream of a session reads the end of its records at the time at: (reading or None, what is
+        missing, its evidence, facts for the detail, the last record of a flight phase, whether one was reported)."""
+        last = stream[-1]
+        key = last.semantic_key
+        gap = max(at - last.until.at, 0.0)
+        items = [_with(_state(last, "last_phase"), before_end_s=gap)]
+        facts = {"last_phase": key, "before_end_s": gap}
+        if key is None or not key.startswith(PHASE):
+            return None, [{"requirement": "semantic_key", "state_item": last.state_item, "value": last.value}], items, \
+                facts, None, False
+        if key in LANDING_PHASES:
+            return LANDING_REPORTED, [], items, facts, None, False
+        if key in FLIGHT_PHASES:
+            if gap > STATE_GAP_S:       # the phase was last recorded too long before the end to be taken as held
+                return None, [{"requirement": "phase_record_at_end", "last_phase": key, "before_end_s": gap}], items, \
+                    facts, last.until, True
+            return IN_FLIGHT, [], items, facts, last.until, True
+        # preflight at the end: what the stream reported before it, as far back as no reset lies in between
+        prior, unread = None, []
+        for event in reversed(stream[:-1]):
+            if event.ended_by == RESET:
+                break
+            if event.semantic_key in FLIGHT_PHASES or event.semantic_key in LANDING_PHASES:
+                prior = event
+                break
+            if event.semantic_key is None:
+                unread.append(event)
+        lacking = [{"requirement": "semantic_key", "state_item": event.state_item, "value": event.value}
+                   for event in unread]
+        if prior is None:
+            return (None if unread else BEFORE_FLIGHT), lacking, items, facts, None, False
+        follower = stream[stream.index(prior) + 1]
+        items.append(_with(_state(prior, "phase_before"), transition_s=follower.rec.at - prior.until.at))
+        facts = {**facts, "previous_phase": prior.semantic_key, "transition_s": follower.rec.at - prior.until.at}
+        if prior.semantic_key in LANDING_PHASES:
+            return LANDING_REPORTED, [], items, facts, None, False
+        # a flight phase, then preflight, and no landing phase in between: neither landed nor still flying is shown
+        return None, [{"requirement": "landing_phase", "after": prior.semantic_key, "last_phase": key}, *lacking], \
+            items, facts, prior.until, True
+
+    def _last_states(self, session: Session, rec: Rec) -> list[Event]:
+        """The last interval of each state stream of a session whose times compare with a record."""
+        columns = tuple({event.state_item for event in self.states.get(id(session), ())})
+        return [stream[-1] for stream in self._streams(session, columns) if comparable(stream[-1].rec, rec)]
+
+    def _measured(self, session: Session, rec: Rec) -> list[Evidence]:
+        """Each measurement series of a session on the clock of a record: its last and its highest value, and how
+        long before the record."""
+        found = []
         for group in self.series.get(id(session), ()):
-            if not comparable(group.values[0][0], end.rec):
+            if not comparable(group.values[0][0], rec):
                 continue
             highest = max(group.values, key=lambda v: v[3].value)
-            measured.append(Evidence(
+            found.append(Evidence(
                 "measurement", "measurement_series", group.values[0][0], group.values[-1][0], series=group,
                 detail={"quantity": group.head.quantity, "samples": len(group.values),
-                        "last_value": group.values[-1][3].value, "last_before_end_s": at - group.values[-1][0].at,
-                        "max_value": highest[3].value, "max_before_end_s": at - highest[0].at,
+                        "last_value": group.values[-1][3].value, "last_before_end_s": rec.at - group.values[-1][0].at,
+                        "max_value": highest[3].value, "max_before_end_s": rec.at - highest[0].at,
                         "max_record_id": highest[0].record_id}))
-        parts = [part for part in self.parts.get(id(session), ()) if comparable(part.rec, end.rec)]
-        if parts:
-            last = max(parts, key=lambda part: part.until.at)
-            evidence.append(Evidence("last_control_input", "control_input_part", last.rec, last.until, part=last,
-                                     detail={**_readings(last.samples), "before_end_s": at - last.until.at}))
-        ended = Assessment(session, RECORD_END, OBSERVED, end.rec, end.rec, evidence=evidence + measured,
-                           detail={"boundary": end.kind})
-        impact = Assessment(
-            session, IMPACT, INSUFFICIENT, end.rec, end.rec,
-            missing=[{"requirement": "criterion", "of": ["acceleration", "attitude", "height"]}],
-            detail={"series": sorted({item.series.head.quantity for item in measured})},
-            evidence=[evidence[0], *measured])
-        return [ended, impact]
+        return found
 
+    def _last_control(self, session: Session, rec: Rec) -> list[Evidence]:
+        parts = [part for part in self.parts.get(id(session), ()) if comparable(part.rec, rec)]
+        if not parts:
+            return []
+        last = max(parts, key=lambda part: part.until.at)
+        return [Evidence("last_control_input", "control_input_part", last.rec, last.until, part=last,
+                         detail={**_readings(last.samples), "before_end_s": rec.at - last.until.at})]
+
+    @staticmethod
+    def _impact(session: Session, rec: Rec, last_record: Evidence, measured: list[Evidence]) -> Assessment:
+        """impact, which no criterion defines: what is missing to judge one at the end of a session's records."""
+        there = sorted({item.series.head.quantity for item in measured})
+        return Assessment(
+            session, IMPACT, INSUFFICIENT, rec, rec,
+            missing=[{"requirement": "criterion", "of": ["acceleration", "attitude", "height"]},
+                     *({"requirement": "measurement", "quantity": quantity} for quantity in IMPACT_QUANTITIES
+                       if quantity not in there)],
+            detail={"series": there}, evidence=[last_record, *measured])
 
 def _readings(found: Counter) -> dict:
     """samples, neutral, non_neutral and unknown of control input samples counted by their reading."""
