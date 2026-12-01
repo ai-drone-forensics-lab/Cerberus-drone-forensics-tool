@@ -1522,7 +1522,7 @@ class TrackTest(EngineCase):
         deg = math.pi * 6_371_000 / 180
         summary = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["summary"]
         self.assertEqual(summary, {
-            "span": [100.5, 109.0], "fixes": 5, "repeated_times": 1, "segments": 1,
+            "span": [100.5, 109.0], "fixes": 5, "repeated_times": 1, "copies": 0, "segments": 1,
             "path_m": round(0.0035 * deg, 1),                                 # g2b is counted once with g2
             "max_from_takeoff": {"m": round(0.0035 * deg, 1), "record_id": ids["g3"], "takeoff_record_id": ids["g0"]},
             "max_from_home": {"m": round(0.003 * deg, 1), "record_id": ids["g2"], "home_record_id": ids["g0"]},
@@ -1575,7 +1575,7 @@ class TrackTest(EngineCase):
         axis, mean_lat, m_per_deg = bounds.pop("axis_m"), bounds.pop("mean_lat"), bounds.pop("m_per_deg")
         deg = math.pi * 6_371_000 / 180                                       # metres of a degree of latitude
         self.assertEqual(bounds.pop("summary"), {                             # issue #115
-            "span": [99.5, 129.5], "fixes": 9, "repeated_times": 0, "segments": 5,
+            "span": [99.5, 129.5], "fixes": 9, "repeated_times": 0, "copies": 0, "segments": 5,
             "path_m": round(0.004 * deg, 1),                                  # p0-p1-p2 and p5-p6-p-late; no break
             "max_from_takeoff": {"m": round(0.009 * deg, 1), "record_id": ids["p7"], "takeoff_record_id": ids["p0"]},
             "max_from_home": None, "max_horizontal_speed": None,
@@ -1685,6 +1685,71 @@ class TrackTest(EngineCase):
             ("out", None, None)])
         join = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["height_join"]
         self.assertEqual((join["joined"], join["not_joined"]), (3, {"no_record": 1, "tie": 1}))
+
+    def test_a_copy_of_a_measurement_does_not_break_the_line_at_the_measurement_after_it(self):
+        # issue #158: an app logs one sample twice, the copy after the next sample. The next sample was compared
+        # with the copy, lay before it in the file and so became a time_reverse
+        c = self.common
+        run = c.run("run-ios")
+        fix = lambda name, utc_s, lat: c.sample(run, c.record(run, name, "ios"), utc_s, role="Gps",  # noqa: E731
+                                                 lat=lat, lon=127.0, key="F")
+        fix("a", 100.0, 37.0)
+        fix("b", 100.2, 37.00001)               # about 1.1 m on
+        fix("a-copy", 100.0, 37.0)              # a again, written after b
+        fix("a-again", 100.0, 37.0)             # and once more
+        fix("c", 100.4, 37.00002)
+        fix("c-copy", 100.4, 37.00002)          # a copy right after its measurement
+
+        self.analyse()
+
+        self.assertEqual(self.rows("SELECT source_record_id, segment_no, break_before FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY utc_s, record_id"), [
+            ("a", 0, None), ("a-copy", 0, None), ("a-again", 0, None), ("b", 0, None), ("c", 0, None),
+            ("c-copy", 0, None)])
+        self.assertEqual(self.rows("SELECT count(*), count(lat) FROM norm_record"), [(6, 6)])     # every row is kept
+        summary = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["summary"]
+        deg = math.pi * 6_371_000 / 180
+        self.assertEqual((summary["fixes"], summary["repeated_times"], summary["copies"], summary["segments"],
+                          summary["path_m"]), (6, 3, 3, 1, round(0.00002 * deg, 1)))
+
+    def test_equal_times_alone_make_no_copy_and_a_copy_hides_no_break(self):
+        # issue #158: what is no copy, and the breaks that stay
+        c = self.common
+        run = c.run("run-ios")
+        new = lambda name: c.record(run, name, "ios")  # noqa: E731
+        fix = lambda name, utc_s, lat, **more: c.sample(run, new(name), utc_s, role="Gps", lat=lat,  # noqa: E731
+                                                        lon=127.0, key="F", **more)
+        fix("x", 110.0, 37.1)
+        fix("y", 110.2, 37.10001)
+        fix("x2", 110.0, 37.2)                  # the time of x, another coordinate: a measurement, and y lies
+        fix("p", 120.0, 37.3)                   # before it in the file
+        fix("q", 120.2, 37.30001)
+        fix("p2", 120.0, 37.3, clock="CAM")     # the time and place of p on another clock
+        fix("r", 130.0, 37.4, height=1.0, height_ref="takeoff_relative")
+        fix("s", 130.2, 37.40001)
+        fix("r2", 130.0, 37.4, height=1.0, height_ref="takeoff_relative", origin="second")   # another height origin
+        fix("m", 140.0, 37.5)
+        c.sample(run, new("lost"), 140.0, role="Gps", lat=0.0, lon=0.0, key="F")     # no usable position
+        fix("n", 140.2, 37.50001)
+        fix("m-copy", 140.0, 37.5)              # a copy of m: the record without a position still breaks at n
+        fix("g", 150.0, 37.6)
+        fix("g-copy", 150.0, 37.6)
+        fix("h", 156.0, 37.60001)               # 6 s after g
+        fix("u", 160.0, 37.7)
+        fix("u-later", 160.2, 37.7)             # the place of u 0.2 s later: the aircraft stood still
+
+        self.analyse()
+
+        self.assertEqual(self.rows("SELECT source_record_id, segment_no, break_before FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY utc_s, record_id"), [
+            ("x", 0, None), ("x2", 0, None), ("y", 1, "time_reverse"),
+            ("p", 2, "gap"), ("p2", 2, None), ("q", 3, "time_reverse"),
+            ("r", 4, "gap"), ("r2", 4, None), ("s", 5, "time_reverse"),
+            ("m", 6, "gap"), ("m-copy", 6, None), ("n", 7, "missing"),
+            ("g", 8, "gap"), ("g-copy", 8, None), ("h", 9, "gap"), ("u", 9, None), ("u-later", 9, None)])
+        summary = json.loads(self.rows("SELECT bounds FROM flight_session")[0][0])["summary"]
+        self.assertEqual((summary["fixes"], summary["repeated_times"], summary["copies"], summary["segments"]),
+                         (17, 5, 2, 10))
 
     def test_no_point_when_no_track_record_is_near_the_transition(self):
         c = self.common
@@ -1885,6 +1950,18 @@ class RelativeClockTest(EngineCase):
             self.assertEqual(tracer.records_of("norm_record", ids["p1"]),
                              [("record", ids["p1"]), ("height_record", ids["h1"])])
             self.assertEqual(tracer.records_of("norm_record", ids["p3"]), [("record", ids["p3"])])
+
+    def test_the_same_seconds_and_place_after_a_reset_are_no_copy(self):
+        # issue #158: a copy has the clock stretch of its measurement
+        run = self.common.run("run-aircraft")
+        for name, seconds, lat in (("r0", 1.0, 37.0), ("r1", 2.0, 37.001), ("r2", 1.0, 37.0), ("r2-copy", 1.0, 37.0)):
+            self.rel(run, name, seconds, lat=lat, key="K")
+        self.analyse()
+        self.assertEqual(self.rows("SELECT source_record_id, segment_no, break_before FROM norm_record "
+                                   "WHERE segment_no IS NOT NULL ORDER BY record_id"),
+                         [("r0", 0, None), ("r1", 0, None), ("r2", 1, "reset"), ("r2-copy", 1, None)])
+        bounds = json.loads(self.rows("SELECT bounds FROM flight_session WHERE track_pos_kind = 'gnss'")[0][0])
+        self.assertEqual(bounds["summary"]["copies"], 1)
 
     def test_equal_streams_of_evidence_registered_again_draw_the_same_track(self):
         # issue #129: the same two logs under other input and file ids. The relative clock names carry the ids and

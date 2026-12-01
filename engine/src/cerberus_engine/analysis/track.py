@@ -29,6 +29,20 @@ segments. A new segment starts, and break_before says why, where
                   time alone, as a frame of another kind writes it, says nothing of the position
     gap           the two records are more than MAX_GAP_S apart
 
+Copies (issue #158). A source may write one measurement twice, as an app does that receives one sample over two
+links and logs both. A track record is a copy when a record before it in the track's order has the same time on
+the same clock (the clock of a UTC time, the stretch of a relative clock) and states the same position: the
+coordinates, the height, their bases and references, the status and the observation role, as COMMON holds them.
+Equal times alone make no copy: another coordinate, height, basis, origin or clock is another measurement, and a
+record whose clock is not named is compared with none. A copy stays a point of the track, in the segment it falls
+in and without a break of its own, and keeps its row, its order, its time and its coordinates. It is no second
+measurement, though: the breaks above are judged between measurements, so the record after a copy is compared
+with the last measurement and not with the copy. A copy written later in its file than the measurement that
+follows it in time made that measurement a time_reverse before. Nothing else is taken from the breaks: a record
+without a usable position between two measurements is still missing, with or without a copy beside it, and the
+gap, the reset and a true time_reverse are judged as before. bounds.summary.copies counts the copies; a copy is
+found again as the track point with the time, clock and position of an earlier one.
+
 Nothing is interpolated and no value is taken from another source. A coordinate is never taken from another
 record; a height is, under the rule below, when a source writes its positions and its heights in different records.
 
@@ -97,13 +111,13 @@ On a UTC track that is also so when the transition's record has no UTC time (iss
 import bisect
 import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .position import GNSS, VIO
 from .records import UTC, Rec, order_key
 from .sessions import Session
 
-RULE_VERSION = "0.12.0"
+RULE_VERSION = "0.13.0"
 MAX_GAP_S = 5.0
 TRANSITION_POINT_S = 1.0
 HEIGHT_JOIN_S = 1.0                 # a height record this near a track point gives its height (issue #148)
@@ -123,6 +137,7 @@ class TrackPoint:
     segment_no: int
     break_before: str | None
     height: Rec | None = None       # the record the point's height is taken from when its own states none
+    copy_of: Rec | None = None      # the measurement this point is a copy of: same clock, time and position
 
 
 @dataclass(slots=True)
@@ -314,7 +329,7 @@ def join_heights(points: list[TrackPoint], members: list[Rec], line: str) -> tup
             if len({other.position.alt_m for other in nearest}) > 1:
                 reason = TIE
             else:
-                joined.append(TrackPoint(rec, point.segment_no, point.break_before, nearest[0]))
+                joined.append(replace(point, height=nearest[0]))
                 apart = max(apart, abs(nearest[0].at - rec.at))
                 continue
         refused[reason] += 1
@@ -337,13 +352,23 @@ def build_track(session: Session) -> Track:
                     key=lambda rec: ((False, "", 0) if line == UTC else _stretch_order(rec), rec.at, rec.file_ref,
                                      order_key(rec)))
 
-    previous: Rec | None = None
+    previous: Rec | None = None     # the last measurement; a copy of one is not compared with what follows
     lost = False
     segment = 0
+    now: float | None = None
+    measured: dict[tuple, Rec] = {}     # the measurements at the time `now`, by clock and position
     for rec in series:
         if id(rec) not in chosen:
             lost = True         # read only once a track record precedes it
             continue
+        if rec.at != now:
+            now, measured = rec.at, {}
+        clock = rec.clock if line == UTC else rec.rel_clock
+        if clock is not None:
+            original = measured.setdefault((clock, rec.position), rec)
+            if original is not rec:     # issue #158: the same measurement written again
+                track.points.append(TrackPoint(rec, segment, None, copy_of=original))
+                continue
         reason = None
         if previous is not None:
             if line != UTC and rec.rel_clock != previous.rel_clock:
@@ -416,6 +441,8 @@ def summary(track: Track) -> dict:
                             when it is not UTC)
         fixes               the track's GNSS points; repeated_times of them have the time of the point before and
                             are counted once for the lengths below
+        copies              the points among them that are a copy of an earlier measurement (issue #158: the same
+                            clock, time and position); they are part of repeated_times and no point of a length
         segments            the line segments of the track (break_before)
         path_m              the length along the points within each segment, not across a break
         max_from_takeoff    the farthest point from the takeoff point of the track
@@ -431,12 +458,14 @@ def summary(track: Track) -> dict:
     kept: list[TrackPoint] = []
     for point in track.points:
         if kept and point.rec.at == kept[-1].rec.at and point.rec.rel_clock == kept[-1].rec.rel_clock:
-            continue
+            continue                # a copy has the time of its measurement, so it is left out here too
         kept.append(point)
     path = sum(apart(b.rec, (a.rec.position.lat, a.rec.position.lon))
                for a, b in zip(kept, kept[1:]) if a.segment_no == b.segment_no)
     out = {"span": [kept[0].rec.at, kept[-1].rec.at], "fixes": len(track.points),
-           "repeated_times": len(track.points) - len(kept), "segments": track.points[-1].segment_no + 1,
+           "repeated_times": len(track.points) - len(kept),
+           "copies": sum(1 for point in track.points if point.copy_of is not None),
+           "segments": track.points[-1].segment_no + 1,
            "path_m": round(path, 1), "max_from_takeoff": None, "max_from_home": None, "max_horizontal_speed": None,
            "missing": {}, "not_in_common": ["battery"]}
     if track.takeoff is not None:
