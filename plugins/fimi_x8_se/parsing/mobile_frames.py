@@ -213,6 +213,7 @@ def _playback_layouts(platform):
             ("rollAngle", 28, "h", {"unit": "0.1 deg"}),
             ("pitchAngle", 30, "h", {"unit": "0.1 deg"}),
             ("headingAngle", 32, "h", heading),
+            ("homeDistance", 36, "f", {"unit": "m", "quantity": "reported_home_distance"}),
         )),
         b"\x0c\x03": ("FcSignalState", "state_sample", (
             ("satelliteNumber" if ios else "gpsNum", 4, byte, None),

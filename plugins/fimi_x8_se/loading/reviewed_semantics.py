@@ -3,9 +3,10 @@
 from copy import deepcopy
 from functools import lru_cache
 import json
+from math import isfinite
 from pathlib import Path
 
-VERSION = "fimi.semantic.android-box.v3"
+VERSION = "fimi.semantic.android-box.v4"
 APK_SHA256 = "3e8e8af37ca8934a20fa697e58c28eecb3ad226ef45282570eeeca8dd1d36093"
 _MODES = {1: "NORMAL", 2: "AUTO_TAKE_OFF", 3: "AUTO_LANDING", 7: "AUTO_RETURN", 11: "FOLLOW"}
 _BOX_MODES = {**_MODES, 9: "EMERGENCY_LANDING"}
@@ -257,6 +258,23 @@ def assess_tracking_context(row, results):
         quality["target_detection_state"] = updated
 
 
+def _reported_metres(row, name):
+    matches = [f for f in row["parsed_snapshot"]["fields"] if f.get("field_path") == name]
+    if len(matches) != 1:
+        return None
+    field = matches[0]
+    value = field.get("value")
+    if (field.get("field_status") != "ok" or field.get("presence") != "present"
+            or field.get("value_encoding") != "native" or type(value) not in (int, float)
+            or not isfinite(value) or field.get("source_semantics", {}).get("unit") != "m"
+            or not field.get("locator")):
+        return None
+    return {"value_m": value, "field": name, "record_id": row["record_ref"]["record_id"],
+            "field_locator": deepcopy(field["locator"]),
+            "record_locator": deepcopy(row["record_ref"]["locator"]),
+            "locator_space": row["record_ref"]["locator_space"]}
+
+
 def assess_height(row, result):
     """Record the reported height field without inferring its origin."""
     platform = row["platform"]
@@ -308,6 +326,7 @@ def assess_height(row, result):
                 "reported_field": field,
                 "height_kind": kind,
                 "unit": "m",
+                "reported_value": _reported_metres(row, field),
                 "origin_status": (
                     "as_explicit_physical_evidence"
                     if result["values"].get("height_ref") == "takeoff_relative"
@@ -318,3 +337,9 @@ def assess_height(row, result):
             },
         },
     }
+    if field == "height":
+        distance = _reported_metres(row, "homeDistance")
+        if distance is not None and distance["value_m"] >= 0:
+            result["quality"]["height_m"]["context"]["fimi_reported_home_distance"] = {
+                **distance, "quantity": "reported_home_distance", "computed_from_coordinates": False,
+            }

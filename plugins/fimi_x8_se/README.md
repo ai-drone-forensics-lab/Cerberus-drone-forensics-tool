@@ -22,21 +22,37 @@ python -m unittest discover -s engine/tests/integration -p test_fimi_source_pars
 Call `map_prepared_inputs` with the open case, prepared inputs, a new output directory, and the plugin registry used by the common parser.
 
 ```python
-from plugins.fimi_x8_se.mapping_handoff import map_prepared_inputs
+from plugins.fimi_x8_se.mapping.jsonl import map_prepared_inputs
 
 mapped = map_prepared_inputs(case, prepared_inputs, output_dir, registry=registry)
 ```
 
 Each mapped JSONL line contains one source record, its typed parse snapshot, and its mapped observations. The manifest records the selected parse runs, record ranges, and SHA-256. Records from unconfirmed attempts stay in the separate partial artifact.
 
-For an independently verified mobile acquisition, pass `app_evidence_scopes={input_source_id: scope_id}` using the registered input UUID. The scope allows later stages to check whether playback and relay logs belong to the same app acquisition.
+Default processing derives clock-matching scopes from the registered original mobile inputs. It checks the inventory status, selected file hashes, known Android package or iOS AppDomain root, and recorded container links. Different roots and nested acquisitions get different matching boundaries, even when their filenames share a recording label. The scope basis stays in each mapped record for tracing.
+
+```python
+from plugins.fimi_x8_se.pipeline import process_prepared_inputs
+
+result = process_prepared_inputs(case, prepared_inputs, output_dir, registry=registry)
+```
+
+No clock scope argument is needed for supported registered app roots. UTC still requires a unique ordered playback/relay body match within the configured residual tolerance. A recording label groups candidates; it is never used as the UTC timestamp. The resulting UTC describes the app record or reception clock, not an authenticated sensor clock or proof of device identity.
+
+Partial inventories, external processing, unknown app roots, and inconsistent registration or container hashes do not supply automatic scopes. Their timestamps remain unconfirmed by default. Passing `app_evidence_scopes={}` opts out of automatic scope derivation. Explicit scopes and scopes already registered in source metadata retain their existing validation rules; verified callers may still pass `{input_source_id: scope_id}` with UUID keys.
+
+Rejected automatic scopes report `FIMI_APP_SCOPE_UNVERIFIED` with a reason and the affected file when available. IDs under `fimi.registered-mobile.v1:` are generated output evidence and cannot be supplied as caller labels.
+
+Mapping v4 records this behavior. Existing v1-v3 artifacts remain readable, but a new processing request does not adopt an older unscoped publication as its completed result.
+
+The selected parser profile is not an observed aircraft model. The supported mappings do not promote that selection to `aircraft.model`. They also keep takeoff phase bits, capability flags, RC inputs, and settings responses separate from verified request or execution commands. Missing model or action evidence stays missing after UTC is resolved.
 
 ## Normalization
 
 Pass the mapped manifest and a new output directory to the normalizer.
 
 ```python
-from plugins.fimi_x8_se.normalization_handoff import normalize_mapped_handoff
+from plugins.fimi_x8_se.normalization.runner import normalize_mapped_handoff
 
 final = normalize_mapped_handoff(mapped.mapped_manifest, final_dir)
 ```
@@ -46,3 +62,39 @@ The normalizer verifies the mapped artifact and selected parse runs before addin
 ## Common loading
 
 Load the final manifest into the open case with the [Common loader](COMMON_LOADING.md). To run all three stages from prepared targets in one call, use `plugins.fimi_x8_se.engine_flow.process_prepared_inputs`.
+
+The pipeline also writes `scenario-observations.json` for mobile playback and BOX.
+It contains source references, trajectory samples, reported height and home
+distance, mode and phase intervals, and raw RC statistics. The result is
+available at `flow.scenario_observations`. See [evidence and limits](IOS_SCENARIO_SEMANTICS.md)
+for clock, coordinate, interval and interpretation rules. This derived report
+does not infer requests, physical collisions or a target's identity.
+BOX tracking codes remain raw, and navigation, attitude and IMU streams stay
+separate. BOX UTC requires the Common loader's admitted file/hash/range proof.
+Confirmed playback receipt UTC is also stored for mode and RC observations.
+Common clock IDs are stable across uncertainty bases of one admitted recording;
+different recordings and unconfirmed clocks remain separate.
+
+### Common observations and engine consumption
+
+The loader publishes [common.observations.v1](../../docs/contracts/common-observations-v1.md)
+for reported home distance and height, separate IMU acceleration norms, raw
+control-axis definitions and verified mode/phase meanings. PR #176 consumes this
+contract into Analysis schema 7, on top of #170. Common remains at schema 5.
+The plugin's scenario report and the engine's computed coordinate path are
+separate outputs. No verified FIMI cumulative-distance field is published as
+`travelled_distance`; `distance_from_home` must not be compared with path length
+as if it were cumulative distance.
+
+FIMI requires all four control axes but has no verified hardware range or neutral
+band, so the engine retains unknown samples with `unconfirmed` calibration.
+Tracking codes retain their raw values and producer diagnostics. They establish
+neither physical target loss nor a crash.
+
+The consumer integration tests in `test_fimi_observation_consumer.py` run when
+the #176 engine is present; earlier engines skip them explicitly. They exercise
+BOX and protected Android/iOS playback through the producer and the actual
+analysis consumer. The engine's deployed tree also needs `contracts/common/`.
+
+See the [schema-7 consumer verification](../../docs/validation/fimi-observation-consumer.md)
+for test commands, selected-original counts and remaining limits.
