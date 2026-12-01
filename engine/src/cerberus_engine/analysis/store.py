@@ -143,11 +143,14 @@ def set_members(db: sqlite3.Connection, session: Session, track: Track) -> None:
 
 
 def add_link(db: sqlite3.Connection, link: Link) -> int:
+    """One session_link row, once both sessions have their ids. matched and mismatched name the other candidates
+    the pair was held against by their sessions (links.Link.grounds, issue #185)."""
+    matched, mismatched = link.grounds()
     cursor = db.execute(
         """INSERT INTO session_link (aircraft_session_id, device_session_id, state, matched, mismatched,
                                      candidate_count, offset_s, offset_records, time_relation)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (link.aircraft.session_id, link.device.session_id, link.state, _json(link.matched), _json(link.mismatched),
+        (link.aircraft.session_id, link.device.session_id, link.state, _json(matched), _json(mismatched),
          link.candidate_count, link.offset_s, None if link.offset_records is None else _json(link.offset_records),
          None if link.time_relation is None else _json(link.time_relation)),
     )
