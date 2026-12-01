@@ -64,6 +64,26 @@ class CommonDatabaseTests(unittest.TestCase):
 
         self.assertEqual(results, [(4, 1)] * 2)
 
+    def test_record_clock_queries_use_both_keys_when_reopening_existing_database(self):
+        self.seed_previous_database(4, "1")
+        for _ in range(2):
+            with closing(open_common_database(self.database, case_ref=bytes(16))) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(db.execute("SELECT flight_state FROM behavior").fetchone()[0], "1")
+                for predicate in (
+                    "sample_time_utc_s IS NOT NULL",
+                    "((boot_elapsed_s IS NOT NULL)+(flight_elapsed_s IS NOT NULL)+(log_elapsed_s IS NOT NULL))=1",
+                ):
+                    plan = db.execute(
+                        "EXPLAIN QUERY PLAN SELECT DISTINCT time_basis_id FROM time_position "
+                        "WHERE common_run_id=? AND source_record_id=? AND " + predicate,
+                        ("run", "record"),
+                    ).fetchall()
+                    detail = " ".join(row[3] for row in plan)
+                    self.assertIn("ix_time_position_source_record", detail)
+                    self.assertIn("common_run_id=? AND source_record_id=?", detail)
+                self.assertIsNone(db.execute("PRAGMA foreign_key_check").fetchone())
+
     def test_ready_v3_upgrades_and_preserves_existing_rows(self):
         self.seed_previous_database(3, "1")
         with closing(open_common_database(self.database, case_ref=bytes(16))) as db:
