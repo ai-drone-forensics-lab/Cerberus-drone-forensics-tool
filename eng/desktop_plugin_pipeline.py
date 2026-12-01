@@ -86,6 +86,9 @@ def run_plugin(request, config, run_analysis, version, report, emit, summarize, 
             partial |= result.mapping.status == "partial" or bool(result.common.normalization_failures or result.common.rejected_records)
             (case_dir/"desktop-pipeline-summary.json").write_text(json.dumps(asdict(result),default=str,ensure_ascii=False,indent=2),encoding="utf-8")
             acknowledge(report)
+        from desktop_evidence_browser import retain
+        report("CommonDatabase", "등록된 내부 파일·작업 사본을 탐색기에 연결")
+        retain(case, opened)
     common = case_dir/"common.sqlite3"
     if not common.is_file():
         raise ValueError("No committed Common database was produced")

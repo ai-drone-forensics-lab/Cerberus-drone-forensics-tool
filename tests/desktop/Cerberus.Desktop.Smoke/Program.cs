@@ -18,6 +18,7 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if(args.Length==2&&args[0]=="--verify-engine-browser"){VerifyEngineBrowser(args[1]);return;}
         if (args.Contains("--verify-input-intake")) { VerifyInputIntake(); return; }
         if (args.Length>1 && args[0]=="--verify-point-origins") { VerifyPointOrigins(args[1]); return; }
         if (args.Length>1 && args[0]=="--verify-process-cancel") { VerifyProcessCancellation(args[1]); return; }

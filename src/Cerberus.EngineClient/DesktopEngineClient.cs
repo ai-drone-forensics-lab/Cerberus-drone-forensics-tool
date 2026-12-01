@@ -35,6 +35,19 @@ public sealed class DesktopEngineClient : IDesktopEngine
             if (File.Exists(Path.Combine(dir.FullName, "eng", "desktop_bridge.py"))) return dir.FullName;
         return AppContext.BaseDirectory;
     }
+    public async Task PrepareEvidenceBrowserAsync(string caseDirectory)
+    {
+        if(File.Exists(Path.Combine(caseDirectory,"desktop-evidence","index.sqlite3")))return;
+        if(!File.Exists(configPath))throw new FileNotFoundException("내부 증거 파일 준비에는 엔진 설정이 필요합니다.",configPath);
+        using var config=JsonDocument.Parse(await File.ReadAllTextAsync(configPath));
+        var info=new ProcessStartInfo(config.RootElement.GetProperty("python").GetString()!){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=repository};
+        foreach(var arg in new[]{"-u",Path.Combine(repository,"eng","desktop_evidence_browser.py"),"--case",caseDirectory,"--config",configPath})info.ArgumentList.Add(arg);
+        info.Environment["PYTHONUTF8"]="1";info.Environment["PYTHONDONTWRITEBYTECODE"]="1";
+        using var process=new Process{StartInfo=info};process.Start();
+        var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();await process.WaitForExitAsync();
+        var output=await stdout;var errors=await stderr;
+        if(process.ExitCode!=0)throw new IOException("엔진에서 기존 작업 사본을 준비하지 못했습니다.\n"+errors+output);
+    }
     public async Task<DesktopRunResult> RunAsync(DesktopRunRequest request, IProgress<EngineProgress> progress, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();

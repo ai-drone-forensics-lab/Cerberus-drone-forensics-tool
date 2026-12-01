@@ -207,6 +207,7 @@ public sealed class CasePresentation
     private IReadOnlyDictionary<string,string> originFolders = new Dictionary<string,string>();
     private ExternalEvidenceLink[] originLinks = [];
     private bool originsConfigured;
+    public EvidenceBrowserIndex? Browser { get; set; }
     public void ConfigureOrigins(IReadOnlyDictionary<string,string> folders, ExternalEvidenceLink[] links)
     { originFolders = folders; originLinks = links; originsConfigured=true; records.Clear(); }
     public (string Path, string Locator, string Raw, bool Available) Origin(string sourceRecordId)
@@ -215,6 +216,8 @@ public sealed class CasePresentation
         command.CommandText = "SELECT source_file_ref,source_input_ref,record_locator FROM source_record WHERE source_record_id=$id"; command.Parameters.AddWithValue("$id", sourceRecordId);
         using var reader = command.ExecuteReader(); if (!reader.Read()) return ("", "", "", false);
         var file = (byte[])reader.GetValue(0); var input = Convert.ToHexString((byte[])reader.GetValue(1)); var raw = S(reader, 2); var locator = raw;
+        if(Browser?.TryOrigin(input,Convert.ToHexString(file),out var prepared)==true)
+            return (prepared.Path,SourceLocator.Display(raw),raw,EvidenceBrowserIndex.Available(prepared));
         locator = SourceLocator.Display(raw);
         var explicitLink = originLinks.FirstOrDefault(l => l.InputSourceId.Replace("-", "").Equals(input, StringComparison.OrdinalIgnoreCase));
         var source = Result.Sources.FirstOrDefault(s => s.InputSourceId.Replace("-", "").Equals(input, StringComparison.OrdinalIgnoreCase));

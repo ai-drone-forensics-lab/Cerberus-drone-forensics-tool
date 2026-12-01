@@ -20,6 +20,7 @@ public sealed class EvidenceNode
     public string Created { get; init; } = "미확인";
     public ObservableCollection<EvidenceNode> Children { get; } = [];
     public bool Loaded { get; set; }
+    public string? UnavailableReason { get; init; }
     public override string ToString() => Name;
 }
 
@@ -30,8 +31,11 @@ public sealed class EvidenceWorkspace
     public EvidenceIntakeSelection? Selection { get; private set; }
     public ObservableCollection<EvidenceNode> Roots { get; } = [];
     public string Warning { get; private set; } = "";
-    public void Configure(bool demo, EvidenceIntakeSelection? selection = null)
+    public void ReportWarning(string warning) => Warning=warning;
+    public EvidenceBrowserIndex? Browser { get; private set; }
+    public void Configure(bool demo, EvidenceIntakeSelection? selection = null, EvidenceBrowserIndex? browser = null)
     {
+        Browser=demo?null:browser;
         Presentation = null; IsDemo = demo; Selection = demo ? null : selection; Roots.Clear(); Warning = "";
         if (demo)
         {
@@ -61,6 +65,7 @@ public sealed class EvidenceWorkspace
             foreach (var (key, path) in selection.SourcePaths)
                 try
                 {
+                    if(Browser?.Roots.FirstOrDefault(n=>n.Path==key) is {} registered){Roots.Add(registered);continue;}
                     if(Directory.Exists(path))Roots.Add(LocalNode(path,key,key=="aircraft-sd"?"SD":key));
                     else
                     {
@@ -92,6 +97,7 @@ public sealed class EvidenceWorkspace
     }
     public EvidenceNode? Find(string path)
     {
+        if(Browser?.Nodes.TryGetValue(path,out var registered)==true)return registered;
         var pieces = path.Replace('\\', '/').Split('/');
         IEnumerable<EvidenceNode> nodes = Roots; EvidenceNode? result = null;
         for (var i = 0; i < pieces.Length; i++)
@@ -106,8 +112,9 @@ public sealed class EvidenceWorkspace
     public Stream Open(EvidenceNode node)
     {
         if (node.IsDirectory) throw new IOException("폴더는 파일로 열 수 없습니다.");
+        if(node.FullPath is not null&&Browser?.Nodes.ContainsKey(node.Path)==true)EvidenceBrowserIndex.ValidateReadable(node);
         if (node.FullPath is not null) return new FileStream(node.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         if (node.IsDemo && CaseFixture.Current.Previews.TryGetValue(node.Path, out var raw)) return new MemoryStream(Encoding.UTF8.GetBytes(raw));
-        throw new IOException("파일 내용을 사용할 수 없습니다.");
+        throw new IOException("파일 내용을 사용할 수 없습니다. "+node.UnavailableReason);
     }
 }

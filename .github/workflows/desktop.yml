@@ -49,3 +49,5 @@ jobs:
         run: python -m compileall -q eng tests/desktop
       - name: Desktop input transport validation
         run: python -m unittest discover -s tests/desktop -p test_desktop_inputs.py -v
+      - name: Engine materialized evidence retention
+        run: python -m unittest discover -s tests/desktop -p test_desktop_evidence_browser.py -v

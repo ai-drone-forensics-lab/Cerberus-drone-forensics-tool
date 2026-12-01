@@ -110,6 +110,9 @@ def run_dji(request, config, run_analysis, version, report, emit, summarize, sha
             completed += sum(r.record_count for r in flow.runs)
             partial |= flow.status=="partial";opened.append(flow.intake)
             _acknowledge(report)
+        from desktop_evidence_browser import retain
+        report("CommonDatabase", "등록된 내부 파일·작업 사본을 탐색기에 연결")
+        retain(case, opened)
     if completed==0 or not (case_dir/"common.sqlite3").exists():
         raise ValueError("No DJI records were successfully committed; inspect batch_report.json")
     # Deduplicate inventories when both folder and prepared-file routes used the same source.

@@ -282,8 +282,8 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
   묶여 실행됨을 표시하며, 매핑/정규화/Common 단계는 함수 반환 후 완료 확인으로 보고합니다. 진행률을 추정하지 않습니다.
 - 처리 실패, 미완료 탐지, 사용 가능한 타깃/기록 부재는 완료 결과로 열지 않습니다. 플러그인의 PARTIAL과
   정규화 실패·거부 수는 결과의 partial 표시로 전달합니다. 중지는 기존 엔진 프로세스 트리 취소 경로를 사용합니다.
-- 엔진이 연 아카이브의 가상 내부 경로는 실제 폴더의 파일과 다를 수 있습니다. 파일 탐색기는 선택 폴더의
-  물리 파일을 표시하며, 실제 내부 파일이 별도로 연결되지 않았으면 원문 보기를 활성화하지 않습니다.
+- 엔진이 연 아카이브의 가상 내부 경로는 원본 폴더 경로와 다를 수 있습니다. 새 Desktop 실행은
+  Evidence 파일 ID와 보존된 엔진 작업 파일을 연결하여 컨테이너 내부도 탐색합니다.
 - `CERBERUS_ENGINE_CONFIG`를 설정하고 `python -m unittest discover -s tests/desktop -p test_desktop_manufacturers.py -v`로
   합성 원본의 Atom2 3출처·ZIP 포함 폴더, FIMI 3출처, 실패 처리와 입력 무변경을 검증합니다.
 - `--engine-integration`은 `CERBERUS_TEST_MANUFACTURER`, `CERBERUS_TEST_MODEL`, `CERBERUS_TEST_SOURCE`와
@@ -314,9 +314,8 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
 - UI는 파일을 자체 전개하지 않습니다. 목록·준비는 엔진의 iLEAPP FileSeeker 경로, 이미지 접근은 dfVFS 경로를
   사용합니다. 링크·내부 아카이브 순서·원본/작업 위치·전개 실패·미열거 이력과 형식/앱/펌웨어 버전 판정도
   엔진의 책임입니다. Desktop에서 이 값을 추정하거나 누락을 성공으로 바꾸지 않습니다.
-- 탐색기는 선택한 물리 폴더/파일을 표시합니다. 이미지·압축 파일은 컨테이너 하나로 보이며 내부 가상 파일
-  탐색기는 이번 변경에 포함되지 않습니다. 증거 카드의 로컬 집계도 이 물리 파일 기준입니다. 가상 멤버와
-  컨테이너를 같은 원문으로 잘못 연결하지 않으며, 실제 파일이 연결되지 않은 원문 버튼은 비활성화합니다.
+- 탐색기는 엔진 Evidence 목록·부모 파일 ID로 압축·이미지 내부 계층을 구성합니다. 아래의 작업 사본
+  보존 연결이 있는 실행은 내부 파일을 집계하고 열며, 없는 기존 결과는 물리 파일 탐색을 유지합니다.
 - 손상 압축, 판독 불가 이미지, 공간 예산 초과 등은 엔진 오류를 로딩 화면에 전달합니다. 선택 가능과
   제조사별 처리 가능은 다릅니다. 특히 DJI Fly는 기존 공개 runner의 입력·키 요구사항을 따르며, iOS runner의
   폴더 전용 경로 등 엔진이 지원하지 않는 조합을 UI가 임의 해제하여 우회하지 않습니다.
@@ -328,3 +327,45 @@ dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -- --verify-cross-mode
   `CERBERUS_ENGINE_CONFIG`를 설정한 뒤 `test_desktop_input_formats.py`로 위 실제 엔진 검증을 실행합니다.
   Native `--verify-input-intake`는 파일 선택/취소/SD 조건/집계/실제 WPF 레이아웃을 확인합니다.
   `--engine-integration`에 `CERBERUS_TEST_ATOM_SD`를 추가하면 실제 사건 시작 경로에도 SD를 전달합니다.
+
+## 엔진 작업 사본과 내부 파일 탐색
+
+- 탐지/파싱이 끝나고 각 Common 적재가 반환된 뒤, CaseSession이 임시 파일을 정리하기 전에
+  `eng/desktop_evidence_browser.py`가 기존 작업 파일을 사건의 `desktop-evidence/` 아래 보존합니다.
+  같은 볼륨의 하드 링크를 사용하고, 미지원 파일시스템은 같은 볼륨 이동으로 대체합니다. UI 또는
+  Desktop 어댑터에서 압축·이미지를 다시 읽어 전개하거나 큰 파일을 중복 복사하지 않습니다.
+- `desktop-evidence/index.sqlite3`는 private Desktop 색인입니다. Evidence DB의 입력 UUID·파일 UUID,
+  원래 부모 관계·내부 경로·기록 순서와 실제 보존 파일을 연결합니다. 공개 DB/계약은 변경하지 않습니다.
+  색인은 임시 파일로 완성한 뒤 원자적으로 게시합니다. 원본·Common·Analysis 데이터는 바꾸지 않습니다.
+- ZIP/TAR 등의 컨테이너는 폴더처럼 열리고, 원본 컨테이너 바이트는 별도 파일로 남습니다.
+  이미지의 볼륨/파일시스템 계층 역시 dfVFS가 등록한 Evidence 목록을 사용합니다. 동일 이름 멤버는
+  파일 ID와 별도 표시 경로로 구분하며, 기체·Android·iOS·SD가 서로 덮어쓰지 않습니다.
+- 탐색기의 SQLite 표/원문/HEX/미디어 보기와 사건 기록의 원문 이동은 같은 파일 ID 연결을 사용합니다.
+  집계도 같은 색인의 내부 파일을 셉니다. 전개 실패·메타데이터 전용·작업 사본 부재는 상태로 표시하고,
+  없는 바이트를 정상 원문으로 바꾸지 않습니다. 원문 링크는 실제 바이트가 있을 때만 활성화됩니다.
+- 시간은 엔진 메타데이터의 명시적인 UTC/오프셋이 있는 값만 UTC로 표시합니다. ZIP 등에서 지역 시각만
+  제공하면 `UTC 미확정`으로 보존합니다. 대량 목록을 표시할 때 모든 파일을 다시 해시하지 않습니다.
+- 기존 Desktop 결과에 색인이 없고 파일 입력이 등록되어 있으면, 결과 열기에서 엔진 `restore_input`으로
+  등록된 작업 사본을 한 번 복원하고 위 색인을 만듭니다. 탐지·파싱·Common/Analysis 생성은 다시 하지 않습니다.
+  이전 임시 사본이 정리된 경우에만 엔진이 기존 등록/해시 기준으로 원본을 다시 읽습니다. 원본 매체와
+  호환 엔진 설정이 필요합니다. 복원은 별도 사건·Evidence DB 사본에서 수행하고, 보존된 작업 파일과
+  private 색인만 원래 사건에 추가합니다. 기존 Evidence/Common/Analysis DB는 수정하지 않습니다.
+- 작업 사본은 결과와 함께 보관하므로 사건 폴더의 용량에 포함됩니다. 색인만 다른 PC로 옮기면 바이트가
+  따라오지 않습니다. 기존 외부 DB-only 결과는 원래의 Evidence/원본 연결 정책을 유지합니다.
+- `test_desktop_evidence_browser.py`는 사본 보존·비 NTFS 이동·출처 분리·경로 이탈 거부를 검사합니다.
+  실제 엔진 형식 검사는 `test_desktop_input_formats.py`에서 엔진 종료 후 내부 파일 보존도 확인합니다.
+  `--verify-engine-browser <desktop-result.json>`는 합성 ZIP 내부 `preview.sqlite3`/SRT와 SD 이미지 MP4의
+  실제 WPF 열기·표 표시·원문·HEX·Common 파일 ID 이동과 DB 해시 무변경을 확인하는 선택적 검증입니다.
+
+### #190 완료 기준과 검증
+
+- 목록은 Evidence `file_entry`의 입력/파일 UUID와 `parent_file_id`를 사용하며, 내용은 엔진이 만든
+  작업 사본을 사용합니다. 컨테이너 자체는 `원본_파일명`으로 구분하고 내부 멤버는 원래 계층 아래 표시합니다.
+- 중첩 ZIP → TAR → CPIO의 내부 경로와 실제 바이트를 엔진 통합 검사로 대조합니다. 이미지의
+  `volume-0001/…` 계층을 보존하며, 표/원문/HEX 및 기존 원문 위치 선택을 같은 뷰어에서 검사합니다.
+- 기체 ZIP, Android ZIP, iOS TAR, SD `.dd.001`을 함께 넣는 네 출처 구성은 합성 원본으로 검사합니다.
+  이슈에 기재된 60,570건의 팀원 취득 자료를 이 검증에서 재사용했다고 주장하지 않습니다.
+- 과거 결과 복원 검사는 엔진 작업 사본이 정리된 상황을 재현하고 원래 모든 Evidence/Common/Analysis DB와
+  입력 컨테이너의 SHA-256을 전후 비교합니다. 새 사본의 복원 이력만 변경되며 원래 DB는 보존됩니다.
+- 이슈 범위는 내부 탐색·원문 연결입니다. 같은 팀원 자료의 이전 5분 실행과 현재 시간을 비교하려면
+  해당 실행의 입력 구성·로그가 별도로 필요합니다.

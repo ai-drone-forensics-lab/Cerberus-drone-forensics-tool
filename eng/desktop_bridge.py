@@ -173,6 +173,9 @@ def run(request, config):
             if result.get("status") not in {"SUCCEEDED", "PARTIAL"}:
                 raise ValueError(f"Plugin pipeline failed: {result.get('status')}; details: {summary_path}")
             partial |= result["status"] == "PARTIAL"
+        from desktop_evidence_browser import retain
+        report("CommonDatabase", "등록된 내부 파일·작업 사본을 탐색기에 연결")
+        retain(case, all_opened)
     report("Analysis", "Common DB를 읽어 시각·세션·위치·이벤트·행동을 분석")
     summary = run_analysis(case_dir / "common.sqlite3", case_dir / "analysis.sqlite3")
     if summary.status != "done":

@@ -122,11 +122,11 @@ public partial class MainWindow : Window
             var manifest = opened.Manifest; var result = opened.Result;
             var selection = new EvidenceIntakeSelection(manifest.Manufacturer, manifest.Model, manifest.SourceFolders ?? new Dictionary<string, string>(), [], result.CaseDirectory);
             progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · DB 쌍과 해시 검증 완료");
-            var data = await Task.Run(() => { var presentation = new CasePresentation(result); presentation.ConfigureOrigins(manifest.SourceFolders ?? new Dictionary<string,string>(), manifest.EvidenceLinks ?? []); presentation.LoadFlights(); return presentation; });
+            var data = await Task.Run(() => { var presentation = new CasePresentation(result) { Browser=EvidenceBrowserIndex.Load(result) }; presentation.ConfigureOrigins(manifest.SourceFolders ?? new Dictionary<string,string>(), manifest.EvidenceLinks ?? []); presentation.LoadFlights(); return presentation; });
             if (manifest.SelectedSessionId is { } id && !data.Flights.Any(f => f.SessionId == id))
                 throw new InvalidDataException("선택한 세션에 표시 가능한 궤적이 없습니다.");
-            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection));
-            workspace.Configure(false, selection); workspace.Presentation = data;
+            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection, browser: data.Browser));
+            workspace.Configure(false, selection, data.Browser); workspace.Presentation = data;
             dashboard.ShowResult(selection, result, data, fileCounts);
             if (manifest.SelectedSessionId is { } selected) dashboard.SelectFlight("S" + selected);
             ResetViews(); progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
@@ -149,9 +149,17 @@ public partial class MainWindow : Window
             if (!string.Equals(Path.GetFullPath(request.CaseDirectory), Path.GetFullPath(result.CaseDirectory), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("사건 경로가 다릅니다.");
             var selection = new EvidenceIntakeSelection(request.Manufacturer, request.Model, request.SourceFolders, request.FlightRecords, Path.GetDirectoryName(result.CaseDirectory)!, request.DjiKeys, request.FlightRecordPlatform, request.AdditionalInputs?.FirstOrDefault(i=>i.Key=="aircraft-sd")?.Path);
             progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "저장된 실제 분석 결과 검증");
-            var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.ConfigureOrigins(selection.SourcePaths, []); data.LoadFlights(); return data; });
-            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection));
-            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions, fileCounts); ResetViews();
+            await Task.Run(()=>AnalysisResultReader.Validate(result));
+            string? preparationWarning=null;
+            if(selection.SourcePaths.Values.Any(p=>File.Exists(p)||Directory.Exists(p)) && engine is DesktopEngineClient client && await Task.Run(()=>EvidenceBrowserIndex.NeedsPreparation(result)))
+            {
+                progress.Report(AnalysisStage.AnalysisDatabase,"엔진의 등록된 내부 파일 작업 사본 준비 · 분석 재실행 없음");
+                try{await client.PrepareEvidenceBrowserAsync(result.CaseDirectory);}
+                catch(Exception error)when(error is IOException or UnauthorizedAccessException){preparationWarning=error.Message;}
+            }
+            var sessions = await Task.Run(() => { var data = new CasePresentation(result) { Browser=EvidenceBrowserIndex.Load(result) }; data.ConfigureOrigins(selection.SourcePaths, []); data.LoadFlights(); return data; });
+            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection, browser: sessions.Browser));
+            workspace.Configure(false, selection, sessions.Browser); workspace.Presentation = sessions;if(preparationWarning is not null)workspace.ReportWarning(preparationWarning);dashboard.ShowResult(selection, result, sessions, fileCounts); ResetViews();
             progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
         }
         catch (Exception ex) { progress.Fail("분석 결과를 열지 못했습니다.", ex.ToString()); }
@@ -173,11 +181,11 @@ public partial class MainWindow : Window
             progress.Report(AnalysisStage.Detection, "엔진 시작 · 입력 검증");
             var directory = Path.Combine(selection.WorkspaceParent, "CERBERUS_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8], "case");
             var result = await engine.RunAsync(new(selection.Manufacturer, selection.Model, selection.SourceFolders, selection.FlightRecords, directory, selection.DjiKeys, selection.FlightRecordPlatform, selection.AdditionalInputs), reports, cancellation.Token);
-            var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result); data.ConfigureOrigins(selection.SourcePaths, []); data.LoadFlights(); return data; }, cancellation.Token);
+            var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result) { Browser=EvidenceBrowserIndex.Load(result) }; data.ConfigureOrigins(selection.SourcePaths, []); data.LoadFlights(); return data; }, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
-            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection, cancellation.Token), cancellation.Token);
+            var fileCounts = await Task.Run(() => EvidenceFileInventory.Count(selection, cancellation.Token, sessions.Browser), cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
-            workspace.Configure(false, selection); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions, fileCounts); ResetViews();
+            workspace.Configure(false, selection, sessions.Browser); workspace.Presentation = sessions; dashboard.ShowResult(selection, result, sessions, fileCounts); ResetViews();
             progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
         }
         catch (OperationCanceledException) { progress.Cancelled(); }

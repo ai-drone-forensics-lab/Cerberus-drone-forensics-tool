@@ -52,7 +52,7 @@ public partial class FilesView : UserControl
             if (node.IsDirectory) ShowFolder(node); else
             {
                 var slash = node.Path.LastIndexOf('/'); if (slash > 0 && workspace.Find(node.Path[..slash]) is { } parent) ShowFolder(parent);
-                await OpenFile(node, locator); Notice.Text = locator.Length > 0 ? $"원본 위치: {locator}" : "";
+                await OpenFile(node, locator); if(capabilities.Bytes)Notice.Text = locator.Length > 0 ? $"원본 위치: {locator}" : "";
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
@@ -109,7 +109,7 @@ public partial class FilesView : UserControl
         capabilities = EvidencePreviewCapabilities.None; UpdateModes();
         var probe = ++generation;
         try { var supported = await Task.Run(() => EvidencePreviewCapabilities.Inspect(workspace,node)); if (probe != generation) return; capabilities = supported; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { if (probe != generation) return; Notice.Text = error.Message; UpdateModes(); return; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { if (probe != generation) return; mode="파일 정보";await RefreshPreview();Notice.Text = error.Message; return; }
         mode = capabilities.DefaultMode;
         locator = location; requestedRow = requestedLine = requestedByte = null; requestedTable = null;
         if (location.Length == 0 && states.TryGetValue(node.Path, out var saved)) { mode = saved.Mode; page = saved.Page; requestedTable = saved.Table; locator = saved.Locator; }
@@ -144,7 +144,7 @@ public partial class FilesView : UserControl
         foreach (var button in ViewModes.Children.OfType<RadioButton>())
         {
             var requested = Convert.ToString(button.Tag)!;
-            button.IsEnabled = selected is not null && capabilities.Bytes && capabilities.Supports(requested);
+            button.IsEnabled = selected is not null && (requested=="파일 정보" || capabilities.Bytes && capabilities.Supports(requested));
             button.IsChecked = button.IsEnabled && requested == mode;
             button.ToolTip = button.IsEnabled ? null : selected is null ? "파일을 선택하세요." : "이 파일에서 지원하지 않는 보기입니다.";
         }
@@ -162,6 +162,7 @@ public partial class FilesView : UserControl
         Raw.FontFamily = mode == "HEX" ? new System.Windows.Media.FontFamily("Consolas") : (System.Windows.Media.FontFamily)FindResource("BodyFont");
         Raw.Visibility = Visibility.Visible; Rows.Visibility = Picture.Visibility = Media.Visibility = Visibility.Collapsed; Media.Stop();
         Info.Text = $"{node.Name}\n\n경로\n{node.Path}\n\n유형  {node.Type}\n크기  {node.Size}\n\n생성 시각 (UTC)\n{node.Created}\n수정 시각 (UTC)\n{node.Modified}";
+        if(node.FullPath is null&&node.UnavailableReason is {} reason)Info.Text+="\n\n상태\n"+reason;
         if (mode == "파일 정보") { Raw.Text = Info.Text; return; }
         try
         {

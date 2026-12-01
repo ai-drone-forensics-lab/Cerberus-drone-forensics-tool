@@ -8,11 +8,12 @@ public sealed record EvidenceFileCount(string Key, long Count, bool Complete);
 public static class EvidenceFileInventory
 {
     // Count the same non-link filesystem entries exposed by the explorer.
-    public static IReadOnlyList<EvidenceFileCount> Count(EvidenceIntakeSelection selection, CancellationToken cancellation = default)
+    public static IReadOnlyList<EvidenceFileCount> Count(EvidenceIntakeSelection selection, CancellationToken cancellation = default, EvidenceBrowserIndex? browser = null)
     {
         var counts = new List<EvidenceFileCount>();
         foreach (var (key, root) in selection.SourcePaths)
         {
+            if(browser?.Counts.FirstOrDefault(c=>c.Key==key) is {} registered){counts.Add(registered);continue;}
             long count = 0; var complete = true; var pending = new Stack<string>(); pending.Push(root);
             while (pending.TryPop(out var directory))
             {
