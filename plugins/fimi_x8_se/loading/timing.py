@@ -152,11 +152,19 @@ def _timing_metadata(row, anchors, published):
     issues = _timing_issues(row, field_names, {item["observation_id"] for item in observations})
     if not (fields or observations or results or issues):
         return None
-    return {
+    metadata = {
         "parse_status": row["parsed_snapshot"]["parse_status"], "mapping_status": row["mapping_status"],
         "normalization_status": final["status"], "fields": fields, "observations": observations,
         "results": results, "issues": issues,
     }
+    receipt = row.get('_verified_fimi_app_clock')
+    if receipt is not None:
+        metadata['loading_projection'] = {
+            'column': 'sample_time_utc_s', 'value': receipt['utc_s'], 'time_basis': 'UTC',
+            'clock_role': 'app_record', 'clock_id': receipt['proof']['key'],
+            'rule_id': 'fimi.load.verified_app_receipt_time',
+        }
+    return metadata
 
 
 def _compact_app_clock_anchor(proof):

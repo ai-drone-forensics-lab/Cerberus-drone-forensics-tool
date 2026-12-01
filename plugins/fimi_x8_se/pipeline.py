@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass, replace
 import json
+import sqlite3
 from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
@@ -28,6 +29,7 @@ class FimiEngineFlowResult:
     diagnostics: tuple[dict, ...] = ()
     reused: bool = False
     job_key: str | None = None
+    scenario_observations: Path | None = None
 
 
 def _reused(value, job, settings, diagnostics):
@@ -49,8 +51,8 @@ def _reused(value, job, settings, diagnostics):
         diagnostics = (*diagnostics, {'code':'FIMI_REUSED_ARTIFACT_MISSING',
                                      'detail':'The Common result is committed; its published JSONL is unavailable.'})
     common = result_from(value)
-    return FimiEngineFlowResult(mapping, normalization, common, settings,
-                                tuple(diagnostics) + common.diagnostics, True, job['job_key'])
+    return _publish_result(root.parent, FimiEngineFlowResult(mapping, normalization, common, settings,
+                                tuple(diagnostics) + common.diagnostics, True, job['job_key']))
 
 
 def _write_flow_report(output_dir, result):
@@ -58,10 +60,23 @@ def _write_flow_report(output_dir, result):
     temporary = output_dir / "flow.json.partial"
     temporary.write_text(json.dumps(asdict(result), ensure_ascii=False, indent=2, default=str) + "\n",
                          encoding="utf-8")
-    temporary.rename(path)
+    temporary.replace(path)
 
 
 def _publish_result(output_dir, result):
+    if result.common is not None and result.normalization is not None:
+        try:
+            from .scenario_observations import write_observations
+            manifest = json.loads(result.normalization.manifest.read_text(encoding="utf-8"))
+            expected = manifest["artifacts"]["normalized"]["sha256"]
+            report = write_observations(result.normalization.normalized,
+                output_dir / "scenario-observations.json", expected_sha256=expected,
+                common_database=result.common.database)
+            result = replace(result, scenario_observations=report)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+            result = replace(result, diagnostics=(*result.diagnostics, {
+                "code": "FIMI_SCENARIO_OBSERVATIONS_FAILED", "detail": str(error),
+            }))
     try:
         _write_flow_report(output_dir, result)
     except OSError as error:
