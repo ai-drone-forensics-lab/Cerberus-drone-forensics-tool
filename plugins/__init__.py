@@ -1,0 +1,2 @@
+"""CERBERUS manufacturer plugins."""
+
