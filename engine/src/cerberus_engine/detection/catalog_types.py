@@ -24,6 +24,7 @@ class CatalogProfile:
     data_format: str | None = None
     format_variant: str | None = None
     companions: tuple[CompanionRule, ...] = ()
+    content_copy_safe: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -103,6 +103,9 @@ class ParserProfile:
     # Loaded extraction roles and the companions each extraction can consume.
     extraction_roles: tuple[tuple[str, frozenset[str]], ...] | None = field(default=None, compare=False)
     require_available: bool = field(default=False, compare=False)
+    # Opt in only when mirrored path/content fully identify parser input;
+    # metadata-dependent profiles must retain separate targets.
+    content_copy_safe: bool = False
 
 
 @dataclass(frozen=True, slots=True)
