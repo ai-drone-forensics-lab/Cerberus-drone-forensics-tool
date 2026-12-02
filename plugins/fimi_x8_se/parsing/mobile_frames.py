@@ -501,11 +501,30 @@ def _setting_fields(json_data, locator, decoder):
                   gps_semantics)}
     if platform == "android":
         paths["/time"] = ("time", "string", {})
+    optional = set()
+    for component in ('flightController', 'computerVision', 'camera', 'gimbal', 'battery',
+                      'fcRelay', 'rcRelay', 'esc', 'remoteController', 'nfz'):
+        path = f'/data/{component}/version'
+        optional.add(path)
+        paths[path] = (f'data.{component}.version', 'integer', {
+            'setting_role': 'component_firmware_revision', 'component': component,
+            'version_kind': 'reported_integer_revision',
+        })
+    for name in ('returnHeight', 'heightLimit', 'distanceLimit', 'lostAction', 'lowPower',
+                 'speedLimit', 'pilotMode', 'sportMode', 'rockerMode'):
+        path = f'/data/{name}/newValue'
+        optional.add(path)
+        paths[path] = (f'data.{name}.newValue', 'setting_scalar', {
+            'setting_role': 'configuration_snapshot', 'setting_name': name,
+            'unit_status': 'unconfirmed', 'scope': 'reported_snapshot_only',
+        })
     selected, ambiguous = _selected_json(json_data.decode("utf-8-sig"), tuple(paths), decoder.check_cancel, locator)
     fields = []
     issues = set()
     for field in selected:
         key = field.field_path
+        if key in optional and field.value_state == 'absent':
+            continue
         name, expected, raw_semantics = paths[key]
         context = {**field.context, "source_semantics": raw_semantics}
         if key in ambiguous:
@@ -520,7 +539,8 @@ def _setting_fields(json_data, locator, decoder):
             continue
         if field.value_state == "absent":
             issues.add("FIMI_SETTING_MISSING_KEY")
-        elif field.value_state != "present" or field.data_type != expected:
+        elif (field.value_state != "present" or
+              field.data_type not in (('integer', 'number', 'boolean') if expected == 'setting_scalar' else (expected,))):
             issues.add("FIMI_SETTING_TYPE_MISMATCH")
             context["type_mismatch"] = True
         elif platform == "ios" and key == "/startupTime":

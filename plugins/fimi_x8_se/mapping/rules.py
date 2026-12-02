@@ -4,14 +4,16 @@ from dataclasses import dataclass
 
 from plugins.fimi_x8_se.profile_ids import PROFILE_PREFIX
 from plugins.fimi_x8_se.parsing.record_layouts import INSTALL_CACHE
+from plugins.fimi_x8_se.parsing.app_metadata import BACKUP_LAYOUT, ACCOUNT_LAYOUT
 
 
 LEGACY_MAPPING_VERSION = "fimi.mapping.v1"
 PREVIOUS_MAPPING_VERSION = "fimi.mapping.v2"
 V3_MAPPING_VERSION = "fimi.mapping.v3"
-MAPPING_VERSION = "fimi.mapping.v4"
+V4_MAPPING_VERSION = "fimi.mapping.v4"
+MAPPING_VERSION = "fimi.mapping.v5"
 MAPPING_VERSIONS = frozenset((LEGACY_MAPPING_VERSION, PREVIOUS_MAPPING_VERSION,
-                            V3_MAPPING_VERSION, MAPPING_VERSION))
+                            V3_MAPPING_VERSION, V4_MAPPING_VERSION, MAPPING_VERSION))
 APP_SAMPLE_TIME_MAPPING_VERSIONS = MAPPING_VERSIONS - {LEGACY_MAPPING_VERSION}
 HOME_INFO = "playback / 0C:06 / HomeInfo"
 FC_POSITION = "playback / 0C:02 / FcSportState"
@@ -285,11 +287,23 @@ for profile,layouts in RULES.items():
                    ('lowPowerOpt','uint8'),('seriousLowPowerOpt','uint8')),)
 MOBILE_LAYOUTS.update({label:(g,m,None) for label,(g,m,_) in _REVIEWED_LAYOUTS.items()})
 
+_V4_RULES = {profile: dict(layouts) for profile, layouts in RULES.items()}
+RULES['android.account_secure'] = {ACCOUNT_LAYOUT: (
+    _field('sp_key_user_detail.email', 'string', 'account_email', condition='email_address', role='account.verified_detail_email'),
+    _field('sp_key_user_info_email_or_iphone', 'string', 'account_email', condition='email_address', role='account.verified_login_input'),
+)}
+RULES['ios.backup_info'] = {BACKUP_LAYOUT: (
+    _field('product_type', 'string', 'device_model', role='backup_device.device_model'),
+    _field('device_platform', 'string', 'device_platform', role='backup_device.device_platform'),
+    _field('app_id', 'string', 'app_id', role='backup_app.app_id'),
+    _field('bundleShortVersionString', 'string', 'app_version', role='backup_app.app_version'),
+)}
+
 _LEGACY_RULES = {
     profile: {**layouts, FC_POSITION: tuple(rule for rule in layouts[FC_POSITION] if rule is not _APP_SAMPLE_TIME)}
     if FC_POSITION in layouts else layouts for profile, layouts in _PREVIOUS_RULES.items()
 }
-_RULES_BY_VERSION = {MAPPING_VERSION:RULES, V3_MAPPING_VERSION:RULES,
+_RULES_BY_VERSION = {MAPPING_VERSION:RULES, V4_MAPPING_VERSION:_V4_RULES, V3_MAPPING_VERSION:_V4_RULES,
                     PREVIOUS_MAPPING_VERSION:_PREVIOUS_RULES, LEGACY_MAPPING_VERSION:_LEGACY_RULES}
 
 
@@ -312,6 +326,8 @@ RECORD_KINDS = {
     "썸네일 / 파일 속성": "capture",
     "setting / JSON 객체": "raw_record",
     INSTALL_CACHE: "raw_record",
+    BACKUP_LAYOUT: 'raw_record',
+    ACCOUNT_LAYOUT: 'raw_record',
     **dict.fromkeys(RULES["android.account"], "raw_record"),
     **dict.fromkeys(RULES["ios.preferences"], "raw_record"),
 }
