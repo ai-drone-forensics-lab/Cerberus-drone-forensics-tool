@@ -179,3 +179,39 @@ class FimiCommonLoadTests(unittest.TestCase):
         proof["sdk_sibling_file_ref"] = str(uuid4())
         with self.assertRaisesRegex(ValueError, "does not identify its SDK companion"):
             _apply_session_link(row, evidence, input_id, file_id)
+
+    def test_ios_ar1002_companion_preserves_verified_scope(self):
+        input_id, file_id, playback_id, relay_id, native_id, session_id = (uuid4() for _ in range(6))
+        directory = f"Documents/UAVX8SDK/FlightLog/2026-10-30/{native_id}"
+        files = {
+            playback_id: f"Documents/playback/{session_id}/flight.playback",
+            relay_id: f"{directory}/flight.relay",
+        }
+        evidence = SimpleNamespace(file=lambda incoming, requested: {"original_path": files[requested]})
+        proof = {
+            "rule": "fimi.playback_relay_ordered_0E05", "source_input_ref": str(input_id),
+            "playback_file_ref": str(playback_id), "relay_file_ref": str(relay_id),
+            "matched_record_count": 118, "excluded_leading_cache_count": 1,
+            "max_clock_residual_ms": 1, "tolerance_ms": 32, "native_session_id": str(native_id),
+        }
+        row = {"platform": "ios", "record_ref": {
+            "source": {"source_file": f"{directory}/flight.ar1002"},
+            "session_id": str(native_id), "structure": {"app_evidence_scope": "registered-app"}},
+            "normalization": {"session_link": {"session_id": str(session_id), "evidence": proof},
+                              "records": [{"table": "time_position", "links": {"session_key": str(native_id)}}]}}
+        original = deepcopy(row)
+        result = _apply_session_link(row, evidence, input_id, file_id)
+        self.assertEqual(row, original)
+        self.assertEqual(result["record_ref"]["session_id"], str(session_id))
+        self.assertEqual(result["record_ref"]["structure"]["session_link"]["native_session_id"], str(native_id))
+        self.assertEqual(result["normalization"]["records"][0]["links"]["session_key"], str(session_id))
+        for change in ("android", "directory", "input", "native", "kind"):
+            with self.subTest(change=change):
+                invalid = deepcopy(row)
+                if change == "android": invalid["platform"] = "android"
+                if change == "directory": invalid["record_ref"]["source"]["source_file"] = "other/flight.ar1002"
+                if change == "input": invalid["normalization"]["session_link"]["evidence"]["source_input_ref"] = str(uuid4())
+                if change == "native": invalid["record_ref"]["session_id"] = str(uuid4())
+                if change == "kind": invalid["record_ref"]["source"]["source_file"] = f"{directory}/flight.unknown"
+                with self.assertRaises(ValueError):
+                    _apply_session_link(invalid, evidence, input_id, file_id)

@@ -41,7 +41,9 @@ SecurePreferences의 HMAC은 **같은 파일 안의 키를 사용한 파일 내�
 
 ## 버전과 재사용
 
-FIM06 탐지 규칙 v3는 v1·v2를 재탐지하고, FIM18 v2는 v1을 재탐지한다. FIM20은 백업 메타데이터 전용 규칙이다. 새 메타데이터/설정 프로파일은 mobile-v6를 사용하고 비행 playback 파서 버전은 유지한다. 매핑은 `fimi.mapping.v5`, Common loader는 `fimi.common.v16.app-metadata`, 파생 보고서는 `fimi.scenario-observations.v3`이다. 기존 v1~v4 매핑은 이전 규칙으로 계속 읽고, v4 결과에 새 메타데이터 규칙을 소급 부여하지 않는다.
+FIM06 탐지 규칙 v3는 v1·v2를 재탐지하고, FIM18 v2는 v1을 재탐지한다. FIM20은 백업 메타데이터 전용 규칙이다. 새 메타데이터/설정 프로파일은 mobile-v6를 사용하고 비행 playback 파서 버전은 유지한다. 매핑은 `fimi.mapping.v5`, Common loader는 `fimi.common.v17.ios-ar1002-session`, 파생 보고서는 `fimi.scenario-observations.v3`이다. 기존 v1~v4 매핑은 이전 규칙으로 계속 읽고, v4 결과에 새 메타데이터 규칙을 소급 부여하지 않는다.
+
+전체 원본 3개 통합 검증에서 AR1002 정규화는 세션 연결을 발행했지만 Common 검증기의 확장자 목록에 AR1002가 없어 record 500472에서 적재가 롤백되는 오류를 발견했다. iOS AR1002에 한해 기존 playback/relay 순서·시계 일치 근거를 인정하도록 수정했다. 입력 ID·원래 세션 ID·등록 파일·같은 SDK 디렉터리 검증은 유지한다. Android AR1002, 다른 디렉터리·입력·원래 세션, 알 수 없는 확장자는 회귀 테스트에서 거부된다. 기존 정규화 JSONL을 변경하지 않고 수정한 loader로 적재를 재개한다.
 
 ## 남은 범위 (#202를 닫지 않는 이유)
 
