@@ -76,7 +76,7 @@ public partial class RecordsView
         }
         if (shownIdentities[0] is { } first && shownIdentities[1]?.Hash == first.Hash) Match("id-a","id-d","기체 식별값 일치");
         if (shownIdentities[0] is { } aircraft && shownIdentities[2]?.Hash == aircraft.Hash) Match("id-a","id-i","기체 식별값 일치",right:825);
-        var sourceNodes = new[] { "as", "ds", "is" }; var leafIds = new[] { new[] { "a1","a2","a3","a4" }, new[] { "d1","d2","d3" }, new[] { "i1" } };
+        var sourceNodes = new[] { "as", "ds", "is" };
         string Human(CaseRecord record)
         {
             var title=record.Title; var lower=title.ToLowerInvariant();
@@ -92,13 +92,29 @@ public partial class RecordsView
         {
             var source=sourceNames[i]; var rows=behaviors[source]; var sourceLinks=links.Where(l=>l.Source==source).ToArray();
             var connection = BehaviorPresentation.ConnectionDetail(sourceLinks);
-            Node(sourceNodes[i],source,contexts[source].Count>0?"value":"empty",rows,"선택/연결 확정 비행: "+string.Join(" / ",contexts[source].Select(id=>data.Session(id)?.Label))+"\n"+connection+"\n대표 관측 최대 18개. 선택 행동의 인과 근거와 별도입니다."); Wire("act",sourceNodes[i]);
-            var groups=rows.GroupBy(Human).ToArray(); var slots=leafIds[i];
-            for(var j=0;j<slots.Length;j++)
+            var groups=rows.GroupBy(Human).ToArray();
+            var center=218+i*82;
+            Node(sourceNodes[i],source+(groups.Length>0?$" · {groups.Length}종":""),contexts[source].Count>0?"shared":"empty",rows,"선택/연결 확정 비행: "+string.Join(" / ",contexts[source].Select(id=>data.Session(id)?.Label))+"\n"+connection+"\n세션별 대표 관측 최대 18개에서 유형별 표시. 선택 행동의 인과 근거와 별도입니다.",x:405,y:center,width:110); Wire("act",sourceNodes[i]);
+            if(groups.Length==0)
             {
-                var sample=j<groups.Length?groups[j].ToArray():Array.Empty<CaseRecord>(); var label=j<groups.Length?groups[j].Key:j==0?(contexts[source].Count>0?"행위 관측 없음":BehaviorPresentation.ConnectionLabel(false,sourceLinks)):"관측 없음";
-                if(j==slots.Length-1&&groups.Length>slots.Length){sample=groups.Skip(j).SelectMany(g=>g).ToArray();label=$"+{groups.Length-j}개 관측";}
-                Node(slots[j],label,sample.Length>0?"value":"empty",sample,connection+"\n실제 상태/절차/경고 관측 · 물리적 실행 확정과 별개");Wire(sourceNodes[i],slots[j]);
+                var empty="behavior-empty-"+i;
+                Node(empty,contexts[source].Count>0?"행위 관측 없음":BehaviorPresentation.ConnectionLabel(false,sourceLinks),"empty",[],connection,x:545,y:center,width:280);
+                Wire(sourceNodes[i],empty);continue;
+            }
+            // Equal fixed-size lanes keep all sources visible without increasing canvas height.
+            var count=Math.Min(12,groups.Length);var columns=Math.Min(4,count);var rowCount=(count+columns-1)/columns;
+            var panel=new Border{Width=530,Height=rowCount*24+8,CornerRadius=new CornerRadius(10),Background=Brush("#22FFFFFF")};
+            WCanvas.SetLeft(panel,535);WCanvas.SetTop(panel,center-panel.Height/2);Canvas.Children.Add(panel);
+            var block="behavior-block-"+i;boxes[block]=(535,center,0);Wire(sourceNodes[i],block);
+            for(var j=0;j<count;j++)
+            {
+                var overflow=j==11&&groups.Length>12;
+                var sample=overflow?groups.Skip(j).SelectMany(g=>g).ToArray():groups[j].ToArray();
+                var label=overflow?$"추가 {groups.Length-j}종 보기":groups[j].Key;
+                var leaf="behavior-"+i+"-"+j;
+                Node(leaf,label,"value",sample,connection+"\n"+(overflow?"남은 모든 유형의 대표 관측":"유형별 대표 관측")+" · 실제 상태/절차/경고 관측 · 물리적 실행 확정과 별개",x:545+(j%columns)*130,y:center+(j/columns-(rowCount-1)/2.0)*24,width:120);
+                var button=Canvas.Children.OfType<Button>().Last();button.Height=22;button.FontSize=11;WCanvas.SetTop(button,boxes[leaf].Y-11);
+                button.Tag=leaf;
             }
         }
         var phases=new[]{("request","요청","rq",465.0,448.0,210.0),("receive","응답","ac",465.0,490.0,210.0),("execute","실행","exec",855.0,448.0,140.0),("state_change","상태 변화","state",855.0,490.0,140.0)};

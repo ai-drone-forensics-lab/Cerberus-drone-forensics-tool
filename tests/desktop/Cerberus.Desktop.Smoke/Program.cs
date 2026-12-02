@@ -18,6 +18,8 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length==2&&args[0]=="--verify-behavior-graph-layout") { VerifyBehaviorGraphLayout(args[1]); return; }
+        if (args.Contains("--verify-browser-paths200")) { VerifyBrowserPaths200(); return; }
         if (args.Length == 2 && args[0] == "--verify-assessments201") { VerifyAssessments201(args[1]); return; }
         if (args.Length == 2 && args[0] == "--verify-second-feedback") { VerifySecondFeedback(args[1]); return; }
         if (args.Contains("--verify-key-template")) { VerifyKeyTemplate(); return; }

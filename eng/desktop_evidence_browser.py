@@ -10,9 +10,9 @@ from pathlib import Path, PurePosixPath
 import sqlite3
 
 
-def relative(value):
+def relative(value, *, display=False):
     path = PurePosixPath(value.replace("\\", "/"))
-    if path.is_absolute() or not path.parts or any(p in ("..", ".") or ":" in p for p in path.parts):
+    if path.is_absolute() or (not path.parts and not display) or any(p in ("..", ".") or (not display and ":" in p) for p in path.parts):
         raise ValueError("Invalid registered relative path")
     return path
 
@@ -47,14 +47,18 @@ def retain(case, opened):
                 if file_id in ancestors:
                     raise ValueError("Inventory has a cyclic parent chain")
                 row = by_id[file_id]
-                logical = str(relative(row[1]))
+                logical = str(relative(row[1], display=True))
                 parent = by_id.get(row[6])
                 if parent is not None:
-                    parent_logical = str(relative(parent[1]))
+                    parent_logical = str(relative(parent[1], display=True))
                     suffix = logical[len(parent_logical)+1:] if logical.startswith(parent_logical+"/") else logical
-                    display = display_for(parent[0], (*ancestors,file_id)) + "/" + suffix
+                    container = display_for(parent[0], (*ancestors,file_id))
+                    display = container if logical == "." else "/".join(p for p in (container, suffix) if p)
                 else:
-                    display = logical
+                    display = "" if logical == "." else logical
+                if logical == ".":
+                    display_paths[file_id] = display
+                    return display
                 base = display
                 counter = 1
                 while display in used_paths:
@@ -69,8 +73,10 @@ def retain(case, opened):
                 work = spec.get("work_relative_path")
                 try:
                     display = display_for(file_id)
+                    if kind.lower() in {"directory", "dir"} and str(relative(logical, display=True)) == ".":
+                        continue  # Archive root entries refer to their container, not an extra child.
                 except (ValueError, AttributeError):
-                    display = "판독 불가/항목 " + str(len(records)+1)
+                    display = "경로 확인 필요/항목 " + str(len(records)+1)
                 records.append((file_id.lower(), display, kind.lower(), size, work, state, spec.get("modified_at")))
                 directories.update(str(p) for p in PurePosixPath(display).parents if str(p) != ".")
                 if kind.lower() in {"directory", "dir"}: directories.add(display)

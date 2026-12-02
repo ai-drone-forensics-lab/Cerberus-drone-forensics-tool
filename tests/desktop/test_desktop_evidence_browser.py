@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"eng"))
-from desktop_evidence_browser import retain
+from desktop_evidence_browser import retain, relative
 
 
 class BrowserRetention(unittest.TestCase):
@@ -71,6 +71,36 @@ class BrowserRetention(unittest.TestCase):
         index=retain(self.case,[source])
         with closing(sqlite3.connect(index)) as db:self.assertEqual(db.execute("SELECT count(*) FROM entry").fetchone()[0],0)
         self.assertEqual(member.read_bytes(),b"prepared bytes")
+
+    def test_colon_names_and_archive_dot_keep_original_hierarchy(self):
+        source,member=self.source("android",b"original text")
+        container,dot,folder=uuid4(),uuid4(),uuid4()
+        with closing(sqlite3.connect(source.database_path)) as db,db:
+            original=db.execute("SELECT file_entry_id FROM file_entry").fetchone()[0]
+            db.execute("UPDATE file_entry SET parent_file_id=?,logical_path=?",(folder.bytes,"opt/bluetooth/AA:BB:CC:DD:EE:FF/settings"))
+            for identifier,parent,path,kind in [(container,None,"rootfs.cpio","file"),(dot,container.bytes,".","directory"),(folder,dot.bytes,"opt/bluetooth/AA:BB:CC:DD:EE:FF","directory")]:
+                db.execute("INSERT INTO file_entry VALUES(?,?,?,?,?,NULL,'{}','READY')",(identifier.bytes,source.input_source_id.bytes,parent,path,kind))
+        before=hashlib.sha256(source.database_path.read_bytes()).digest()
+        index=retain(self.case,[source])
+        with closing(sqlite3.connect(index)) as db:
+            rows=db.execute("SELECT display_path,relative_file,status FROM entry").fetchall()
+        paths={r[0] for r in rows}
+        expected="android/rootfs.cpio/opt/bluetooth/AA:BB:CC:DD:EE:FF/settings"
+        self.assertIn(expected,paths)
+        self.assertIn("android/rootfs.cpio/opt/bluetooth/AA:BB:CC:DD:EE:FF",paths)
+        self.assertEqual(len(rows),3)
+        cached=next(cache for path,cache,state in rows if path==expected)
+        self.assertEqual((index.parent/cached).read_bytes(),b"original text")
+        self.assertFalse(any("판독 불가" in path for path in paths))
+        self.assertEqual(hashlib.sha256(source.database_path.read_bytes()).digest(),before)
+
+    def test_display_paths_do_not_relax_working_path_checks(self):
+        for path in ["opt/bluetooth/AA:BB/settings","Documents/calibration_13:47:05.txt"]:
+            self.assertEqual(str(relative(path,display=True)),path)
+            with self.assertRaises(ValueError):relative(path)
+        for path in ["../outside","/absolute"]:
+            with self.assertRaises(ValueError):relative(path,display=True)
+        self.assertEqual(str(relative(".",display=True)),".")
 
 
 if __name__=="__main__":unittest.main()

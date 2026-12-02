@@ -25,11 +25,11 @@ public static class SourceLocator
         }
         catch (JsonException) { return "원문 위치 정보는 기록 발췌에서 확인"; }
     }
-    public static string? RelativePath(string logical, string prefix)
+    public static string? RelativePath(string logical, string prefix, bool displayOnly = false)
     {
         var path = logical.Replace('\\', '/'); var root = prefix.Replace('\\', '/').Trim('/');
         while (path.StartsWith("./")) path = path[2..];
-        if (path.StartsWith('/') || path.Contains(':')) return null;
+        if (path.StartsWith('/') || (!displayOnly && path.Contains(':'))) return null;
         if (root.Length > 0)
         {
             if (!path.StartsWith(root+"/", StringComparison.Ordinal)) return null;

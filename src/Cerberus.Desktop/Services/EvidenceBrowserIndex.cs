@@ -43,7 +43,7 @@ public sealed class EvidenceBrowserIndex
         while(rows.Read())
         {
             var input=rows.GetString(0);var file=rows.GetString(1);var key=rows.GetString(2);var path=rows.GetString(3);
-            if(!sources.TryGetValue(input.Replace("-",""),out var source)||source.Key!=key||SourceLocator.RelativePath(path,"") is null||!path.StartsWith(key+"/",StringComparison.Ordinal))continue;
+            if(!sources.TryGetValue(input.Replace("-",""),out var source)||source.Key!=key||SourceLocator.RelativePath(path,"",displayOnly:true) is null||!path.StartsWith(key+"/",StringComparison.Ordinal))continue;
             if(rows.GetString(4) is "directory" or "dir"){Folder(path);continue;}
             string? physical=null;
             if(!rows.IsDBNull(6)&&SourceLocator.RelativePath(rows.GetString(6),"") is {} relative)
