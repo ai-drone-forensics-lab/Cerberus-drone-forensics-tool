@@ -1,9 +1,11 @@
 # Assessments: what the observations of a session establish together
 
-Issues #179 and #181, analysis schema 8, step 10
+Issues #179, #181 and #196, analysis schema 9, step 10
 (`engine/src/cerberus_engine/analysis/assess.py`). The steps before keep each
 observation by itself. An assessment puts those of one session together under one
-rule and says what they establish, or why the rule could not be applied.
+rule and says what they establish, or why the rule could not be applied. Under
+`impact` the observations of a linked session stand beside them, where the
+measured relation of the two clocks allows it.
 
 This document defines the rules. It is the text proposed for spec 11.10, which
 until now said that no compound event is made because COMMON held no value whose
@@ -18,11 +20,14 @@ and nothing else.
 | --- | --- |
 | `observed` | A flow of observations that the records establish. It is a statement about what was recorded and reported, not about what happened physically |
 | `candidate` | The conditions of a rule for an event are met: the event may have happened. It is not confirmed |
+| `not_met` | The rule was applied, nothing it requires is missing, and its conditions are not met: an observation stands against it (`detail.opposes`) or one it requires is not there (`detail.unmet`). Only `impact` gives it |
 | `insufficient` | The rule could not be applied because something it requires is missing. `missing_requirements` names what; the evidence names the observations that are there |
 
-A rule that is not met has no row. Nothing is said then, and no event is made to
-fit. An assessment is no request, no execution and no action; the `action` table
-and the events are made as before.
+`not_met` and `insufficient` are two results: data that is there and speaks
+against, and data that is not there. A rule that has nothing to be applied to has
+no row. Nothing is said then, and no event is made to fit. An assessment is no
+request, no execution and no action; the `action` table and the events are made
+as before.
 
 `assessment` has one row per evaluation: `rule_id`, `rule_version`, `parameters`,
 `status`, the session, the first and the last record of what it is about with
@@ -32,8 +37,12 @@ their times (`timeline`, `clock`, `from_at`, `to_at`), `missing_requirements`,
 (`state_interval`, `control_input_part`, `warning_interval`,
 `measurement_series`, `boundary`), the row of the earlier step (`event_id`,
 `part_id`, `interval_id`, `series_id`), its first and last record and times, and
-`detail` (what of it lies in the assessment). Every row leads to its COMMON
-records through `trace`.
+`detail` (what of it lies in the assessment). Under a rule that weighs evidence
+`bearing` says what the observation does for the rule: `supports`, `opposes`, or
+`context` (it is named and decides nothing). An observation of the other session
+of a linked pair has `link_id`; its `from_at` and `to_at` are on its own clock,
+`shift_s` moves them onto the clock of the assessment and `time_error_s` is the
+error of that. Every row leads to its COMMON records through `trace`.
 
 ## What every rule keeps to
 
@@ -41,15 +50,22 @@ records through `trace`.
   (`semantic_key`), the readings of control input, the measurement series, the
   boundaries of a session and the warning intervals. It reads no label of a
   codebook, no manufacturer code and no plugin file.
-- **No parameter.** No rule of version 1 has a threshold: `parameters` is `{}`.
-  A criterion the spec does not define is not made up, and none is fitted to a
-  case. The rule that would need one is reported as `insufficient`.
+- **Parameters are in the row.** No rule of version 1 has a threshold:
+  `parameters` is `{}`. `impact` has engine constants, the same for every
+  aircraft, and each of its rows carries them in `parameters`. None is fitted to
+  a case. What no criterion is set for is named (`detail.no_criterion`) and
+  decides nothing.
 - **Times that compare.** Evidence stands beside the anchor of an assessment only
   in the same session, from the same source, on the same timeline and clock.
   Nothing is combined because two times are close.
-- **Linked sessions are not combined.** The error of the clock offset of a link
-  is not measured, so no order between the records of the two sessions is
-  established. Such an assessment has the limit `linked_session_not_combined`.
+- **A linked session, only through the measured clock relation.** A link alone
+  establishes no order between the records of two sessions. Step 3 measures the
+  relation of the two clocks of a linked pair with its error (below). An
+  observation of the other session stands beside the anchor only where what is
+  said holds for every shift within that error; where it holds for one shift and
+  not for another it is not combined and `detail.cross_source` keeps the reason.
+  Only `impact` combines. The other rules read one session and carry the limit
+  `linked_session_not_combined` when their session has a linked pair.
 - **A transition is a zone, not an instant.** Between the last record of one
   state value and the first record of the next the state is not known. What was
   recorded there is counted apart:
@@ -67,9 +83,42 @@ records through `trace`.
   gave grounds for, and a receipt time is not a sensor time (`time_kind` of a
   series). None of them is a fact about a target, a person or a cause.
 
+## The clock relation of a linked pair
+
+`session_link.clock_relation` (step 3, `links.py`), for every linked pair:
+aircraft time = device time + `aircraft_minus_device_s`, within `error_s`,
+between the clocks named under `aircraft` and `device` (on UTC the clock COMMON
+names, else the relative clock stretch) and over the times named there
+(`from_at`, `to_at`). `records` are the aircraft and device record of each pair
+it rests on. `offset_s` is kept and read by the steps before as it was.
+
+| `method` | Measured from | `error_s` |
+| --- | --- | --- |
+| `track` | The GNSS tracks of the two sessions. Shifts from -30 s to +30 s are scored by the mean distance of the device fixes from the aircraft track at the shifted time (steps of 0.5 s, 0.05 s around the best) | Every scored shift whose mean distance is within 2 times the best fits as well as the best. The true shift lies between the scored shifts next below and next above them; `error_s` is the larger distance from the shift to those two. `fit` holds the numbers |
+| `boundaries` | The boundaries both sessions observed, when the tracks give nothing and `offset_s` came from them | Each boundary lies between the last record of the state before and the first record of the new state, on each side. `error_s` is how far the common part of those intervals reaches from the shift, or the farthest of them when they have no common part (`consistent` false) |
+
+The mean is used and not the median: in a flight that hovers most of the time
+the median hardly moves with the shift, and the stretches where the aircraft
+moves are what tells the time. No threshold in metres decides the result, so a
+slow flight has a relation with the error its tracks leave.
+
+`status` `not_measured` names the `reason`: `no_track_pairs` (fewer than 10
+fixes on the track of the other), `not_settled` (the shifts that fit reach the
+end of what could be scored), `boundary_step_unknown`, `several_clocks`.
+
+The relation is that of the records it was measured on. The fixes an app writes
+are the aircraft's own, received later, so a delay between an aircraft record
+and its reception is part of the shift; a record the device makes by itself has
+no such delay, and that is not measured. It is used no further than 5 s outside
+the times it was measured over.
+
+`session_flow.time_error_s` of an item placed by a link is this error where the
+relation is measured, its shift is the offset of the link, and the item lies on
+the device clock it holds for; else it is NULL.
+
 ## Rules
 
-Each rule has `rule_version` 1, except `impact`, which has 2.
+Each rule has `rule_version` 1, except `impact`, which has 3.
 
 ### `mode.reentry` (observed)
 
@@ -161,31 +210,99 @@ The last two are what tells a session without the records from one whose records
 could not be read. A confirmed reset is not looked across. No boundary of a
 session is made of a phase, and no `on_ground` value is filled in.
 
-### `impact` (candidate, never met)
+### `impact` (candidate, not_met or insufficient)
 
-No rule for an impact is defined. A change of acceleration, attitude or height
-is abrupt only against a criterion, the spec defines none, and one fitted to a
-case would not hold for another aircraft or another sensor.
+Rule 3, issue #196. A peak of measured acceleration in the air, with another
+observation beside it and none against it, is a candidate for an impact.
+
+**What is held against a threshold.** The norm of acceleration a sensor measured
+(`acceleration_norm`). A series counts when its reference is a `sensor` with
+status `supported` and its basis is not `unconfirmed`; a value in `m/s2` is
+divided by standard gravity.
+
+| `parameters` | Value | |
+| --- | --- | --- |
+| `acceleration_min_g` | 5.0 | A norm of this or more is a peak |
+| `standard_gravity_m_s2` | 9.80665 | One g, for a series in `m/s2` |
+| `window_s` | 5.0 | How far apart two observations of one occurrence may lie. The bound a state is taken to be held for (`STATE_GAP_S`) |
+| `state_hold_s` | 5.0 | How long before the peak a state may have been last recorded |
+
+Why 5 g: an aircraft that holds its height reads 1 g, and one that holds it in a
+turn banked by an angle reads 1 / cos(angle), 2 g at 60 degrees. 5 g in flight
+would take a thrust of five times the weight. A body that stops from 1 m/s
+within 20 ms reads about 5 g. The value is set from that and not from the values
+of a case. It is not validated on flight data, and every row says so
+(`threshold_not_validated_on_flight_data`).
+
+**No criterion.** `detail.no_criterion` names what decides nothing: a change of
+attitude (`no_attitude_in_the_contract`: the contract carries no attitude, and
+the COMMON columns have no frame the spec fixes) and a change of height
+(`no_validated_threshold`). The height series around the anchor is evidence with
+`bearing` `context`.
+
+**An episode.** The peaks of a session on one clock, each less than `window_s`
+after the one before. Each episode has a row in its session, from its first to
+its last peak (`detail.anchor` `acceleration_episode`, `detail.episode`).
+
+| Condition | Read from | |
+| --- | --- | --- |
+| In the air before the peak | What each stream of `on_ground`, `flight_state`, `flight_substate`, `flight_mode` and `flight_task` last reported at or before the first peak, no longer than `state_hold_s` before it and with no confirmed reset in between | `on_ground` 0, `flight.phase.takeoff` or `airborne` supports. `on_ground` 1, `flight.phase.landing`, `landed`, `ground` or `preflight`, or `flight.mode.auto_land` opposes (`detail.opposes`: `on_ground`, `landing_phase`, `preflight_phase`, `landing_mode`). A stream of a linked session is read where one interval holds the peak for every shift within the error |
+| Something beside the peak | `second_sensor`: a second sensor has a peak in the episode. `ground_contact_after_peak`: `on_ground` was 0 before the peak and is 1 within `window_s` after it. `records_end_after_peak`: the records of the session end within `window_s` after the last peak with no landing shown. `linked_records_end_after_peak`: those of a linked session do, for every shift within the error, and are not shown to end before the peak | One is enough. Without any: `detail.unmet` `observation_beside_the_peak` |
+
+| `status` | When |
+| --- | --- |
+| `candidate` | A peak, in the air before it, something beside it, nothing against it |
+| `not_met` | Something against it, or nothing beside it |
+| `insufficient` | `flight_state_before_peak`: no stream tells flight from ground before the peak. `clock_relation`: what would stand beside the peak is in a linked session that the clock relation does not place |
+
+**The end of the records.** Where the records of a session end with no landing
+shown (the sessions `record_end.without_landing` is observed for, and those where
+`record_end.flight_phase` shows a flight phase and no landing) and no episode of
+the session lies within `window_s` before the end, the end has a row
+(`detail.anchor` `record_end`), from the record of the boundary to the last
+record of the session on its clock.
+
+| `status` | When |
+| --- | --- |
+| `candidate` | An episode of a linked session lies within `window_s` of the end for every shift within the error, the end is not shown to lie before it, and the session of the episode reports nothing against it |
+| `not_met` | A verified series, of the session or of a linked one, has values in the window before the end and none is a peak (`no_acceleration_peak_before_end`, `no_linked_acceleration_peak_before_end`) |
+| `insufficient` | `measurement`: no acceleration series on the clock of the end. `verified_measurement`: none whose reference and basis are confirmed. `sample_in_window`: no value in the window before the end; a gap in the samples is not read as a fall. `clock_relation`: a linked session has a verified series and is not placed |
+
+A pair that is combined gives a row in each session. Both describe one
+occurrence, and each names the observation of the other session through
+`assessment_evidence.link_id`.
+
+**Why a linked session is not combined** (`detail.cross_source`, `reason`):
+
+| `reason` | |
+| --- | --- |
+| `clock_relation_not_measured` | The link has no measured relation (`clock_relation` gives why) |
+| `clock_not_related` | The record lies on another clock than the relation holds for |
+| `outside_measured_span` | The record lies more than `window_s` outside the times the relation was measured over |
+| `time_error_exceeds_window` | The end lies inside the window for one shift within the error and outside for another |
+| `time_error_spans_state_change` | The error reaches over a change of the state |
+| `outside_window` | The end lies outside the window for every shift. Nothing is missing; it is not beside the peak |
+| `no_sample_in_window` | The linked series has no value in the window |
 
 | | |
 | --- | --- |
-| `insufficient` | For every session whose records end with no landing shown: one with `record_end.without_landing`, and one where `record_end.flight_phase` shows a flight phase and no landing (`in_flight_phase`, `landing_phase`, `phase_record_at_end`, or streams that disagree after a flight phase) |
-| `missing_requirements` | The `criterion` for acceleration, attitude or height, and a `measurement` entry for each of `acceleration_norm` and `height` that the session has no series of on the clock of its last record |
-| Evidence | `last_record` and the measurement series that are there |
-| Does not say | Anything about an impact. One record with a high value, a record that ends, a missing landing phase or one `preflight` record is none |
+| Does not say | That an impact happened, what the aircraft hit, why, or that it was damaged. One record with a high value alone, a record that ends alone, a missing landing phase or one `preflight` record is none. Limits: `candidate_not_confirmed`, `threshold_not_validated_on_flight_data`, `no_criterion_for_attitude_or_height`, `no_statement_on_cause_or_damage` |
 
 ## What is not read yet
 
 | Missing | Effect |
 | --- | --- |
-| Attitude (`roll_deg`, `pitch_deg`, `yaw_deg`) | Not read. The columns have a frame and a wrap-around that a rule would have to define first |
-| A criterion for an abrupt change | `impact` stays `insufficient` |
+| Attitude (`roll_deg`, `pitch_deg`, `yaw_deg`) | Not read. The contract has no attitude quantity, and the columns have a frame and a wrap-around that a rule would have to define first |
+| A validated threshold for a change of height | The height series is context of `impact` and decides nothing |
+| Validation of `acceleration_min_g` on flight data | `impact` stays a candidate with the limit `threshold_not_validated_on_flight_data` |
 | An identity of a target | `tracking.target_lost` cannot say that one target was found again |
-| A measured error of a clock offset | The observations of a linked session are not put beside those of the other |
+| The delay of a record the device makes by itself | The clock relation is that of the fixes the device received |
+| Linked sessions under the other rules | They read one session |
 
 ## Versions
 
-`analysis_run.rule_versions` names `assessment` (step 10, 0.2.0 with issue #181)
+`analysis_run.rule_versions` names `assessment` (step 10, 0.3.0 with issue #196)
 and `rule:<rule_id>` for each rule, and each row has its `rule_version`. A result made under another
 version of a rule is not taken for one made under this one. An analysis DB of
-schema 7 is migrated in place; its earlier runs have no assessment.
+schema 7 or 8 is migrated in place; rows of earlier runs keep their status, and
+their evidence has no `bearing`.

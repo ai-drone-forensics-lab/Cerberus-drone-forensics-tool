@@ -19,7 +19,7 @@ from .sessions import Session
 from .track import Track
 
 MIGRATIONS = Path(__file__).resolve().parents[4] / "database/analysis/migrations"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 NO_POSITION = Position(None, None, None, None, None, None, None, None, None, None)
 
 
@@ -152,11 +152,12 @@ def add_link(db: sqlite3.Connection, link: Link) -> int:
     matched, mismatched = link.grounds()
     cursor = db.execute(
         """INSERT INTO session_link (aircraft_session_id, device_session_id, state, matched, mismatched,
-                                     candidate_count, offset_s, offset_records, time_relation)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                     candidate_count, offset_s, offset_records, time_relation, clock_relation)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (link.aircraft.session_id, link.device.session_id, link.state, _json(matched), _json(mismatched),
          link.candidate_count, link.offset_s, None if link.offset_records is None else _json(link.offset_records),
-         None if link.time_relation is None else _json(link.time_relation)),
+         None if link.time_relation is None else _json(link.time_relation),
+         None if link.relation is None else _json(link.relation.as_json())),
     )
     link.link_id = cursor.lastrowid
     return link.link_id
@@ -309,14 +310,16 @@ def add_assessments(db: sqlite3.Connection, run_id: int, assessments: list[Asses
     rows, evidence = [], []
     for number, a in enumerate(assessments):
         a.assessment_id = next_id + number
-        rows.append((a.assessment_id, run_id, a.session.session_id, a.rule_id, a.rule_version, "{}", a.status,
+        rows.append((a.assessment_id, run_id, a.session.session_id, a.rule_id, a.rule_version,
+                     _json(a.parameters), a.status,
                      a.rec.record_id, a.until.record_id, a.rec.line, utc_clock(a.rec) if a.rec.line == UTC else None,
                      a.rec.at, a.until.at, _json(a.missing), _json(a.limits), _json(a.detail)))
         evidence += [(a.assessment_id, seq, e.role, e.kind, None if e.event is None else e.event.event_id,
                       None if e.part is None else e.part.part_id,
                       None if e.interval is None else e.interval.interval_id,
                       None if e.series is None else e.series.series_id, e.rec.record_id, e.until.record_id, e.rec.at,
-                      e.until.at, None if e.detail is None else _json(e.detail))
+                      e.until.at, None if e.detail is None else _json(e.detail), e.bearing,
+                      None if e.link is None else e.link.link_id, e.shift_s, e.time_error_s)
                      for seq, e in enumerate(a.evidence)]
     db.executemany(
         """INSERT INTO assessment (assessment_id, analysis_run_id, session_id, rule_id, rule_version, parameters,
@@ -325,8 +328,9 @@ def add_assessments(db: sqlite3.Connection, run_id: int, assessments: list[Asses
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
     db.executemany(
         """INSERT INTO assessment_evidence (assessment_id, seq, role, kind, event_id, part_id, interval_id, series_id,
-                                            record_id, until_record_id, from_at, to_at, detail)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", evidence)
+                                            record_id, until_record_id, from_at, to_at, detail, bearing, link_id,
+                                            shift_s, time_error_s)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", evidence)
 
 
 def add_diagnostics(db: sqlite3.Connection, run_id: int, notes: list[tuple]) -> None:

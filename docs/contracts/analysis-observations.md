@@ -79,7 +79,7 @@ clock are two flows.
 | `from_at`, `to_at` | The span on the timeline. An instant has both equal |
 | `record_id`, `until_record_id` | The first and the last record of the item |
 | `reading` | `confirmed`: COMMON fixes the reading. `reference`: a codebook a plugin names gives it. `unknown`: the value is kept as stored |
-| `placed_by`, `link_id`, `shift_s`, `time_error_s` | `own_clock` with 0 and 0, or `link_offset`: an item of the device session of a linked pair, at its time plus the clock offset of the link. The error of an offset is not measured, so `time_error_s` is NULL there |
+| `placed_by`, `link_id`, `shift_s`, `time_error_s` | `own_clock` with 0 and 0, or `link_offset`: an item of the device session of a linked pair, at its time plus the clock offset of the link. `time_error_s` is the error of the measured clock relation of the pair (`session_link.clock_relation`, [analysis-assessments.md](analysis-assessments.md)) where it holds for the item, else NULL |
 | `clock` | The clock of the item's UTC time |
 | `detail` | A segment: number, points, `break_before`, `path_m`, `straight_m`, and the heights of the track's origin in it. A boundary: `session` start or end. A state with a common meaning: `semantic_key`. A control input stretch a definition was applied to: its samples and readings |
 
@@ -207,7 +207,7 @@ the number of rows and the first and the last record.
 This step makes no event: a reported distance, a `non_neutral` sample or a
 `semantic_key` is an observation. What the observations of a session establish
 together under a rule, and what they cannot, is step 10:
-[analysis-assessments.md](analysis-assessments.md) (issue #179, analysis schema 8).
+[analysis-assessments.md](analysis-assessments.md) (issues #179 and #196, analysis schema 9).
 
 ## Computed and reported values
 

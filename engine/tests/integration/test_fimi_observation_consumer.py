@@ -24,7 +24,7 @@ class FimiObservationConsumerTests(unittest.TestCase):
         self.assertEqual(result.status, "done")
         db = sqlite3.connect(destination)
         self.addCleanup(db.close)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(db.execute(

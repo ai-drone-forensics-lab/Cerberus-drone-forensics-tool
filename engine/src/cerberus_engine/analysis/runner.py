@@ -38,9 +38,10 @@ from .store import (add_assessments, add_axis_definitions, add_control_axes, add
                     add_record, add_session, add_state_intervals, add_warning_conditions, add_warning_intervals,
                     begin_run, finish_run, open_analysis_db, set_acquisition, set_members, set_relative)
 
-# 0.10.0: analysis DB schema 8 (assessments, #179); 0.9.0: schema 7 (common observations, #171); 0.8.0: schema 6
-# (state intervals, control axes, session flow, #167); 0.7.0: schema 5 (#140)
-ENGINE_VERSION = "0.10.0"
+# 0.11.0: analysis DB schema 9 (clock relation of a linked pair, assessments that weigh evidence, #196); 0.10.0:
+# schema 8 (assessments, #179); 0.9.0: schema 7 (common observations, #171); 0.8.0: schema 6 (state intervals,
+# control axes, session flow, #167); 0.7.0: schema 5 (#140)
+ENGINE_VERSION = "0.11.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
