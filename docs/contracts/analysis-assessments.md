@@ -1,6 +1,6 @@
 # Assessments: what the observations of a session establish together
 
-Issues #179, #181 and #196, analysis schema 9, step 10
+Issues #179, #181, #196 and #203, analysis schema 9, step 10
 (`engine/src/cerberus_engine/analysis/assess.py`). The steps before keep each
 observation by itself. An assessment puts those of one session together under one
 rule and says what they establish, or why the rule could not be applied. Under
@@ -212,8 +212,8 @@ session is made of a phase, and no `on_ground` value is filled in.
 
 ### `impact` (candidate, not_met or insufficient)
 
-Rule 3, issue #196. A peak of measured acceleration in the air, with another
-observation beside it and none against it, is a candidate for an impact.
+Rule 4, issues #196 and #203. A peak of measured acceleration in the air, with
+another observation beside it and none against it, is a candidate for an impact.
 
 **What is held against a threshold.** The norm of acceleration a sensor measured
 (`acceleration_norm`). A series counts when its reference is a `sensor` with
@@ -224,7 +224,7 @@ divided by standard gravity.
 | --- | --- | --- |
 | `acceleration_min_g` | 5.0 | A norm of this or more is a peak |
 | `standard_gravity_m_s2` | 9.80665 | One g, for a series in `m/s2` |
-| `window_s` | 5.0 | How far apart two observations of one occurrence may lie. The bound a state is taken to be held for (`STATE_GAP_S`) |
+| `window_s` | 5.0 | How far apart two observations of one occurrence may lie, and how long an episode may be. The bound a state is taken to be held for (`STATE_GAP_S`) |
 | `state_hold_s` | 5.0 | How long before the peak a state may have been last recorded |
 
 Why 5 g: an aircraft that holds its height reads 1 g, and one that holds it in a
@@ -236,24 +236,52 @@ of a case. It is not validated on flight data, and every row says so
 
 **No criterion.** `detail.no_criterion` names what decides nothing: a change of
 attitude (`no_attitude_in_the_contract`: the contract carries no attitude, and
-the COMMON columns have no frame the spec fixes) and a change of height
-(`no_validated_threshold`). The height series around the anchor is evidence with
-`bearing` `context`.
+the COMMON columns have no frame the spec fixes), a change of height
+(`no_validated_threshold`) and two sensors that differ (`sensor_disagreement`:
+`no_validated_criterion`). The height series around the anchor, and for the
+peaks of one sensor what each other verified sensor read around them
+(`other_sensor_around_peak`), are evidence with `bearing` `context`.
 
-**An episode.** The peaks of a session on one clock, each less than `window_s`
-after the one before. Each episode has a row in its session, from its first to
-its last peak (`detail.anchor` `acceleration_episode`, `detail.episode`).
+**A run and its episodes.** A run is the peaks of a session on one clock, each
+less than `window_s` after the one before. A sensor that keeps reading the
+threshold makes one run of a whole flight, so a run is not an occurrence and
+nothing is said of it as a whole. Issue #203: a run of 154 s was weighed as one
+episode, by the state before its first peak and the ground after its last.
+
+An episode is the peaks of a run in one reported state, no more than `window_s`
+before the last of them. A run is cut where what the streams that tell flight
+from ground report changes, and each part into stretches of `window_s` counted
+back from its last peak. What stands for and against is weighed at each episode
+(`detail.anchor` `acceleration_episode`, `detail.episode`; `detail.run` names
+its run), so nothing further apart than the window is put together.
 
 | Condition | Read from | |
 | --- | --- | --- |
-| In the air before the peak | What each stream of `on_ground`, `flight_state`, `flight_substate`, `flight_mode` and `flight_task` last reported at or before the first peak, no longer than `state_hold_s` before it and with no confirmed reset in between | `on_ground` 0, `flight.phase.takeoff` or `airborne` supports. `on_ground` 1, `flight.phase.landing`, `landed`, `ground` or `preflight`, or `flight.mode.auto_land` opposes (`detail.opposes`: `on_ground`, `landing_phase`, `preflight_phase`, `landing_mode`). A stream of a linked session is read where one interval holds the peak for every shift within the error |
-| Something beside the peak | `second_sensor`: a second sensor has a peak in the episode. `ground_contact_after_peak`: `on_ground` was 0 before the peak and is 1 within `window_s` after it. `records_end_after_peak`: the records of the session end within `window_s` after the last peak with no landing shown. `linked_records_end_after_peak`: those of a linked session do, for every shift within the error, and are not shown to end before the peak | One is enough. Without any: `detail.unmet` `observation_beside_the_peak` |
+| In the air before the peak | What each stream of `on_ground`, `flight_state`, `flight_substate`, `flight_mode` and `flight_task` last reported at or before the peaks of the episode, no longer than `state_hold_s` before and with no confirmed reset in between. A stream of a linked session is read at the first and at the last peak, where one interval holds the peak for every shift within the error | `on_ground` 0, `flight.phase.takeoff` or `airborne` supports. `on_ground` 1, `flight.phase.landing`, `landed`, `ground` or `preflight`, or `flight.mode.auto_land` opposes |
+| Something beside the peak | `second_sensor`: a second sensor has a peak in the episode. `ground_contact_after_peak`: `on_ground` was 0 before the peak and is 1 within `window_s` after the last peak, and it is told from a landing (below). `records_end_after_peak`: the records of the session end within `window_s` after the last peak with no landing shown. `linked_records_end_after_peak`: those of a linked session do, and after the last peak of the run as well, for every shift within the error | One of them |
+
+**The ground after a peak.** Every flight that lands ends on the ground, so
+`on_ground` changing to 1 stands beside a peak only where it is told from that.
+`detail.not_counted` names a contact that is not counted, with every reason:
+
+| `reasons` | |
+| --- | --- |
+| `landing_reported` | A stream reported a landing under way (`flight.phase.landing` or `flight.mode.auto_land`) at the peak or from the peak to the contact. Where it began after the peak the interval is evidence (`landing_before_ground_contact`) |
+| `peaks_sustained` | The run has gone on for longer than `window_s`. Peaks that go on until the aircraft is down end with the flight; they mark no moment before it |
+| `no_flight_phase_reported` | No stream reported a flight phase before the peak, so nothing would have reported a landing |
 
 | `status` | When |
 | --- | --- |
 | `candidate` | A peak, in the air before it, something beside it, nothing against it |
 | `not_met` | Something against it, or nothing beside it |
-| `insufficient` | `flight_state_before_peak`: no stream tells flight from ground before the peak. `clock_relation`: what would stand beside the peak is in a linked session that the clock relation does not place |
+| `insufficient` | `flight_state_before_peak`: no stream tells flight from ground before the peak. `clock_relation`: what would stand beside the peak is in a linked session that the clock relation does not place, or whose order with the peak it leaves open. `flight_phase_before_ground_contact`: all that follows the peak is a ground contact with the one reason `no_flight_phase_reported` |
+
+**Rows.** An episode that is a candidate has a row, from its first to its last
+peak: no more than `window_s`. Episodes of one part of a run that follow each
+other and read the same of the same sensors without being a candidate are
+written as one row; `detail.episode.episodes` says how many. A sensor that reads
+the threshold through a flight gives a few `not_met` rows and no occurrence, not
+a row for every five seconds.
 
 **The end of the records.** Where the records of a session end with no landing
 shown (the sessions `record_end.without_landing` is observed for, and those where
@@ -264,13 +292,18 @@ record of the session on its clock.
 
 | `status` | When |
 | --- | --- |
-| `candidate` | An episode of a linked session lies within `window_s` of the end for every shift within the error, the end is not shown to lie before it, and the session of the episode reports nothing against it |
-| `not_met` | A verified series, of the session or of a linked one, has values in the window before the end and none is a peak (`no_acceleration_peak_before_end`, `no_linked_acceleration_peak_before_end`) |
+| `candidate` | An episode of a linked session lies within `window_s` before the end and the peaks of its run are over by the end, both for every shift within the error, and the session of the episode reports nothing against it. An episode on the ground or at a landing is not the one the end stands beside while another is in the air |
+| `not_met` | Every such episode has something against it. Or a verified series, of the session or of a linked one, has values in the window before the end and none is a peak (`no_acceleration_peak_before_end`, `no_linked_acceleration_peak_before_end`). Or those of a linked one are peaks of a run that goes on after the end (`linked_peaks_go_on_after_end`): the end is not where its peaks stop |
 | `insufficient` | `measurement`: no acceleration series on the clock of the end. `verified_measurement`: none whose reference and basis are confirmed. `sample_in_window`: no value in the window before the end; a gap in the samples is not read as a fall. `clock_relation`: a linked session has a verified series and is not placed |
 
-A pair that is combined gives a row in each session. Both describe one
-occurrence, and each names the observation of the other session through
-`assessment_evidence.link_id`.
+**Rows and occurrences.** A pair that is combined gives a row in each session.
+Both describe one occurrence, and each names the observation of the other
+session through `assessment_evidence.link_id`. `detail.occurrence` of a candidate
+names the episode it is of: `session_id`, `first_record_id` and `last_record_id`
+(the records of its first and last peak). The two rows of a pair carry the same
+value. Occurrences are counted by it and not by rows, and a candidate is not an
+impact that happened (limit `a_row_is_not_an_occurrence`). Two candidates of one
+run (`detail.run`) may still be one event that lasted longer than the window.
 
 **Why a linked session is not combined** (`detail.cross_source`, `reason`):
 
@@ -280,13 +313,16 @@ occurrence, and each names the observation of the other session through
 | `clock_not_related` | The record lies on another clock than the relation holds for |
 | `outside_measured_span` | The record lies more than `window_s` outside the times the relation was measured over |
 | `time_error_exceeds_window` | The end lies inside the window for one shift within the error and outside for another |
+| `order_not_established` | The end lies after the last peak for one shift within the error and before it for another. An end that may lie before the peak stands beside nothing |
 | `time_error_spans_state_change` | The error reaches over a change of the state |
 | `outside_window` | The end lies outside the window for every shift. Nothing is missing; it is not beside the peak |
+| `end_before_last_peak` | The end lies before the last peak of the episode, or of the run it belongs to, for every shift: the peaks go on after it |
+| `not_in_the_air` | Under a row of the end of the records: an episode before the end was reported on the ground or at a landing, and another is the one the end stands beside |
 | `no_sample_in_window` | The linked series has no value in the window |
 
 | | |
 | --- | --- |
-| Does not say | That an impact happened, what the aircraft hit, why, or that it was damaged. One record with a high value alone, a record that ends alone, a missing landing phase or one `preflight` record is none. Limits: `candidate_not_confirmed`, `threshold_not_validated_on_flight_data`, `no_criterion_for_attitude_or_height`, `no_statement_on_cause_or_damage` |
+| Does not say | That an impact happened, what the aircraft hit, why, or that it was damaged. One record with a high value alone, a record that ends alone, a missing landing phase or one `preflight` record is none. Limits: `candidate_not_confirmed`, `threshold_not_validated_on_flight_data`, `no_criterion_for_attitude_or_height`, `no_statement_on_cause_or_damage`, `a_row_is_not_an_occurrence` |
 
 ## What is not read yet
 
@@ -295,13 +331,14 @@ occurrence, and each names the observation of the other session through
 | Attitude (`roll_deg`, `pitch_deg`, `yaw_deg`) | Not read. The contract has no attitude quantity, and the columns have a frame and a wrap-around that a rule would have to define first |
 | A validated threshold for a change of height | The height series is context of `impact` and decides nothing |
 | Validation of `acceleration_min_g` on flight data | `impact` stays a candidate with the limit `threshold_not_validated_on_flight_data` |
+| Whether a sensor reads the threshold without an impact (vibration, noise) | No criterion tells such a sensor from another. Its episodes are `not_met` while nothing stands beside them, and the ground after its sustained peaks is not counted; a second sensor in the same episode, or records that end after it, still make a candidate |
 | An identity of a target | `tracking.target_lost` cannot say that one target was found again |
 | The delay of a record the device makes by itself | The clock relation is that of the fixes the device received |
 | Linked sessions under the other rules | They read one session |
 
 ## Versions
 
-`analysis_run.rule_versions` names `assessment` (step 10, 0.3.0 with issue #196)
+`analysis_run.rule_versions` names `assessment` (step 10, 0.4.0 with issue #203; `impact` is rule 4)
 and `rule:<rule_id>` for each rule, and each row has its `rule_version`. A result made under another
 version of a rule is not taken for one made under this one. An analysis DB of
 schema 7 or 8 is migrated in place; rows of earlier runs keep their status, and
