@@ -43,6 +43,13 @@ recordings, each with its own hash and source identifiers.
 Reported height retains an unconfirmed datum. Named pitch/roll fields are
 shown in source angular units without asserting a physical body frame.
 RC neutrality means all four raw channels equal 512, without a deadband.
+Loader v15 also carries this raw-count comparison into `common.observations.v1`
+for revision-1 playback whose complete-file RC mode check establishes mode 1.
+Each axis uses range 0–1023, neutral band `[512,512]`, original field references
+and a file/profile/configuration-scoped definition. Values outside this range
+remain unknown in Analysis. Physical direction, hardware calibration/deadband,
+BOX stick neutrality and other RC configurations remain unconfirmed. Tracking
+codes remain hypotheses; this RC change does not promote them to target semantics.
 Interval ends denote last observations, not independently proved transition
 times. Phase codes keep their verified SDK labels. Auto-takeoff capability
 codes remain numeric and are not treated as evidence of impact. Collision cause, target identity, request

@@ -25,6 +25,8 @@ _MOBILE = frozenset(
     )
 )
 _BOX = "fimi.x8_se_2022_v2.aircraft.blackbox"
+_RC_PLAYBACK = frozenset(p for p in _MOBILE if p.rsplit(".", 1)[-1].startswith("playback"))
+_RAW_RC_RULE = "fimi.mobile.mode1.raw-neutral.v1"
 _MODES = {1: "normal", 2: "auto_takeoff", 3: "auto_land", 7: "return", 11: "follow"}
 _PHASES = {
     "ios": {1: "preflight", 2: "takeoff", 3: "airborne", 4: "landing", 5: "landed"},
@@ -325,12 +327,37 @@ def augment_quality(db, row, attrs, quality, *, primary_time=False, frame_height
                 },
                 "source_refs": [source(f)],
             }
-            diagnostic(
-                "rc_calibration_unconfirmed",
-                "Display centre and observed extrema do not establish hardware calibration.",
-                [source(f)],
-                axis=axis,
-            )
+            definition = envelope["control_axes"]["definitions"][axis]
+            if (row["profile_id"] in _RC_PLAYBACK
+                    and configuration == row["platform"] + "-mode1"
+                    and row["record_ref"]["structure"].get("record_structure") == "playback / 0B:02 / RC"
+                    and type(f["value"]) is int):
+                # This is the documented raw-count comparison used by the
+                # scenario report, not a physical stick deadband/calibration.
+                # Keep out-of-range values: the consumer marks them unknown.
+                basis = _basis(
+                    "source_layout_verified", rule=_RAW_RC_RULE,
+                    document="plugins/fimi_x8_se/IOS_SCENARIO_SEMANTICS.md",
+                    profile_id=row["profile_id"], profile_revision="1",
+                    configuration=configuration, field=name,
+                    interpretation="reported raw counts only; no hardware calibration or actor inference",
+                )
+                definition.update(minimum=0, maximum=1023, neutral_band=[512, 512])
+                definition["basis"].update(range=deepcopy(basis), neutral_band=deepcopy(basis))
+                definition["definition_id"] = sha256(
+                    (identity + "/" + _RAW_RC_RULE).encode()
+                ).hexdigest()
+                diagnostic(
+                    "rc_direction_unconfirmed",
+                    "Raw-count neutrality is defined; physical axis direction and hardware deadband are unconfirmed.",
+                    [source(f)], axis=axis,
+                )
+            else:
+                diagnostic(
+                    "rc_calibration_unconfirmed",
+                    "No reviewed raw-count neutrality rule for this profile/configuration.",
+                    [source(f)], axis=axis,
+                )
     updated = dict(quality)
     for column in ("flight_mode", "flight_state"):
         info = quality.get(column, {})

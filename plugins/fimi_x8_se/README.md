@@ -86,8 +86,12 @@ separate outputs. No verified FIMI cumulative-distance field is published as
 `travelled_distance`; `distance_from_home` must not be compared with path length
 as if it were cumulative distance.
 
-FIMI requires all four control axes but has no verified hardware range or neutral
-band, so the engine retains unknown samples with `unconfirmed` calibration.
+FIMI requires all four control axes. Revision-1 mobile playback with a verified
+mode-1 configuration publishes the documented raw-count range 0–1023 and exact
+neutral comparison `[512,512]` to the common consumer. This matches the scenario
+report's raw-count rule, with no hardware deadband, physical direction or actor
+inference. Out-of-range samples remain unknown. BOX sticks and unverified mobile
+configurations still retain unknown samples with `unconfirmed` calibration.
 Tracking codes retain their raw values and producer diagnostics. They establish
 neither physical target loss nor a crash.
 
