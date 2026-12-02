@@ -18,9 +18,17 @@ public static class AnalysisResultReader
         using var db = Open(path); using var query = db.CreateCommand();
         query.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt64(query.ExecuteScalar());
-        if (version is < 5 or > 8)
-            throw new InvalidDataException("지원하지 않는 Analysis DB입니다. 현재 UI는 Analysis 스키마 5~8을 지원합니다.");
-        var extensions = new Dictionary<string,string[]>();
+        if (version is < 5 or > 9)
+            throw new InvalidDataException("지원하지 않는 Analysis DB입니다. 현재 UI는 Analysis 스키마 5~9를 지원합니다.");
+        var extensions = new Dictionary<string,string[]>
+        {
+            ["analysis_run"]=["analysis_run_id","status","engine_version","common_db_sha256"],
+            ["norm_record"]=["record_id","analysis_run_id","source_record_id","source_type","session_id","utc_s","rel_s","rel_clock"],
+            ["flight_session"]=["session_id","analysis_run_id","source_type","model","start_utc_s","end_utc_s","rel_clock","rel_start_s","rel_end_s"],
+            ["event"]=["event_id","record_id","event_type","function_name","state_item","value","action_id"],
+            ["action"]=["action_id","session_id","execute_verdict","request_verdict","confirmed_facts","missing_links"],
+            ["session_link"]=["link_id","aircraft_session_id","device_session_id","state","offset_s","time_relation","matched","mismatched"]
+        };
         if(version>=6)
         {
             extensions["state_interval"]=["event_id","until_record_id","from_at","to_at","next_at","clock","records","ended_by"];
@@ -40,11 +48,17 @@ public static class AnalysisResultReader
             extensions["assessment"]=["assessment_id","analysis_run_id","session_id","rule_id","rule_version","status","record_id","until_record_id","from_at","to_at","timeline","clock","missing_requirements","limits","detail","parameters"];
             extensions["assessment_evidence"]=["assessment_id","seq","role","kind","record_id","until_record_id","from_at","to_at","detail"];
         }
+        if(version>=9)
+        {
+            extensions["session_link"] = [..extensions["session_link"], "clock_relation"];
+            extensions["assessment_evidence"] = [..extensions["assessment_evidence"], "bearing", "link_id", "shift_s", "time_error_s"];
+        }
         foreach(var (table,required) in extensions)
         {
             query.CommandText="PRAGMA table_info(\""+table+"\")";
             var columns=new HashSet<string>();using(var rows=query.ExecuteReader())while(rows.Read())columns.Add(rows.GetString(1));
-            if(required.Any(c=>!columns.Contains(c)))throw new InvalidDataException($"Analysis 스키마 {version}의 필수 테이블/열이 없습니다: {table}");
+            var missing=required.Where(c=>!columns.Contains(c)).ToArray();
+            if(missing.Length>0)throw new InvalidDataException($"Analysis 스키마 {version}의 필수 테이블/열이 없습니다: {table} ({string.Join(", ",missing)})");
         }
         foreach (var table in new[] { "analysis_run", "norm_record", "flight_session", "event", "action", "session_link" })
         {
