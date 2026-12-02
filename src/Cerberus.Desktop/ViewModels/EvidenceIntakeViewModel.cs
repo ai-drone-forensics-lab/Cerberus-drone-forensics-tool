@@ -25,13 +25,13 @@ public sealed class EvidenceSource(string key, string label) : ObservableObject
         get => path;
         set { if (Set(ref path, value)) { Changed(nameof(DisplayName)); Changed(nameof(HasPath)); } }
     }
-    public string DisplayName => Path is null ? "폴더 선택" : System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(Path)) is { Length: > 0 } name ? name : Path;
+    public string DisplayName => Path is null ? "증거 선택" : System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(Path)) is { Length: > 0 } name ? name : Path;
     public bool HasPath => Path is not null;
 }
 
 // A desktop-only selection snapshot; this is not an engine API contract.
 public sealed record EvidenceIntakeSelection(string Manufacturer, string Model,
-    IReadOnlyDictionary<string, string> SourceFolders, IReadOnlyList<string> FlightRecords, string WorkspaceParent, IReadOnlyDictionary<string,string>? DjiKeys = null, string? FlightRecordPlatform = null, string? AtomSdPath = null)
+    IReadOnlyDictionary<string, string> SourceFolders, IReadOnlyList<string> FlightRecords, string WorkspaceParent, IReadOnlyDictionary<string,string>? DjiKeys = null, string? FlightRecordPlatform = null, string? AtomSdPath = null, string WorkspaceName = "")
 {
     public IReadOnlyList<DesktopEvidenceInput> AdditionalInputs => Manufacturer=="Potensic" && Model=="ATOM 2" && AtomSdPath is {Length:>0}
         ? [new("aircraft-sd","aircraft",AtomSdPath,"SD card")] : [];
@@ -51,6 +51,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         Next = new(_ => Advance());
         Previous = new(_ => { Step = Math.Max(0, Step - 1); Notice = ""; });
         PickSource = new(p => ChooseFolder((EvidenceSource)p!));
+        PickEvidence = new(p => { var source = (EvidenceSource)p!; var path = dialogs.PickEvidence(source.Label + " 증거 선택"); if (path is not null) { source.Path = path; Notice = ""; UpdateSummary(); } });
         PickSourceFile = new(p => { var source=(EvidenceSource)p!;var path=dialogs.PickEvidenceFile(source.Label+" 증거 파일 선택");if(path is not null){source.Path=path;Notice="";UpdateSummary();} });
         RemoveSource = new(p => { ((EvidenceSource)p!).Path = null; UpdateSummary(); });
         PickWorkspace = new(_ => { var path = dialogs.PickFolder("작업 사본을 저장할 폴더 선택"); if (path is not null) WorkspacePath = path; });
@@ -68,11 +69,17 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
             var path = dialogs.PickDjiKeyFile(platform); if(path is null) return;
             if(platform == "android") AndroidKeyFile = path; else IosKeyFile = path;
         });
+        DownloadKeyTemplate = new(_ =>
+        {
+            var path = dialogs.PickKeyTemplateDestination(); if (path is null) return;
+            try { DjiKeyTemplate.Save(path); Notice = "TXT 양식을 저장했습니다. 작성 후 해당 플랫폼의 키/IV 메모로 등록하세요."; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice = "양식을 저장하지 못했습니다. 기존 파일과 다른 저장 경로를 선택하세요."; }
+        });
         Demo = new(_ => DemoRequested?.Invoke());
     }
 
     public ObservableCollection<ManufacturerOption> Manufacturers { get; } =
-    [new("HOVERAir", "X1 Pro"), new("DJI", "Neo", "Neo 2", "Mavic Air 2", "DJI Fly"), new("Potensic", "ATOM 2"), new("FIMI", "X8 SE")];
+    [new("HOVERAir", "X1 Pro"), new("DJI", "Neo", "Neo 2", "Mavic Air 2", "DJI Fly"), new("Potensic", "ATOM 2"), new("Xiaomi", "FIMI X8 SE V2")];
     public ObservableCollection<string> Models { get; } = ["기종 선택"];
     public EvidenceSource AtomSd { get; } = new("aircraft-sd","SD");
     public bool IsAtom => manufacturer?.Name=="Potensic" && SelectedModel=="ATOM 2";
@@ -91,7 +98,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public bool IsWorkspaceStep => Step == 2;
     public bool HasManufacturer => manufacturer is not null;
     public bool IsDji => manufacturer?.Name == "DJI";
-    public bool SupportsNewAnalysis => (manufacturer?.Name, SelectedModel) is ("HOVERAir", "X1 Pro") or ("Potensic", "ATOM 2") or ("FIMI", "X8 SE")
+    public bool SupportsNewAnalysis => (manufacturer?.Name, SelectedModel) is ("HOVERAir", "X1 Pro") or ("Potensic", "ATOM 2") or ("Xiaomi", "FIMI X8 SE V2")
         || IsDji && SelectedModel is "Neo" or "Neo 2" or "Mavic Air 2" or "DJI Fly";
     public const string UnsupportedNotice = "선택한 기종의 새 분석 연결을 지원하지 않습니다. 분석 결과 열기를 사용하세요.";
     public string SelectedModel { get => selectedModel; set { if (Set(ref selectedModel, value)) { if(!IsAtom)AtomSd.Path=null;Changed(nameof(IsAtom));UpdateSummary(); Notice = value != "기종 선택" && !SupportsNewAnalysis ? UnsupportedNotice : ""; } } }
@@ -110,6 +117,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public RelayCommand Next { get; }
     public RelayCommand Previous { get; }
     public RelayCommand PickSource { get; }
+    public RelayCommand PickEvidence { get; }
     public RelayCommand PickSourceFile { get; }
     public RelayCommand RemoveSource { get; }
     public RelayCommand PickWorkspace { get; }
@@ -120,7 +128,10 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
     public string FlightRecordPlatform { get => flightRecordPlatform; set { if(Set(ref flightRecordPlatform,value)) UpdateSummary(); } }
     public string[] FlightRecordPlatforms { get; } = ["플랫폼 선택", "Android", "iOS"];
     public RelayCommand PickDjiKeys { get; }
+    public RelayCommand DownloadKeyTemplate { get; }
     public RelayCommand Demo { get; }
+    private string workspaceName = "";
+    public string WorkspaceName { get => workspaceName; set { if (Set(ref workspaceName, value)) PreparedSelection = null; } }
 
     private void ChooseManufacturer(ManufacturerOption option)
     {
@@ -166,6 +177,9 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         }
         if (Step == 1) { Step = 2; Notice = ""; UpdateSummary(); return; }
         if (!Directory.Exists(WorkspacePath)) { Notice = "작업 사본을 저장할 폴더를 선택하세요."; return; }
+        if (!ValidWorkspaceName(WorkspaceName)) { Notice = "작업 폴더 이름에는 경로 구분자·특수문자·예약 이름을 사용할 수 없습니다."; return; }
+        if (WorkspaceName.Length > 0 && (Directory.Exists(Path.Combine(WorkspacePath, WorkspaceName)) || File.Exists(Path.Combine(WorkspacePath, WorkspaceName))))
+        { Notice = "같은 이름의 작업 폴더가 이미 있습니다. 다른 이름을 입력하세요."; return; }
         if (Sources.Concat(IsAtom?[AtomSd]:Array.Empty<EvidenceSource>()).Any(s => s.Path is not null && Overlaps(s.Path, WorkspacePath)))
         { Notice = "증거 폴더와 겹치지 않는 작업 폴더를 선택하세요."; return; }
         if (!SupportsNewAnalysis) { Step = 0; Notice = UnsupportedNotice; return; }
@@ -175,7 +189,7 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
             Sources.Where(s => s.HasPath).ToDictionary(s => s.Key, s => s.Path!),
             IsDji ? flightRecords.ToArray() : [], WorkspacePath,
             IsDji ? new Dictionary<string,string> { ["android"] = AndroidKeyFile, ["ios"] = IosKeyFile }.Where(p => p.Value.Length > 0).ToDictionary(p => p.Key,p => p.Value) : null,
-            IsDji && flightRecords.Length > 0 ? FlightRecordPlatform == "Android" ? "android" : "ios" : null, IsAtom?AtomSd.Path:null);
+            IsDji && flightRecords.Length > 0 ? FlightRecordPlatform == "Android" ? "android" : "ios" : null, IsAtom?AtomSd.Path:null, WorkspaceName);
         Notice = "등록 준비 완료 · 엔진 연결 대기";
         SelectionPrepared?.Invoke(PreparedSelection);
     }
@@ -184,5 +198,12 @@ public sealed class EvidenceIntakeViewModel : ObservableObject
         static string Canonical(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar;
         a = Canonical(a); b = Canonical(b);
         return a.StartsWith(b, StringComparison.OrdinalIgnoreCase) || b.StartsWith(a, StringComparison.OrdinalIgnoreCase);
+    }
+    public static bool ValidWorkspaceName(string value)
+    {
+        if (value.Length == 0) return true;
+        if (value.Length > 100 || value != value.Trim() || value.EndsWith('.') || value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || value.IndexOfAny(['#', '?', '%']) >= 0 || value is "." or "..") return false;
+        var stem = value.Split('.')[0].ToUpperInvariant();
+        return stem is not ("CON" or "PRN" or "AUX" or "NUL") && !(stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && stem[3] is >= '1' and <= '9');
     }
 }

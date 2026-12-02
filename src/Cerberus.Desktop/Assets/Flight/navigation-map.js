@@ -29,6 +29,8 @@
     </div>`;
     const stage = host.firstElementChild;
     const overlay = stage.querySelector('.fm-nav-overlay'), ctx = overlay.getContext('2d');
+    const routeCache = document.createElement('canvas');
+    let routeCacheKey = '';
     const status = stage.querySelector('.fm-map-status');
     const compass = stage.querySelector('.fm-compass');
     const startLabel=stage.querySelector('[data-route-start]'),endLabel=stage.querySelector('[data-route-end]'),currentLabel=stage.querySelector('.fm-current-label');
@@ -46,6 +48,10 @@
         ground:maplibregl.MercatorCoordinate.fromLngLat([lng, lat],0)};
     }));
     const all = points.flat(), first = all[0], last = all.at(-1);
+    overlay.dataset.cursorIcon='drone';
+    const bySample = new Map(all.map(point => [point.sample, point]));
+    const neighbors = new Map();
+    for (const segment of points) segment.forEach((point, index) => neighbors.set(point, {adjacent:segment[index+1]||segment[index-1],last:index===segment.length-1}));
     overlay.dataset.pointCount=all.length;overlay.dataset.segmentCount=segments.length;overlay.dataset.heightCount=all.filter(p=>p.sample.alt!=null).length;
     if(evidence){const gaps=all.filter(p=>['gap','missing','reset','time_reverse'].includes(p.sample.breakBefore)).length;overlay.dataset.gapCount=gaps;const note=document.createElement('span');note.style.cssText='position:absolute;left:18px;bottom:80px;font-size:10px;color:#667b8c;pointer-events:none';note.textContent=`관측 ${all.length}점 · ${segments.length}구간 · 끊김 ${gaps}곳`;note.title=['gap','missing','reset','time_reverse'].map(k=>k+': '+all.filter(p=>p.sample.breakBefore===k).length).join(' · ')+' · 구간 사이는 연결하지 않습니다. 고도 미상 점은 2D만 표시합니다.';stage.append(note);}
     const knownHeights=all.filter(p=>p.sample.alt!=null);
@@ -106,7 +112,7 @@
       position(endLabel,last,14,13,whiteGlass?95:40,whiteGlass?43:25);
       position(peakLabel,peak,14,whiteGlass?-52:-32,whiteGlass?100:56,whiteGlass?43:25);
       position(resumeLabel,resume,14,14,whiteGlass?100:70,whiteGlass?43:25);
-      const selected=all.find(point=>point.sample===current);
+      const selected=bySample.get(current);
       if(!selected||milestones.includes(selected)){currentLabel.hidden=true;return;}
       currentLabel.querySelector('time').textContent=clock(selected.sample.sec);
       currentLabel.querySelector('span').textContent=`${selected.sample.alt==null?'고도 미상':Number(selected.alt.toFixed(2))+' m'}`;
@@ -122,6 +128,9 @@
       }
       ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
       ctx.lineCap='round';ctx.lineJoin='round';
+      const cacheKey = [width,height,dpr,mode,groundEnabled,...matrix].join(',');
+      if (routeCacheKey === cacheKey) ctx.drawImage(routeCache,0,0,width,height);
+      else {
       if(mode==='3d'&&groundEnabled){
         if(!dark&&!whiteGlass)points.forEach(segment=>path(segment,true,palette.ground,.6,[2,5]));
         heightPoints.forEach(p=>{const a=project(p.ground),b=project(p.world);if(!a||!b)return;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.strokeStyle=palette.height;ctx.lineWidth=.55;ctx.stroke();});
@@ -131,19 +140,23 @@
       hits=all.map(point=>({point,p:project(mode==='top'||point.sample.alt==null?point.ground:point.world)})).filter(hit=>hit.p);
       if(evidence)hits.forEach(hit=>dot(hit.p,1,false));
       milestones.forEach(point=>{const p=project(mode==='top'?point.ground:point.world);if(p)dot(p,2.6,point===first);});
+      if(!dark&&!whiteGlass){label(first,'이륙',-20,-35);label(last,'착륙',18,36);label(peak,'최고점',20,-36);if(resume)label(resume,'기록 재개',20,27);}
+      routeCache.width=overlay.width;routeCache.height=overlay.height;routeCache.getContext('2d').drawImage(overlay,0,0);routeCacheKey=cacheKey;
+      }
       if(dark||whiteGlass)updateCallouts();
-      else {label(first,'이륙',-20,-35);label(last,'착륙',18,36);label(peak,'최고점',20,-36);if(resume)label(resume,'기록 재개',20,27);}
       if(current){
-        const point=all.find(p=>p.sample===current),p=point&&project(mode==='top'||point.sample.alt==null?point.ground:point.world);
+        const point=bySample.get(current),p=point&&project(mode==='top'||point.sample.alt==null?point.ground:point.world);
         if(p){
           const ground=project(point.ground);
           if(mode==='3d'&&groundEnabled&&point.alt>0&&ground&&!heightPoints.includes(point)){ctx.beginPath();ctx.moveTo(...ground);ctx.lineTo(...p);ctx.strokeStyle=palette.height;ctx.lineWidth=.55;ctx.setLineDash(dark||whiteGlass?[]:[2,4]);ctx.stroke();ctx.setLineDash([]);}
           ctx.beginPath();ctx.arc(...p,8,0,Math.PI*2);ctx.fillStyle=palette.cursorFill;ctx.fill();
           ctx.beginPath();ctx.arc(...p,8,0,Math.PI*2);ctx.strokeStyle=palette.cursorRing;ctx.lineWidth=.5;ctx.stroke();
-          const segment=points.find(segment=>segment.includes(point)),index=segment.indexOf(point);
-          const adjacent=segment[index+1]||segment[index-1],q=adjacent?project(mode==='top'?adjacent.ground:adjacent.world):null;
-          const direction=q?Math.atan2((q[1]-p[1])*(index===segment.length-1?-1:1),(q[0]-p[0])*(index===segment.length-1?-1:1))+Math.PI/2:0;
-          ctx.save();ctx.translate(...p);ctx.rotate(direction);ctx.beginPath();ctx.moveTo(0,-5.5);ctx.lineTo(3.5,4);ctx.lineTo(0,2);ctx.lineTo(-3.5,4);ctx.closePath();ctx.fillStyle=palette.cursor;if(dark||whiteGlass){ctx.shadowColor=whiteGlass?'#83a5d150':'#81aaff66';ctx.shadowBlur=whiteGlass?4:7;}ctx.fill();ctx.restore();
+          const neighbor=neighbors.get(point),adjacent=neighbor?.adjacent,q=adjacent?project(mode==='top'?adjacent.ground:adjacent.world):null;
+          const direction=q?Math.atan2((q[1]-p[1])*(neighbor.last?-1:1),(q[0]-p[0])*(neighbor.last?-1:1))+Math.PI/2:0;
+          ctx.save();ctx.translate(...p);ctx.rotate(direction);ctx.strokeStyle=palette.cursor;ctx.fillStyle=palette.cursor;ctx.lineWidth=1.2;
+          ctx.beginPath();ctx.moveTo(-5,-5);ctx.lineTo(5,5);ctx.moveTo(5,-5);ctx.lineTo(-5,5);ctx.stroke();
+          for(const x of [-5,5])for(const y of [-5,5]){ctx.beginPath();ctx.arc(x,y,2.7,0,Math.PI*2);ctx.stroke();}
+          ctx.fillRect(-2,-3,4,6);ctx.beginPath();ctx.arc(0,-4.5,1,0,Math.PI*2);ctx.fill();ctx.restore();
           if(!dark&&!whiteGlass&&!milestones.includes(point))label(point,'선택 시점',18,-35);
         }
       }
@@ -156,7 +169,7 @@
     } catch { fail(); return {cursor(){},view(){},adjust(){},labels(){},ground(){},remove(){}}; }
     map.addControl(new maplibregl.AttributionControl({compact:true}),whiteGlass?'bottom-right':'top-left');
     map.dragPan.disable();map.dragRotate.disable();map.doubleClickZoom.disable();
-    const canvas=map.getCanvas();canvas.setAttribute('aria-label','비행 지도. 왼쪽 드래그로 회전, 휠 버튼 드래그로 이동, 휠 스크롤로 확대·축소, 궤적 점을 누르면 기록을 표시합니다.');
+    const canvas=map.getCanvas();canvas.setAttribute('aria-label','비행 지도. 왼쪽 또는 휠 버튼 드래그로 이동, Shift와 왼쪽 드래그로 회전, 휠 스크롤로 확대·축소, 궤적 점을 누르면 기록을 표시합니다.');
     loadingTimeout=setTimeout(()=>{if(!loaded&&!disposed)fail();},6000);
     map.on('load',()=>{
       if(disposed)return;
@@ -225,18 +238,18 @@
     };
     canvas.addEventListener('pointerdown',event=>{
       if(event.button!==0&&event.button!==1)return;
-      drag={button:event.button,x:event.clientX,y:event.clientY,lastX:event.clientX,lastY:event.clientY,bearing:map.getBearing(),pitch:map.getPitch(),moved:false};
+      drag={button:event.button,rotate:event.shiftKey&&event.button===0&&mode==='3d',x:event.clientX,y:event.clientY,lastX:event.clientX,lastY:event.clientY,bearing:map.getBearing(),pitch:map.getPitch(),moved:false};
       if(event.button===1){event.preventDefault();canvas.style.cursor='grabbing';}
-      if(mode==='3d'||event.button===1)canvas.setPointerCapture(event.pointerId);
+      canvas.setPointerCapture(event.pointerId);
     });
     canvas.addEventListener('pointermove',event=>{
       if(!drag)return;const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
       if(Math.hypot(dx,dy)>4)drag.moved=true;
-      if(drag.button===1){
+      if(!drag.rotate&&drag.moved){
         event.preventDefault();
         map.panBy([drag.lastX-event.clientX,drag.lastY-event.clientY],{duration:0});
         drag.lastX=event.clientX;drag.lastY=event.clientY;
-      }else if(mode==='3d'&&drag.moved)map.jumpTo({bearing:drag.bearing+dx*.3,pitch:clamp(drag.pitch-dy*.22,12,75)});
+      }else if(drag.rotate&&drag.moved)map.jumpTo({bearing:drag.bearing+dx*.3,pitch:clamp(drag.pitch-dy*.22,12,75)});
     });
     canvas.addEventListener('pointerup',event=>{
       if(drag?.button===0&&!drag.moved){const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
@@ -255,7 +268,7 @@
     const fontReady=()=>{if(!disposed)paint();};document.fonts?.ready.then(fontReady);
     return {
       cursor(sample){current=sample;paint();},
-      view(next){mode=next==='top'?'top':'3d';if(mode==='top')map.dragPan.enable();else map.dragPan.disable();fit();},
+      view(next){mode=next==='top'?'top':'3d';fit();},
       adjust(action){if(action==='fit')fit();else map.zoomTo(map.getZoom()+(action==='in'?.5:-.5),{duration:250});},
       labels(enabled){labelsEnabled=enabled;if(loaded)map.getStyle().layers.filter(layer=>layer.type==='symbol'&&eligibleMapLabel(layer)).forEach(layer=>map.setLayoutProperty(layer.id,'visibility',enabled?'visible':'none'));},
       ground(enabled){groundEnabled=enabled;paint();},

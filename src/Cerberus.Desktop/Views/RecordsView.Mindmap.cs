@@ -90,26 +90,38 @@ public partial class RecordsView
         }
         for(var i=0;i<3;i++)
         {
-            var source=sourceNames[i]; var rows=behaviors[source]; var pending=links.Any(l=>l.Source==source&&l.State!="linked");
-            Node(sourceNodes[i],source,contexts[source].Count>0?"value":"empty",rows,"선택/연결 확정 비행: "+string.Join(" / ",contexts[source].Select(id=>data.Session(id)?.Label))+"\n대표 관측 최대 18개. 선택 행동의 인과 근거와 별도입니다."); Wire("act",sourceNodes[i]);
+            var source=sourceNames[i]; var rows=behaviors[source]; var sourceLinks=links.Where(l=>l.Source==source).ToArray();
+            var connection = BehaviorPresentation.ConnectionDetail(sourceLinks);
+            Node(sourceNodes[i],source,contexts[source].Count>0?"value":"empty",rows,"선택/연결 확정 비행: "+string.Join(" / ",contexts[source].Select(id=>data.Session(id)?.Label))+"\n"+connection+"\n대표 관측 최대 18개. 선택 행동의 인과 근거와 별도입니다."); Wire("act",sourceNodes[i]);
             var groups=rows.GroupBy(Human).ToArray(); var slots=leafIds[i];
             for(var j=0;j<slots.Length;j++)
             {
-                var sample=j<groups.Length?groups[j].ToArray():Array.Empty<CaseRecord>(); var label=j<groups.Length?groups[j].Key:j==0?(contexts[source].Count>0?"행위 관측 없음":pending?"비행 연결 보류":"같은 비행 연결 없음"):"관측 없음";
+                var sample=j<groups.Length?groups[j].ToArray():Array.Empty<CaseRecord>(); var label=j<groups.Length?groups[j].Key:j==0?(contexts[source].Count>0?"행위 관측 없음":BehaviorPresentation.ConnectionLabel(false,sourceLinks)):"관측 없음";
                 if(j==slots.Length-1&&groups.Length>slots.Length){sample=groups.Skip(j).SelectMany(g=>g).ToArray();label=$"+{groups.Length-j}개 관측";}
-                Node(slots[j],label,sample.Length>0?"value":"empty",sample,"실제 상태/절차/경고 관측 · 물리적 실행 확정과 별개");Wire(sourceNodes[i],slots[j]);
+                Node(slots[j],label,sample.Length>0?"value":"empty",sample,connection+"\n실제 상태/절차/경고 관측 · 물리적 실행 확정과 별개");Wire(sourceNodes[i],slots[j]);
             }
         }
         var phases=new[]{("request","요청","rq",465.0,448.0,210.0),("receive","응답","ac",465.0,490.0,210.0),("execute","실행","exec",855.0,448.0,140.0),("state_change","상태 변화","state",855.0,490.0,140.0)};
         foreach(var (phase,label,id,x,y,width) in phases)
         {
             var entries=observations.Where(o=>o.Phase==phase).ToArray(); var sources=string.Join(" / ",entries.Select(o=>o.Record.Source).Distinct());
+            if (phase == "execute")
+            {
+                var support = observations.Where(o => o.Phase == "execute" || o.Phase == "state_change" && o.Accepted).ToArray();
+                Node(id, BehaviorPresentation.ExecutionLabel(action), action?.Execute is "user_request" or "aircraft_internal" ? "shared" : "weak",
+                    support.Select(o => o.Record).DistinctBy(r => r.Id).ToArray(), BehaviorPresentation.ExecutionDetail(action, observations)
+                    + "\n" + string.Join("\n", support.Select(o => o.Record.Source+" · "+o.Record.Time+" UTC · "+(o.Accepted?"근거 채택":"연결 보류")+" · "+o.Basis)), x:x,y:y,width:width);
+                continue;
+            }
             Node(id,label+" · "+(entries.Length==0?"근거 없음":(id is "rq" or "ac"?sources+" · ":"")+entries.Length+"건"),entries.Length==0?"empty":entries.Any(e=>!e.Accepted)?"weak":"shared",entries.Select(e=>e.Record).ToArray(),string.Join("\n",entries.Select(e=>e.Record.Source+" · "+e.Record.Time+" UTC · "+(e.Accepted?"근거 채택":"연결 보류")+" · "+e.Basis))+"\n실제 요청/응답/실행/상태 기록이며, 인과 채택 여부는 엔진 판정을 유지합니다.",x:x,y:y,width:width);
         }
         Wire("req","rq"); Wire("req","ac");
         if(observations.Any(o=>o.Phase=="request")&&observations.Any(o=>o.Phase=="receive")) Match("rq","ac",action?.LinkState=="linked"?"요청·응답 근거":"요청·응답 · 연결 보류",action?.LinkState!="linked",right:790,noteY:513);
         foreach(var (phase,id) in new[]{("execute","exec"),("state_change","state")})
             if(observations.Any(o=>o.Phase=="request")&&observations.Any(o=>o.Phase==phase)) Wire("rq",id,observations.Any(o=>o.Phase==phase&&!o.Accepted));
+        if (!observations.Any(o => o.Phase == "execute") && observations.Any(o => o.Phase == "request")
+            && observations.Any(o => o.Phase == "state_change" && o.Accepted) && action?.Execute == "user_request")
+            Wire("rq", "exec", action.LinkState != "linked");
         var mediaNodes=new[]{"p1","p2","p3"};
         for(var i=0;i<3;i++)
         {

@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../Cerberus.EngineClient/Cerberus.EngineClient.csproj" />
     <Resource Include="Assets\**\*.png;Assets\Fonts\*.otf" />
+    <EmbeddedResource Include="Assets\Templates\FlightRecord_key_iv.txt" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
     <Content Include="Assets\Maps\**\*;Assets\Fonts\*.otf" CopyToOutputDirectory="PreserveNewest" />

@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly RecordsView timeline, relations;
     private readonly FlightView flight;
     private string currentPage = "dashboard";
+    private int navigationVersion;
     private readonly IDesktopEngine engine;
     private CancellationTokenSource? analysisCancellation;
     public Task? CurrentAnalysisTask { get; private set; }
@@ -59,11 +60,11 @@ public partial class MainWindow : Window
         Dashboard.SelectedFlightChanged += id => dashboard.SelectFlight(id);
         flight.SessionSelected += id => { dashboard.SelectFlight(id); _ = Dashboard.RefreshGallery(); };
         timeline.OriginalRequested += OpenOriginal; relations.OriginalRequested += OpenOriginal; flight.OriginalRequested += OpenOriginal;
-        relations.TimelineRequested += record => { _ = Navigate("timeline"); timeline.SelectSession(record.SessionId); timeline.ShowRecord(record); };
-        flight.RecordRequested += id =>
+        relations.TimelineRequested += async record => { await Navigate("timeline"); timeline.FocusRecord(record); };
+        flight.RecordRequested += async id =>
         {
             var record = workspace.Presentation is { } data ? long.TryParse(id.TrimStart('E'), out var eventId) ? data.Event(eventId) : null : workspace.IsDemo ? CaseFixture.Current.Records.FirstOrDefault(r => r.Id == id) : null;
-            if (record is not null) { _ = Navigate("timeline"); timeline.SelectSession(record.SessionId); timeline.ShowRecord(record); }
+            if (record is not null) { await Navigate("timeline"); timeline.FocusRecord(record); }
         };
         Closed += (_, _) => { analysisCancellation?.Cancel(); files.Deactivate(); Dashboard.Dispose(); flight.Dispose(); };
         Loaded += (_, _) =>
@@ -94,6 +95,7 @@ public partial class MainWindow : Window
     public async Task OpenResultAsync(string path)
     {
         if (analysisCancellation is not null) return;
+        ResultError.Visibility = Visibility.Collapsed;
         if (Directory.Exists(path))
         {
             var desktop = Path.Combine(path, "desktop-result.json");
@@ -136,7 +138,7 @@ public partial class MainWindow : Window
                 await Navigate(arguments[pageIndex + 1]);
             WindowState = WindowState.Normal; Show(); Activate();
         }
-        catch (Exception ex) { progress.Fail("외부 분석 결과를 열지 못했습니다.", ex.ToString()); }
+        catch (Exception ex) { ShowResultError(ex); }
     }
     private async Task OpenCompletedResult(string manifest)
     {
@@ -162,8 +164,17 @@ public partial class MainWindow : Window
             workspace.Configure(false, selection, sessions.Browser); workspace.Presentation = sessions;if(preparationWarning is not null)workspace.ReportWarning(preparationWarning);dashboard.ShowResult(selection, result, sessions, fileCounts); ResetViews();
             progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
         }
-        catch (Exception ex) { progress.Fail("분석 결과를 열지 못했습니다.", ex.ToString()); }
+        catch (Exception ex) { ShowResultError(ex); }
     }
+    private void ShowResultError(Exception error)
+    {
+        ProgressHost.Visibility = Visibility.Collapsed;
+        DemoArrow.Visibility = Dashboard.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        ResultErrorText.Text = "선택한 파일을 분석 결과로 열 수 없습니다. 완료된 Analysis DB 또는 결과 폴더를 선택하세요.";
+        ResultErrorText.ToolTip = error.Message;
+        ResultError.Visibility = Visibility.Visible;
+    }
+    private void CloseResultError(object sender, RoutedEventArgs e) => ResultError.Visibility = Visibility.Collapsed;
     public async Task StartAnalysis(EvidenceIntakeSelection selection)
     {
         if (analysisCancellation is not null) return;
@@ -179,7 +190,11 @@ public partial class MainWindow : Window
         try
         {
             progress.Report(AnalysisStage.Detection, "엔진 시작 · 입력 검증");
-            var directory = Path.Combine(selection.WorkspaceParent, "CERBERUS_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8], "case");
+            if (!EvidenceIntakeViewModel.ValidWorkspaceName(selection.WorkspaceName)) throw new InvalidDataException("작업 폴더 이름을 확인하세요.");
+            var name = selection.WorkspaceName.Length > 0 ? selection.WorkspaceName : "CERBERUS_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N")[..8];
+            var root = Path.Combine(selection.WorkspaceParent, name);
+            if (Directory.Exists(root) || File.Exists(root)) throw new IOException("같은 이름의 작업 폴더가 이미 있습니다.");
+            var directory = Path.Combine(root, "case");
             var result = await engine.RunAsync(new(selection.Manufacturer, selection.Model, selection.SourceFolders, selection.FlightRecords, directory, selection.DjiKeys, selection.FlightRecordPlatform, selection.AdditionalInputs), reports, cancellation.Token);
             var sessions = await Task.Run(() => { AnalysisResultReader.Validate(result); var data = new CasePresentation(result) { Browser=EvidenceBrowserIndex.Load(result) }; data.ConfigureOrigins(selection.SourcePaths, []); data.LoadFlights(); return data; }, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
@@ -205,13 +220,21 @@ public partial class MainWindow : Window
     { await Navigate("files"); await files.OpenPath(path, locator); }
     private async Task Navigate(string page, string flightId = "flight-evidence-01")
     {
-        if (currentPage == "flight" && page != "flight") await flight.Deactivate();
-        if (currentPage == "files" && page != "files") files.Deactivate();
+        var version = ++navigationVersion;
+        var previousPage = currentPage;
         currentPage = page;
+        if (previousPage == "flight" && page != "flight") await flight.Deactivate();
+        if (version != navigationVersion) return;
+        if (previousPage == "files" && page != "files") files.Deactivate();
         UIElement? content = page switch { "files" => files, "timeline" => timeline, "analysis" => relations, "flight" => flight, _ => null };
         Dashboard.SetPage(content, page);
         Title = "CERBERUS · " + (page switch { "files" => "파일 탐색기", "timeline" => "사건 타임라인", "analysis" => "기록 연결도", "flight" => "비행 궤적", _ => "사건 대시보드" });
-        if (page == "flight") { var id = dashboard.HasResults && flightId == "flight-evidence-01" ? dashboard.SelectedFlight?.Id ?? "" : flightId; await flight.Open(id, workspace.IsDemo, workspace.Presentation); }
+        if (page == "flight")
+        {
+            var data = dashboard.Presentation ?? workspace.Presentation;
+            var id = data is not null && flightId == "flight-evidence-01" ? dashboard.SelectedFlight?.Id ?? "" : flightId;
+            await flight.Open(id, dashboard.IsDemo, data);
+        }
     }
     private void LayoutChanged(object sender, SizeChangedEventArgs e) =>
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(AlignBackdrop));

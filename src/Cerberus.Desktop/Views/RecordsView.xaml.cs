@@ -94,14 +94,14 @@ public partial class RecordsView : UserControl
         }
         foreach (var card in groups)
         {
-            var content = new StackPanel(); var header = Button(card.Title, (_, _) => ShowRecord(card.Main)); header.FontWeight = FontWeights.Bold; header.FontSize = 14; header.Margin = new Thickness(0, 0, 0, 9); content.Children.Add(header);
+            var content = new StackPanel(); var header = Text(card.Title, 14); header.FontWeight = FontWeights.Bold; header.Margin = new Thickness(5, 5, 5, 14); content.Children.Add(header);
             foreach (var row in card.Rows)
             {
-                var button = Button("", (_, _) => ShowRecord(row)); button.BorderThickness = new Thickness(0); button.Background = Brushes.Transparent; button.Padding = new Thickness(0, 4, 0, 4); button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                var button = Button("", (_, _) => ShowRecord(row)); button.Tag = row.Id; button.BorderThickness = new Thickness(0); button.Background = Brushes.Transparent; button.Padding = new Thickness(0, 4, 0, 4); button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 var line = new Grid { Width = 246 }; line.ColumnDefinitions.Add(new() { Width = new GridLength(multipleDates ? 100 : 64) }); line.ColumnDefinitions.Add(new());
                 var time = Text(TimeLabel(row, workspace.Presentation is not null && row.UtcSeconds is not null), 11); time.ToolTip = row.Time; line.Children.Add(time); var detail = new StackPanel(); detail.Children.Add(new TextBlock { Text = row.Title, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = row.Title, MaxWidth = multipleDates ? 140 : 172 }); detail.Children.Add(Text(row.Source, 9, "#8397A4")); Grid.SetColumn(detail, 1); line.Children.Add(detail); button.Content = line; content.Children.Add(button);
             }
-            var panel = new Border { Width = 276, Padding = new Thickness(14), CornerRadius = new CornerRadius(16), Background = Brush("#D6F2F7FA"), BorderBrush = Brushes.White, BorderThickness = new Thickness(1), Child = content };
+            var panel = new Border { Width = 276, Padding = new Thickness(14), CornerRadius = new CornerRadius(16), Background = Brush("#E6DDE7EE"), BorderBrush = Brush("#A6B5C4CF"), BorderThickness = new Thickness(1), Child = content };
             panel.Measure(new Size(276, double.PositiveInfinity)); var height = Math.Max(130, panel.DesiredSize.Height); panel.Height = height;
             WCanvas.SetLeft(panel, card.Left); WCanvas.SetTop(panel, card.Upper ? 254 - height : 322); Canvas.Children.Add(panel);
             var x = X(card.Main); var center = card.Left + 138; var turn = card.Upper ? 270 : 306; var target = card.Upper ? 254 : 322;
@@ -167,21 +167,35 @@ public partial class RecordsView : UserControl
         var records = connection.GetProperty("ids").EnumerateArray().Select(v => CaseFixture.Current.Records.FirstOrDefault(r => r.Id == v.GetString())).OfType<CaseRecord>().ToArray();
         ShowDetail(connection.GetProperty("value").GetString()!, connection.GetProperty("category").GetString()!, connection.GetProperty("verdict").GetString()!, records, connection.GetProperty("limit").GetString()!);
     }
+    public void FocusRecord(CaseRecord record)
+    {
+        if (workspace.Presentation is not { } data) return;
+        SelectSession(record.SessionId); ResetEngineSelection(); Source.SelectedIndex = 0;
+        var facts = data.TimelineFacts.Where(f => f.Evidence.Any(e => !e.Position && e.Id.ToString() == record.Id.TrimStart('E'))).ToArray();
+        if (facts.Length == 0) { Count.Text = "이 기록은 사건 요약 대상이 아닙니다. 관측·사건 근거에서 확인하세요."; return; }
+        var session = data.Session(SelectedSession);
+        var stories = TimelineNarrative.Stories(data, SelectedSession, session?.Start, session?.End is { } end ? end + .001 : null, null);
+        var index = Array.FindIndex(stories, s => s.Facts.Any(f => facts.Contains(f)));
+        eventPage = Math.Max(0, index / 6); DrawEngineTimeline();
+        foreach (var panel in Canvas.Children.OfType<Border>())
+            if (panel.Child is StackPanel stack && stack.Children.OfType<Button>().Any(b => b.Tag is string id && timelineFacts.TryGetValue(id, out var shown) && facts.Contains(shown)))
+                panel.BorderBrush = Brush("#8A7042");
+    }
     private void ShowDetail(string title, string category, string verdict, CaseRecord[] records, string limit)
     {
         var dialog = new Window { Owner = Window.GetWindow(this), Title = title, Width = 660, MaxHeight = SystemParameters.WorkArea.Height * .82, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, WindowStyle = WindowStyle.None, AllowsTransparency = true, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent, FontFamily = (FontFamily)FindResource("BodyFont"), Foreground = Brush("#405866") };
         var content = new StackPanel { Margin = new Thickness(26) };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         var close = Button("×", (_, _) => dialog.Close()); close.FontSize = 22; close.Padding = new Thickness(5, 0, 5, 0); DockPanel.SetDock(close, Dock.Right); header.Children.Add(close);
-        var heading = Text(title, 21); heading.FontWeight = FontWeights.SemiBold; header.Children.Add(heading); content.Children.Add(header); content.Children.Add(Text(category, 11, "#8095A3"));
+        var heading = Text(title, 21); heading.FontWeight = FontWeights.SemiBold; header.Children.Add(heading); content.Children.Add(Text(category, 11, "#8095A3"));
         header.MouseLeftButtonDown += (_, _) => dialog.DragMove();
         dialog.PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) dialog.Close(); };
         if (verdict.Length > 0) content.Children.Add(new TextBlock { Text = verdict, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 16, 0, 10), FontSize = 12 });
         foreach (var record in records)
         {
-            content.Children.Add(new TextBlock { Text = record.Source + " · " + record.Title + "   " + record.Time, FontWeight = FontWeights.Bold, FontSize = 12, Margin = new Thickness(0, 18, 0, 8) });
-            content.Children.Add(Text(record.Path + "\n" + record.Locator, 11, "#79909F"));
-            var excerpt = new TextBox { Text = record.Raw, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontFamily = (FontFamily)FindResource("BodyFont"), FontSize = 12, Padding = new Thickness(14), Margin = new Thickness(0, 10, 0, 10), Background = Brush("#90FFFFFF"), BorderThickness = new Thickness(0) };
+            content.Children.Add(new TextBlock { Text = record.Source + " · " + record.Title + "   " + record.Time, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.Bold, FontSize = 12, Margin = new Thickness(0, 18, 0, 8) });
+            content.Children.Add(new TextBlock { Text = record.Path + "\n" + record.Locator, TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = Brush("#79909F") });
+            var excerpt = EvidenceExcerpt.Create(record.Raw, (FontFamily)FindResource("BodyFont"));
             if (graph) content.Children.Add(new Expander { Header = "기록 발췌 펼치기", Content = excerpt, Margin = new Thickness(0, 8, 0, 8) }); else content.Children.Add(excerpt);
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var original = Button("원문 보기", (_, _) => { dialog.Close(); OriginalRequested?.Invoke(record.Path, record.Locator); }); original.IsEnabled = record.Path.Length > 0 && record.CanOpenOriginal; original.ToolTip = !original.IsEnabled ? "이 기록의 Evidence DB와 실제 파일 경로 연결이 필요합니다. external-analysis.json의 evidenceLinks/sourceFolders를 확인하세요." : record.Path; actions.Children.Add(original);
@@ -189,7 +203,9 @@ public partial class RecordsView : UserControl
             content.Children.Add(actions);
         }
         if (limit.Length > 0) content.Children.Add(new Expander { Header = "판단 범위", Content = Text(limit, 11), Margin = new Thickness(0, 15, 0, 0) });
-        dialog.Content = new Border { CornerRadius = new CornerRadius(18), BorderBrush = Brushes.White, BorderThickness = new Thickness(1), Background = Brush("#EDF2F7F9"), Child = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
+        var layout = new DockPanel(); header.Margin = new Thickness(26, 20, 26, 0); DockPanel.SetDock(header, Dock.Top); layout.Children.Add(header);
+        layout.Children.Add(new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        dialog.Content = new Border { CornerRadius = new CornerRadius(18), BorderBrush = Brushes.White, BorderThickness = new Thickness(1), Background = Brush("#EDF2F7F9"), Child = layout };
         var ownerContent = dialog.Owner?.Content as UIElement; var previousEffect = ownerContent?.Effect;
         if (ownerContent is not null) ownerContent.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 4 };
         try { dialog.ShowDialog(); } finally { if (ownerContent is not null) ownerContent.Effect = previousEffect; }

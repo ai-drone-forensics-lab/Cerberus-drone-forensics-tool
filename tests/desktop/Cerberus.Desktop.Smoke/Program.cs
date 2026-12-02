@@ -18,6 +18,12 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--verify-second-feedback") { VerifySecondFeedback(args[1]); return; }
+        if (args.Contains("--verify-key-template")) { VerifyKeyTemplate(); return; }
+        if (args.Contains("--verify-native-picker")) { VerifyNativePicker(); return; }
+        if (args.Length == 2 && args[0] == "--verify-design-feedback") { VerifyDesignFeedback(args[1]); return; }
+        if (args.Length >= 1 && args[0] == "--verify-execution-display") { VerifyExecutionDisplay(args.Length > 1 ? args[1] : null); return; }
+        if (args.Length == 2 && args[0] == "--verify-result-navigation") { VerifyResultNavigation(args[1]); return; }
         if(args.Length==2&&args[0]=="--verify-engine-browser"){VerifyEngineBrowser(args[1]);return;}
         if (args.Contains("--verify-input-intake")) { VerifyInputIntake(); return; }
         if (args.Length>1 && args[0]=="--verify-point-origins") { VerifyPointOrigins(args[1]); return; }
@@ -231,7 +237,7 @@ internal static partial class Program
         Check(TimelineNarrative.Describe("request", "battery_status_request", "", "") is null, "Routine telemetry requests are excluded");
         Check(TimelineNarrative.Describe("response", "media_request", "", "{\"format_version\":1}") is null, "Serialized protocol responses are excluded");
         Check(data.TimelineFacts.All(f => !f.Title.Contains("format_version") && !f.Title.Contains("{\"")), "Timeline labels contain no raw API names or JSON");
-        Check(data.TimelineSessions.All(s => data.TimelineFacts.Any(f => f.Session == s.Id)), "Every timeline scope contains meaningful case events");
+        Check(data.TimelineSessions.SequenceEqual(data.Sessions.Where(s => s.Start.HasValue && s.End.HasValue)), "Timeline scopes retain every UTC result independently of case events");
         var workspace = new EvidenceWorkspace(); workspace.Configure(false); workspace.Presentation = data;
         var view = new RecordsView(workspace, false);
         var host = new Window { Content = view, Width = 1280, Height = 900, Background = new SolidColorBrush(Color.FromRgb(233,234,237)), Title = "CERBERUS · 사건 타임라인 검증" };
@@ -239,6 +245,11 @@ internal static partial class Program
         {
             try
             {
+                var choices = ((ComboBox)view.FindName("Scope")).Items.OfType<ComboBoxItem>().Select(i => i.Tag).OfType<SessionChoice>().ToArray();
+                Check(choices.SequenceEqual(data.TimelineSessions) && choices.All(s => s.Start.HasValue && s.End.HasValue), "UTC-unconfirmed sessions are absent from the timeline selector");
+                var empty = choices.First(s => TimelineNarrative.Stories(data, s.Id, s.Start, s.End, null).Length == 0);
+                view.SelectSession(empty.Id);
+                Check(((TextBlock)view.FindName("Empty")).Visibility == Visibility.Visible, "UTC result without case events stays selectable and displays an empty timeline");
                 view.SelectSession(6); host.UpdateLayout();
                 Check(((ComboBox)view.FindName("ClockDomain")).Visibility == Visibility.Collapsed && ((TextBlock)view.FindName("Caption")).Visibility == Visibility.Collapsed, "UTC selector and footer are removed");
                 var stories = TimelineNarrative.Stories(data, 6, data.Session(6)!.Start, data.Session(6)!.End, null);
@@ -338,14 +349,26 @@ internal static partial class Program
                     await browser.CoreWebView2.ExecuteScriptAsync("document.querySelector('[data-view=\"3d\"]').click()");
                     Check(await browser.CoreWebView2.ExecuteScriptAsync("document.querySelector('[data-view=\"3d\"]').getAttribute('aria-pressed')==='true'") == "true", $"Live WPF S{id}: 3D control is active");
                     await Task.Delay(1200); await Capture(browser, "wpf-S" + id + "-3d");
+                    Check(await browser.CoreWebView2.ExecuteScriptAsync("""
+                        (()=>{const canvas=document.querySelector('.maplibregl-canvas'),original=canvas.setPointerCapture,pan=maplibregl.Map.prototype.panBy;let moved=false;
+                        canvas.setPointerCapture=()=>{};maplibregl.Map.prototype.panBy=function(offset,options){const before=this.getCenter(),bearing=this.getBearing();const result=pan.call(this,offset,options);moved=this.getCenter().distanceTo(before)>0&&this.getBearing()===bearing;return result;};
+                        try{for(const [type,x,y] of [['pointerdown',300,300],['pointermove',360,340],['pointerup',360,340]])canvas.dispatchEvent(new PointerEvent(type,{button:0,pointerId:901,clientX:x,clientY:y,bubbles:true}));return moved;}
+                        finally{canvas.setPointerCapture=original;maplibregl.Map.prototype.panBy=pan;}})()
+                        """) == "true", $"Live WPF S{id}: left drag moves the map without rotating it");
+                    await browser.CoreWebView2.ExecuteScriptAsync("window.playbackCheckStart=Number(document.querySelector('input[type=range]').value);document.querySelector('[data-play]').click()");
+                    await Task.Delay(350);
+                    Check(await browser.CoreWebView2.ExecuteScriptAsync("(()=>{document.querySelector('[data-play]').click();return Number(document.querySelector('input[type=range]').value)>window.playbackCheckStart})()") == "true", $"Live WPF S{id}: playback advances between one-second ticks");
                 }
                 Check(await browser.CoreWebView2.ExecuteScriptAsync("!document.body.innerText.includes('NaN')&&!document.body.innerText.includes('undefined')") == "true", "Live WPF detail clocks and height fields are valid");
                 var workspace = new EvidenceWorkspace(); workspace.Configure(false); workspace.Presentation = data;
                 var timeline = new RecordsView(workspace, false); timeline.SelectSession(8);
                 Check(((ComboBox)timeline.FindName("ClockDomain")).Items.Count == 1 && ((TextBox)timeline.FindName("StartTime")).Text.StartsWith("05:"), "Timeline filters use UTC without KST or relative-clock options");
                 var timelineChoices = ((ComboBox)timeline.FindName("Scope")).Items.OfType<ComboBoxItem>().Select(i => i.Tag).OfType<SessionChoice>().ToArray();
-                Check(timelineChoices.Length == data.TimelineSessions.Count && timelineChoices.All(s => s.Start.HasValue && s.End.HasValue && data.TimelineFacts.Any(f => f.Session == s.Id)), "Every timeline choice has a UTC range and actual semantic evidence (events or position gaps)");
-                Check(timelineChoices.Length < data.Sessions.Count && data.Sessions.Any(s => !s.Start.HasValue), "Relative-only sessions remain in analysis but are excluded from timeline choices");
+                Check(timelineChoices.SequenceEqual(data.TimelineSessions) && timelineChoices.All(s => s.Start.HasValue && s.End.HasValue), "Timeline selector includes every UTC analysis result");
+                var emptySession = timelineChoices.First(s => TimelineNarrative.Stories(data, s.Id, s.Start, s.End, null).Length == 0);
+                timeline.SelectSession(emptySession.Id);
+                Check(((TextBlock)timeline.FindName("Empty")).Visibility == Visibility.Visible, "UTC result without events shows an explicit empty timeline");
+                timeline.SelectSession(8);
                 var canvas = (Canvas)timeline.FindName("Canvas");
                 var panels = canvas.Children.OfType<Border>().ToArray();
                 Check(panels.Length is > 0 and <= 6 && panels.All(p => Canvas.GetLeft(p) >= 0 && Canvas.GetLeft(p) + p.Width <= canvas.Width), "Semantic timeline cards stay inside the one-page canvas");
@@ -569,6 +592,9 @@ internal static partial class Program
     {
         public string? EvidenceFile { get; set; }
         public string? PickEvidenceFile(string title) => EvidenceFile;
+        public string? PickEvidence(string title) => EvidenceFile ?? Folder;
+        public string? TemplateDestination { get; set; }
+        public string? PickKeyTemplateDestination() => TemplateDestination;
         public string? Folder { get; set; }
         public int Messages { get; private set; }
         public string[] FlightRecords { get; set; } = [];

@@ -28,7 +28,7 @@
        <DataTrigger Binding="{Binding State}" Value="실패"><Setter TargetName="Dot" Property="Fill" Value="#9A685A"/><Setter TargetName="StateLabel" Property="Foreground" Value="#9A685A"/></DataTrigger>
       </DataTemplate.Triggers>
      </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-     <TextBlock Text="{Binding Detail}" FontSize="11" TextWrapping="Wrap" Margin="10,17,10,4" AutomationProperties.LiveSetting="Polite"/>
+     <TextBlock Text="{Binding Detail}" Visibility="{Binding HasError, Converter={StaticResource Visible}}" FontSize="11" TextWrapping="Wrap" Margin="10,17,10,4" AutomationProperties.LiveSetting="Polite"/>
      <Expander Header="오류 상세" Visibility="{Binding HasError, Converter={StaticResource Visible}}" Margin="10,8"><TextBox Text="{Binding Error, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="100" VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource BodyFont}" FontSize="11" Foreground="#9A685A"/></Expander>
      <Button x:Name="StopButton" Content="분석 중지" Command="{Binding Stop}" Style="{StaticResource GlassAction}" Visibility="{Binding CanStop, Converter={StaticResource Visible}}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
      <Button Content="등록 화면으로" Command="{Binding Return}" Style="{StaticResource GlassAction}" Visibility="{Binding CanReturn, Converter={StaticResource Visible}}" HorizontalAlignment="Right" Margin="0,12,0,0"/>

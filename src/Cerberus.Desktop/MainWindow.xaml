@@ -27,7 +27,7 @@
        <TextBlock Text="증거 등록" FontFamily="{StaticResource HeadingFont}" FontSize="20" FontWeight="Bold" Margin="0,0,0,18" />
        <UniformGrid Grid.Row="1" Columns="3" Margin="0,0,0,22">
         <RadioButton Content="플러그인" Style="{StaticResource Step}" GroupName="Steps" IsChecked="{Binding IsPluginStep, Mode=OneWay}" Command="{Binding SelectStep}" CommandParameter="0" />
-        <RadioButton Content="증거 폴더" Style="{StaticResource Step}" GroupName="Steps" IsChecked="{Binding IsSourceStep, Mode=OneWay}" Command="{Binding SelectStep}" CommandParameter="1" />
+        <RadioButton Content="증거 선택" Style="{StaticResource Step}" GroupName="Steps" IsChecked="{Binding IsSourceStep, Mode=OneWay}" Command="{Binding SelectStep}" CommandParameter="1" />
         <RadioButton Content="작업 폴더" Style="{StaticResource Step}" GroupName="Steps" IsChecked="{Binding IsWorkspaceStep, Mode=OneWay}" Command="{Binding SelectStep}" CommandParameter="2" />
        </UniformGrid>
        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -38,7 +38,7 @@
            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
            <ItemsControl.ItemTemplate><DataTemplate>
             <Button Style="{StaticResource Make}" Command="{Binding DataContext.SelectManufacturer, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}">
-             <Grid><StackPanel><TextBlock Text="{Binding Name}" FontSize="12" FontWeight="Bold" /><TextBlock Text="{Binding Caption}" FontSize="10" Foreground="{StaticResource Muted}" Margin="0,2,0,0" /></StackPanel><TextBlock Text="✓" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{Binding IsSelected, Converter={StaticResource Visible}}" /></Grid>
+             <Grid><StackPanel Margin="0,0,12,0"><TextBlock Text="{Binding Name}" FontSize="12" FontWeight="Bold" /><TextBlock Text="{Binding Caption}" TextWrapping="Wrap" FontSize="10" Foreground="{StaticResource Muted}" Margin="0,2,0,0" /></StackPanel><TextBlock Text="✓" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{Binding IsSelected, Converter={StaticResource Visible}}" /></Grid>
             </Button>
            </DataTemplate></ItemsControl.ItemTemplate>
           </ItemsControl>
@@ -50,20 +50,18 @@
           <ItemsControl ItemsSource="{Binding Sources}"><ItemsControl.ItemTemplate><DataTemplate>
            <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="55" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="{Binding Label}" VerticalAlignment="Center" FontWeight="Bold" />
-            <Button Grid.Column="1" Content="폴더 선택" Command="{Binding DataContext.PickSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 폴더 선택}" />
-            <Button Grid.Column="2" Content="파일 선택" Padding="5,4" Margin="4,0,0,0" Command="{Binding DataContext.PickSourceFile, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 파일 선택}" />
+            <Button Grid.Column="1" Grid.ColumnSpan="2" HorizontalContentAlignment="Stretch" ToolTip="{Binding Path}" Command="{Binding DataContext.PickEvidence, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat={}{0} 증거 선택}"><TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" /></Button>
             <Button Grid.Column="3" Content="등록 해제" Padding="5,4" Margin="4,0,0,0" Visibility="{Binding HasPath, Converter={StaticResource Visible}}" Command="{Binding DataContext.RemoveSource, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
            </Grid>
           </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
           <Border x:Name="AtomSdPanel" BorderThickness="0,1,0,0" BorderBrush="#3D8B7765" Padding="0,10,0,0" Margin="0,5,0,0" Visibility="{Binding IsAtom, Converter={StaticResource Visible}}">
            <StackPanel><DockPanel><TextBlock Text="SD" FontWeight="Bold" VerticalAlignment="Center"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="폴더 선택" Command="{Binding PickSource}" CommandParameter="{Binding AtomSd}" Padding="5,4"/>
-            <Button Content="파일 선택" Command="{Binding PickSourceFile}" CommandParameter="{Binding AtomSd}" Padding="5,4" Margin="4,0,0,0"/>
+            <Button Content="증거 선택" Command="{Binding PickEvidence}" CommandParameter="{Binding AtomSd}" Padding="5,4"/>
             <Button Content="해제" Command="{Binding RemoveSource}" CommandParameter="{Binding AtomSd}" Padding="5,4" Margin="4,0,0,0" Visibility="{Binding AtomSd.HasPath, Converter={StaticResource Visible}}"/>
            </StackPanel></DockPanel><TextBlock Text="{Binding AtomSd.Path}" ToolTip="{Binding AtomSd.Path}" TextTrimming="CharacterEllipsis" FontSize="10" Margin="0,5,0,0" Visibility="{Binding AtomSd.HasPath, Converter={StaticResource Visible}}"/></StackPanel>
           </Border>
           <Border BorderThickness="0,1,0,0" BorderBrush="#3D8B7765" Padding="0,12,0,0" Margin="0,5,0,0" Visibility="{Binding IsDji, Converter={StaticResource Visible}}">
-           <StackPanel><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="Android 파일" Command="{Binding PickFlightRecords}" CommandParameter="android" Padding="5,4"/><Button Content="iOS 파일" Command="{Binding PickFlightRecords}" CommandParameter="ios" Padding="5,4" Margin="4,0,0,0"/></StackPanel><StackPanel><TextBlock Text="DJI FlightRecord" FontWeight="Bold" /><TextBlock Text="복호화 필요" Foreground="#8B6244" Margin="0,3,0,0" /></StackPanel></DockPanel><TextBlock Text="{Binding FlightRecordCaption}" TextWrapping="Wrap" Margin="0,8,0,0" />
+           <StackPanel><DockPanel><Button DockPanel.Dock="Right" Content="TXT 양식 다운로드" Command="{Binding DownloadKeyTemplate}" Padding="5,4" HorizontalAlignment="Right"/><TextBlock Text="DJI FlightRecord" FontWeight="Bold" VerticalAlignment="Center" /></DockPanel>
             <Button Content="{Binding AndroidKeyCaption}" Command="{Binding PickKeyMemo}" CommandParameter="android" Margin="0,8,0,0" />
             <Button Content="{Binding IosKeyCaption}" Command="{Binding PickKeyMemo}" CommandParameter="ios" Margin="0,8,0,0" />
            </StackPanel>
@@ -72,6 +70,8 @@
          <StackPanel Visibility="{Binding IsWorkspaceStep, Converter={StaticResource Visible}}">
           <TextBlock Text="임시 작업 폴더" FontSize="12" FontWeight="Bold" Margin="0,0,0,17" />
           <Button Command="{Binding PickWorkspace}" HorizontalContentAlignment="Stretch" MinHeight="34"><TextBlock Text="{Binding WorkspaceCaption}" TextTrimming="CharacterEllipsis" ToolTip="{Binding WorkspacePath}" /></Button>
+          <TextBlock Text="작업 폴더 이름" FontWeight="Bold" Margin="0,14,0,6" />
+          <TextBox Text="{Binding WorkspaceName, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" Background="#9AFFF8EE" BorderBrush="#57594536" ToolTip="비워 두면 날짜와 사건 번호로 자동 생성합니다." AutomationProperties.Name="작업 폴더 이름" />
           <Grid Margin="0,16,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="78" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
            <TextBlock Text="플러그인" Foreground="{StaticResource Muted}" /><TextBlock Grid.Column="1" Text="{Binding PluginCaption}" />
            <TextBlock Grid.Row="1" Text="증거 입력" Foreground="{StaticResource Muted}" Margin="0,9,0,0" /><TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SourceCaption}" Margin="0,9,0,0" />
@@ -101,5 +101,8 @@
    <Rectangle IsHitTestVisible="False"><Rectangle.Fill><VisualBrush Visual="{Binding ElementName=Stage}" Stretch="Fill" /></Rectangle.Fill><Rectangle.Effect><BlurEffect Radius="12" /></Rectangle.Effect></Rectangle>
    <views:AnalysisProgressView x:Name="ProgressScreen" />
   </Grid>
+  <Border x:Name="ResultError" Visibility="Collapsed" Panel.ZIndex="100" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="24" Width="420" Padding="14" CornerRadius="8" Background="#F2FFF7E8" BorderBrush="#AF9C8062" BorderThickness="1">
+   <DockPanel><Button DockPanel.Dock="Right" Content="×" Click="CloseResultError" Padding="6,0" Margin="8,0,0,0" VerticalAlignment="Top" AutomationProperties.Name="결과 열기 오류 닫기"/><TextBlock x:Name="ResultErrorText" TextWrapping="Wrap" FontSize="12" Foreground="#634B37" /></DockPanel>
+  </Border>
  </Grid>
 </Window>

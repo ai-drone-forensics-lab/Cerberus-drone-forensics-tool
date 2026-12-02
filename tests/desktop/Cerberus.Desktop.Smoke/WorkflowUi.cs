@@ -14,8 +14,10 @@ internal static partial class Program
     private sealed class WaitingEngine : IDesktopEngine
     {
         public bool Stopped { get; private set; }
+        public DesktopRunRequest? LastRequest { get; private set; }
         public async Task<DesktopRunResult> RunAsync(DesktopRunRequest request, IProgress<EngineProgress> progress, CancellationToken cancellation)
         {
+            LastRequest = request;
             try { await Task.Delay(Timeout.Infinite, cancellation); }
             catch (OperationCanceledException) { Stopped = true; throw; }
             throw new InvalidOperationException();
@@ -29,7 +31,7 @@ internal static partial class Program
         {
             try
             {
-                var shots = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../../.local/workflow-ui-20261201")); Directory.CreateDirectory(shots);
+                var shots = Path.GetFullPath(Path.Combine(Environment.CurrentDirectory,".local/workflow-ui-20261201")); Directory.CreateDirectory(shots);
                 void Capture(FrameworkElement view,string name)
                 {
                     shell.UpdateLayout();
@@ -45,8 +47,9 @@ internal static partial class Program
                 shell.DataContext=intake;intake.Step=1;Capture(shell,"dji-independent-key-memos");
                 intake.SelectManufacturer.Execute(intake.Manufacturers.First());
                 Check(intake.AndroidKeyCaption=="Android 키/IV 메모 선택"&&intake.IosKeyCaption=="iOS 키/IV 메모 선택","Changing away from DJI clears hidden key memos");
-                var selection=new EvidenceIntakeSelection("HOVERAir","X1 Pro",new Dictionary<string,string>(),[],Path.GetTempPath());
+                var selection=new EvidenceIntakeSelection("HOVERAir","X1 Pro",new Dictionary<string,string>(),[],Path.GetTempPath(),WorkspaceName:"HOVER 검토-"+Guid.NewGuid().ToString("N"));
                 var pending=shell.StartAnalysis(selection);
+                Check(engine.LastRequest?.CaseDirectory==Path.Combine(selection.WorkspaceParent,selection.WorkspaceName,"case"), "Custom workspace name reaches the engine without an automatic-name replacement");
                 var progress=(AnalysisProgressViewModel)((FrameworkElement)shell.FindName("ProgressScreen")).DataContext;
                 Check(progress.CanStop&&!progress.CanReturn,"Active analysis offers stop and prevents premature return");
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);

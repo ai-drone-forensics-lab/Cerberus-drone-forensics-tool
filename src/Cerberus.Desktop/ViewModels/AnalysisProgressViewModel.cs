@@ -48,7 +48,7 @@ public sealed class AnalysisProgressViewModel : ObservableObject
     public void RequestStop()
     {
         if (!CanStop) return;
-        stopping = true; Detail = "분석 중지 중 · 엔진 종료 대기";
+        stopping = true; Title = "분석 중지 중"; Detail = "분석 중지 중 · 엔진 종료 대기";
         Changed(nameof(CanStop)); System.Windows.Input.CommandManager.InvalidateRequerySuggested(); StopRequested?.Invoke();
     }
     public void Cancelled()

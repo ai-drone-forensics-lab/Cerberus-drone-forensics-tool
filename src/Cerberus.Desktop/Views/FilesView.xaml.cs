@@ -29,8 +29,40 @@ public partial class FilesView : UserControl
     public FilesView(EvidenceWorkspace workspace)
     {
         this.workspace = workspace; InitializeComponent(); Tree.ItemsSource = workspace.Roots; FileTabs.ItemsSource = tabs;
+        Raw.SelectionBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 219, 112)); Raw.SelectionOpacity = .75;
+        var cells = new Style(typeof(DataGridCell), Rows.CellStyle);
+        var selectedCell = new Trigger { Property = DataGridCell.IsSelectedProperty, Value = true };
+        selectedCell.Setters.Add(new Setter(Control.BackgroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 235, 164))));
+        selectedCell.Setters.Add(new Setter(Control.ForegroundProperty, System.Windows.Media.Brushes.Black));
+        cells.Triggers.Add(selectedCell); Rows.CellStyle = cells;
+        // Keep expansion and selection from scrolling long tree labels sideways.
+        Tree.AddHandler(FrameworkElement.RequestBringIntoViewEvent, new RequestBringIntoViewEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is not FrameworkElement target) return;
+            e.Handled = true;
+            var scroller = FindTreeScroller(Tree);
+            if (scroller is null || !target.IsDescendantOf(scroller)) return;
+            var horizontal = scroller.HorizontalOffset;
+            var position = target.TransformToAncestor(scroller).Transform(new Point(0, 0));
+            var headerHeight = Math.Min(target.ActualHeight, 28);
+            if (position.Y < 0) scroller.ScrollToVerticalOffset(scroller.VerticalOffset + position.Y);
+            else if (position.Y + headerHeight > scroller.ViewportHeight)
+                scroller.ScrollToVerticalOffset(scroller.VerticalOffset + position.Y + headerHeight - scroller.ViewportHeight);
+            scroller.ScrollToHorizontalOffset(horizontal);
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() => scroller.ScrollToHorizontalOffset(horizontal)));
+        }), true);
         UpdateModes();
         Media.MediaFailed += (_, e) => Notice.Text = "이 미디어 형식을 재생할 수 없습니다: " + e.ErrorException.Message;
+    }
+    private static ScrollViewer? FindTreeScroller(DependencyObject root)
+    {
+        for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer viewer) return viewer;
+            if (FindTreeScroller(child) is { } found) return found;
+        }
+        return null;
     }
     public void Reset()
     {
@@ -114,13 +146,13 @@ public partial class FilesView : UserControl
         locator = location; requestedRow = requestedLine = requestedByte = null; requestedTable = null;
         if (location.Length == 0 && states.TryGetValue(node.Path, out var saved)) { mode = saved.Mode; page = saved.Page; requestedTable = saved.Table; locator = saved.Locator; }
         var dbLocation = Regex.Match(location, "^(.+) · rowid ([0-9]+)(?: ·|$)");
-        if (dbLocation.Success) { requestedTable = dbLocation.Groups[1].Value; requestedRow = long.Parse(dbLocation.Groups[2].Value); }
-        if (location.StartsWith("line ") && capabilities.Raw)
+        if (dbLocation.Success) { mode = "표 보기"; requestedTable = dbLocation.Groups[1].Value; requestedRow = long.Parse(dbLocation.Groups[2].Value); }
+        else if (location.StartsWith("line ") && capabilities.Raw)
         {
             mode = "원문 보기"; requestedLine = long.Parse(Regex.Match(location,"^line ([0-9]+)").Groups[1].Value);
             var rawByte=Regex.Match(location,"(?:^| · )byte ([0-9]+)");if(rawByte.Success)requestedByte=long.Parse(rawByte.Groups[1].Value);
         }
-        else if (Regex.Match(location, "(?:^| · )byte ([0-9]+)") is { Success:true } offset) { mode="HEX"; page=checked((int)(long.Parse(offset.Groups[1].Value)/512)); }
+        else if (Regex.Match(location, "(?:^| · )byte ([0-9]+)") is { Success:true } offset) { mode="HEX"; requestedByte=long.Parse(offset.Groups[1].Value); page=checked((int)(requestedByte.Value/512)); }
         if (!capabilities.Supports(mode)) { mode = capabilities.DefaultMode; page = 0; }
         UpdateModes();
         updating = true; Tables.ItemsSource = null; updating = false;

@@ -38,14 +38,17 @@ internal static partial class Program
         {
             try
             {
-                await view.OpenPath("ios/media.db","media_info · rowid 9");
+                await view.OpenPath("ios/media.db","media_info · rowid 9 · byte 6");
                 var rows=(DataGrid)view.FindName("Rows");
                 Check(rows.SelectedItem is System.Data.DataRowView r&&Convert.ToInt64(r["__cerberus_rowid"])==9,"SQLite INTEGER PRIMARY KEY origins select the matching row in WPF");
+                Check(rows.Visibility==Visibility.Visible,"SQLite row locators take precedence over a secondary byte anchor");
                 await view.OpenPath("ios/ios.log",$"line 20001 · byte {offset}–{offset+21}");
                 Check(((TextBox)view.FindName("Raw")).SelectedText=="TARGET observed state","Native raw viewer selects source bytes rather than the wrong CR-counted line");
+                Check(((System.Windows.Media.SolidColorBrush)((TextBox)view.FindName("Raw")).SelectionBrush).Color==System.Windows.Media.Color.FromRgb(255,219,112),"Raw source locations use a persistent yellow highlight");
                 await view.OpenPath("ios/CAMLinux.bin","line 2 · byte 6–18");
                 var modes=((StackPanel)view.FindName("ViewModes")).Children.OfType<RadioButton>();
                 Check(modes.Single(b=>(string)b.Tag=="HEX").IsChecked==true&&!modes.Single(b=>(string)b.Tag=="원문 보기").IsEnabled,"Encoded CAMLinux bytes open in HEX without claiming decoded text is original");
+                Check(((TextBox)view.FindName("Raw")).SelectedText=="01","HEX origins select the exact encoded source byte");
                 Check(hashes.All(pair=>SHA256.HashData(File.ReadAllBytes(pair.Key)).SequenceEqual(pair.Value)),"Origin navigation preserves every source byte");
                 Console.WriteLine("PASS: Original navigation verified.");
             }

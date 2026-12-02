@@ -16,18 +16,21 @@ public static class EvidenceReader
         if (mode == "HEX")
         {
             stream.Seek((long)page * 512, SeekOrigin.Begin);
-            var buffer = new byte[512]; var count = stream.ReadAtLeast(buffer, 512, false); var text = new StringBuilder();
+            var buffer = new byte[512]; var count = stream.ReadAtLeast(buffer, 512, false); var text = new StringBuilder(); var selection = -1;
             var offsetWidth = Math.Max(8, (stream.Length > 0 ? stream.Length - 1 : 0).ToString("X").Length);
-            text.Append("Offset (h)".PadRight(offsetWidth + 2)).Append("  ");
+            var offsetColumn = Math.Max(offsetWidth, "Offset (h)".Length) + 2;
+            text.Append("Offset (h)".PadRight(offsetColumn));
             text.Append(string.Join(" ", Enumerable.Range(0,16).Select(i => i.ToString("X2")))).AppendLine("  Decoded text");
             for (var i = 0; i < count; i += 16)
             {
                 var row = buffer.AsSpan(i, Math.Min(16, count - i));
-                text.Append((page * 512L + i).ToString("X" + offsetWidth).PadRight(offsetWidth + 2)).Append("  ")
+                if (byteOffset is { } target && target >= page * 512L + i && target < page * 512L + i + row.Length)
+                    selection = text.Length + offsetColumn + checked((int)(target - page * 512L - i)) * 3;
+                text.Append((page * 512L + i).ToString("X" + offsetWidth).PadRight(offsetColumn))
                     .Append(string.Join(" ", row.ToArray().Select(b => b.ToString("X2"))).PadRight(47)).Append("  ")
                     .AppendLine(new string(row.ToArray().Select(b => b is >= 32 and < 127 ? (char)b : '.').ToArray()));
             }
-            return new(text.ToString(), HasNext: stream.Position < stream.Length);
+            return new(text.ToString(), HasNext: stream.Position < stream.Length, SelectionStart: selection, SelectionLength: selection >= 0 ? 2 : 0);
         }
         if (mode == "표 보기" && node.Type is "DB" or "SQLITE" or "SQLITE3")
         {

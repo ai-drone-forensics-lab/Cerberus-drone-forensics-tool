@@ -559,7 +559,7 @@ body[data-onboarding=false] .flight-workbench[data-map-tone=white-glass] :is(.fl
 .flight-workbench[data-map-tone=white-glass] .flight-toolbar button{height:26px;min-width:23px;padding:3px 5px;border-radius:5px;font-size:11px!important;color:var(--flight-muted)!important}
 .flight-workbench[data-map-tone=white-glass] .flight-toolbar [aria-pressed=true]{background:#e1e9f080;color:var(--flight-ink)!important;font-weight:600}
 .flight-workbench[data-map-tone=white-glass] .flight-toolbar i{background:var(--flight-rule);margin:0 3px;height:13px}
-.flight-workbench[data-map-tone=white-glass] .flight-inspector{width:252px;top:62px;bottom:20px;max-height:520px;border-radius:12px}
+.flight-workbench[data-map-tone=white-glass] .flight-inspector{width:252px;top:62px;bottom:20px;max-height:none;border-radius:12px}
 .flight-workbench[data-map-tone=white-glass] .flight-inspector>header{padding:16px 17px 0;flex:none}
 .flight-workbench[data-map-tone=white-glass] .flight-inspector h2{font-size:14px!important;font-weight:600;letter-spacing:-.3px;color:var(--flight-ink)}
 .flight-workbench[data-map-tone=white-glass] .flight-inspector>header>span{font-size:10px!important;color:var(--flight-muted)}

@@ -44,7 +44,7 @@ public sealed class FlightView : Grid, IDisposable
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             core.DownloadStarting += (_, e) => e.Cancel = true;
             core.NavigationStarting += (_, e) => { if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || uri.GetLeftPart(UriPartial.Path) != new Uri(Url).GetLeftPart(UriPartial.Path)) e.Cancel = true; };
-            core.NavigationCompleted += (_, e) => { loaded.TrySetResult(e.IsSuccess); status.Visibility = e.IsSuccess ? Visibility.Collapsed : Visibility.Visible; };
+            core.NavigationCompleted += (_, e) => { loaded.TrySetResult(e.IsSuccess); };
             core.WebMessageReceived += (_, e) =>
             {
                 if (!e.Source.StartsWith(Url, StringComparison.Ordinal)) return;
@@ -71,14 +71,16 @@ public sealed class FlightView : Grid, IDisposable
     public async Task Open(string id, bool demo, CasePresentation? data = null)
     {
         var version = ++requestVersion; presentation = data;
+        status.Text = data is null ? "지도 불러오는 중" : "분석 결과의 비행 궤적을 불러오는 중";
+        status.Visibility = Visibility.Visible; browser.Visibility = Visibility.Hidden;
         if (data is null && !ids.Contains(id)) id = "flight-evidence-01";
         await (initialization ??= Initialize());
         if (!await loaded.Task || disposed || version != requestVersion) return;
         try
         {
-            if (data is null) { await browser.CoreWebView2.ExecuteScriptAsync("window.openFlight(" + JsonSerializer.Serialize(id) + "," + (demo ? "true" : "false") + ")"); return; }
+            if (data is null) { await browser.CoreWebView2.ExecuteScriptAsync("window.openFlight(" + JsonSerializer.Serialize(id) + "," + (demo ? "true" : "false") + ")"); ShowResult(); return; }
             var selected = data.Flights.FirstOrDefault(f => f.Id == id) ?? data.Flights.FirstOrDefault();
-            if (selected is null) { await browser.CoreWebView2.ExecuteScriptAsync("window.openFlight('',false)"); return; }
+            if (selected is null) { await browser.CoreWebView2.ExecuteScriptAsync("window.openEngineFlight([], '', {})"); ShowResult(); return; }
             var rows = await Task.Run(() => data.Events(selected.SessionId, selected.Utc ? null : data.Session(selected.SessionId)?.Clock, size: 500).Records);
             if (disposed || version != requestVersion) return;
             var pointOrigins = await Task.Run(() => selected.Samples.SelectMany(g => g).Where(p => p.SourceRecordId is not null).DistinctBy(p=>p.RecordId).ToDictionary(p => p.RecordId.ToString(), p => { var o = data.Origin(p.SourceRecordId!); return new { Path = o.Available ? o.Path : "", o.Locator }; }));
@@ -87,9 +89,15 @@ public sealed class FlightView : Grid, IDisposable
             var events = rows.Select(r => new { r.Id, r.Title, r.Source, Path = r.CanOpenOriginal ? r.Path : "", r.Locator, r.RecordId, r.Time, Sec = (selected.Utc ? r.UtcSeconds : r.RelativeSeconds) - selected.BaseTime });
             var bySession = new Dictionary<string, object> { [selected.Id] = events };
             await browser.CoreWebView2.ExecuteScriptAsync("window.openEngineFlight(" + JsonSerializer.Serialize(data.Flights, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(selected.Id) + "," + JsonSerializer.Serialize(bySession, CasePresentation.WebJson) + "," + JsonSerializer.Serialize(data.Result.AnalysisSha256) + "," + JsonSerializer.Serialize(pointOrigins, CasePresentation.WebJson) + ")");
+            ShowResult();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or System.Runtime.InteropServices.COMException)
         { status.Text = "궤적 기록을 불러오지 못했습니다: " + ex.Message; browser.Visibility = Visibility.Collapsed; }
+        void ShowResult()
+        {
+            if (disposed || version != requestVersion) return;
+            status.Visibility = Visibility.Collapsed; browser.Visibility = Visibility.Visible;
+        }
     }
     public async Task Deactivate()
     { requestVersion++; if (!disposed && browser.CoreWebView2 is not null) await browser.CoreWebView2.ExecuteScriptAsync("window.pauseFlight?.()"); }

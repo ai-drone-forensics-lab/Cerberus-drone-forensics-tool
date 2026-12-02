@@ -15,7 +15,7 @@ public sealed record SessionChoice(long Id, string Source, string Model, double?
 public sealed record EventSlice(CaseRecord[] Records, long Total);
 public sealed record IdentityChoice(string Kind, string Hash, string Masked, string[] Sources, long Count);
 public sealed record BehaviorObservation(string Phase, CaseRecord Record, bool Accepted, string Basis);
-public sealed record LinkedSessionChoice(long Id, string Source, string Label, string State);
+public sealed record LinkedSessionChoice(long Id, string Source, string Label, string State, string Matched = "", string Mismatched = "");
 public sealed record ActionChoice(long Id, long? SessionId, string Function, string Request, string Execute, string LinkState, string Facts, string Missing, string Reason, string DisplayContext = "")
 {
     public string Label => Function + (DisplayContext.Length > 0 ? " · " + DisplayContext : "");
@@ -45,10 +45,8 @@ public sealed class CasePresentation
             while (reader.Read()) list.Add(new(reader.GetInt64(0), S(reader, 1), S(reader, 2), N(reader, 3), N(reader, 4), N(reader, 5), N(reader, 6), reader.IsDBNull(7) ? null : reader.GetString(7), N(reader, 8), S(reader, 9), JsonDocument.Parse(reader.IsDBNull(10) ? "{}" : reader.GetString(10)).RootElement.Clone()));
             Sessions = list;
         }
-        // Timeline eligibility is presentation-only, not a new execution verdict.
         TimelineFacts = TimelineNarrative.Read(this);
-        var meaningfulSessions = TimelineFacts.Where(f => f.Session.HasValue).Select(f => f.Session!.Value).ToHashSet();
-        TimelineSessions = Sessions.Where(s => s.Start.HasValue && s.End.HasValue && meaningfulSessions.Contains(s.Id)).ToArray();
+        TimelineSessions = Sessions.Where(s => s.Start.HasValue && s.End.HasValue).ToArray();
         command.CommandText = "SELECT a.session_id FROM action a JOIN flight_session s ON s.session_id=a.session_id WHERE s.analysis_run_id=$run AND a.execute_verdict='user_request' ORDER BY s.start_utc_s DESC,a.action_id DESC LIMIT 1";
         var preferred = command.ExecuteScalar();
         DefaultSession = preferred is not null and not DBNull ? Convert.ToInt64(preferred) : Sessions.FirstOrDefault(s => s.PositionKind == "gnss")?.Id ?? Sessions.FirstOrDefault()?.Id;
@@ -149,10 +147,10 @@ public sealed class CasePresentation
     {
         if (session is null) return [];
         using var db = AnalysisResultReader.Open(Result.AnalysisDatabase); using var query = db.CreateCommand();
-        query.CommandText = "SELECT CASE WHEN l.aircraft_session_id=$session THEN l.device_session_id ELSE l.aircraft_session_id END,l.state FROM session_link l JOIN flight_session a ON a.session_id=l.aircraft_session_id JOIN flight_session d ON d.session_id=l.device_session_id WHERE a.analysis_run_id=$run AND d.analysis_run_id=$run AND (l.aircraft_session_id=$session OR l.device_session_id=$session) ORDER BY l.state='linked' DESC,l.link_id";
+        query.CommandText = "SELECT CASE WHEN l.aircraft_session_id=$session THEN l.device_session_id ELSE l.aircraft_session_id END,l.state,l.matched,l.mismatched FROM session_link l JOIN flight_session a ON a.session_id=l.aircraft_session_id JOIN flight_session d ON d.session_id=l.device_session_id WHERE a.analysis_run_id=$run AND d.analysis_run_id=$run AND (l.aircraft_session_id=$session OR l.device_session_id=$session) ORDER BY l.state='linked' DESC,l.link_id";
         query.Parameters.AddWithValue("$run", Result.AnalysisRunId); query.Parameters.AddWithValue("$session", session);
         using var reader = query.ExecuteReader(); var result = new List<LinkedSessionChoice>();
-        while (reader.Read()) if (Session(reader.GetInt64(0)) is { } related) result.Add(new(related.Id, SourceName(related.Source), related.Label, reader.GetString(1)));
+        while (reader.Read()) if (Session(reader.GetInt64(0)) is { } related) result.Add(new(related.Id, SourceName(related.Source), related.Label, reader.GetString(1), S(reader, 2), S(reader, 3)));
         return result.ToArray();
     }
     public CaseRecord[] GraphSessionEvidence(long session, bool media = false)

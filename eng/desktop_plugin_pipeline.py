@@ -7,6 +7,7 @@ import json
 ROUTES = {
     ("Potensic", "ATOM 2"): ("potensic_atom2", "Potensic Atom2"),
     ("FIMI", "X8 SE"): ("fimi_x8_se", "X8 SE 2022 V2"),
+    ("Xiaomi", "FIMI X8 SE V2"): ("fimi_x8_se", "X8 SE 2022 V2"),
 }
 
 

@@ -79,11 +79,17 @@ public partial class RecordsView
         var source = (Source.SelectedItem as ComboBoxItem)?.Content?.ToString() switch { "기체" => "aircraft", "Android" => "android", "iOS" => "ios", _ => null };
         var stories = TimelineNarrative.Stories(data, SelectedSession, from, to, source);
         eventPage = Math.Clamp(eventPage, 0, Math.Max(0, (stories.Length - 1) / 6));
-        Count.Text = $"{stories.Sum(s => s.Facts.Length):N0}개 사건 기록 · {eventPage + 1} 페이지";
+        var pages = (stories.Length + 5) / 6;
+        Count.Text = $"{stories.Sum(s => s.Facts.Length):N0}개 사건 기록" + (pages > 1 ? $" · 묶음 {eventPage + 1}/{pages}" : "");
+        PageControls.Visibility = pages > 1 ? Visibility.Visible : Visibility.Collapsed;
+        Count.ToolTip = pages > 1 ? "한 화면에 사건 묶음 6개씩 표시합니다. 화살표로 나머지 묶음을 확인하세요." : null;
         PreviousEvents.IsEnabled = eventPage > 0; NextEvents.IsEnabled = (eventPage + 1) * 6 < stories.Length;
         Caption.Visibility = Visibility.Collapsed;
         timelineFacts.Clear();
-        Empty.Visibility = stories.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Empty.Text = "이 범위에 표시할 사건 기록이 없습니다.";
+        Empty.Visibility = stories.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Empty.Text = SelectedSession is not null && !data.TimelineFacts.Any(f => f.Session == SelectedSession)
+            ? "이 분석 결과에는 표시할 사건 타임라인이 없습니다."
+            : "이 범위에 표시할 사건 기록이 없습니다.";
         if (stories.Length == 0) return;
         var rows = new List<CaseRecord>(); var groups = new List<TimelineGroup>();
         foreach (var story in stories.Skip(eventPage * 6).Take(6))

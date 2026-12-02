@@ -63,21 +63,23 @@ internal static partial class Program
                 {var child=VisualTreeHelper.GetChild(parent,i);yield return child;foreach(var nested in Visuals(child))yield return nested;}
             }
             var ordinaryFolder=Directory.CreateDirectory(Path.Combine(root,"일반 폴더")).FullName;
+            dialogs.EvidenceFile=null;
             foreach(var source in intake.Sources)
             {
                 var buttons=Visuals(shell).OfType<Button>().Where(b=>ReferenceEquals(b.DataContext,source)).ToArray();
-                var folderButton=buttons.Single(b=>ReferenceEquals(b.Command,intake.PickSource));
-                var fileButton=buttons.Single(b=>ReferenceEquals(b.Command,intake.PickSourceFile));
+                var folderButton=buttons.Single(b=>ReferenceEquals(b.Command,intake.PickEvidence));
+                string Caption() { shell.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind); return ((TextBlock)folderButton.Content).Text; }
                 dialogs.Folder=ordinaryFolder;folderButton.Command.Execute(folderButton.CommandParameter);
-                Check(source.Path==ordinaryFolder&&Convert.ToString(folderButton.Content)=="폴더 선택","Rendered folder button selects a directory and keeps its label: "+source.Key);
+                Check(source.Path==ordinaryFolder&&Caption()==Path.GetFileName(ordinaryFolder)&&Convert.ToString(folderButton.ToolTip)==ordinaryFolder,"Unified evidence button displays the selected folder name and path: "+source.Key);
                 dialogs.Folder=null;folderButton.Command.Execute(folderButton.CommandParameter);
                 Check(source.Path==ordinaryFolder,"Folder picker cancellation preserves the path: "+source.Key);
                 foreach(var extension in new[]{"zip","tar","tar.gz","img"})
                 {
                     dialogs.EvidenceFile=Path.Combine(root,"입력."+extension);File.WriteAllText(dialogs.EvidenceFile,"picker fixture");
-                    fileButton.Command.Execute(fileButton.CommandParameter);
-                    Check(source.Path==dialogs.EvidenceFile&&Convert.ToString(folderButton.Content)=="폴더 선택"&&Convert.ToString(fileButton.Content)=="파일 선택","File choice retains both distinct picker buttons: "+source.Key+" "+extension);
+                    folderButton.Command.Execute(folderButton.CommandParameter);
+                    Check(source.Path==dialogs.EvidenceFile&&Caption()==Path.GetFileName(dialogs.EvidenceFile),"Unified picker displays the selected evidence file: "+source.Key+" "+extension);
                 }
+                dialogs.EvidenceFile=null;
                 dialogs.Folder=ordinaryFolder;folderButton.Command.Execute(folderButton.CommandParameter);
                 Check(source.Path==ordinaryFolder,"A file selection can be replaced directly with an ordinary folder: "+source.Key);
             }
@@ -87,6 +89,18 @@ internal static partial class Program
             var bitmap = new RenderTargetBitmap((int)surface.ActualWidth,(int)surface.ActualHeight,96,96,PixelFormats.Pbgra32); bitmap.Render(surface);
             var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
             Directory.CreateDirectory(".local/input-ui-20261201"); using(var stream=File.Create(".local/input-ui-20261201/atom-inputs.png")) encoder.Save(stream);
+            var longName=new string('f',100);Directory.CreateDirectory(Path.Combine(root,longName));
+            var treeWorkspace=new EvidenceWorkspace();treeWorkspace.Configure(false,new("HOVERAir","X1 Pro",new Dictionary<string,string>{{"aircraft",root}},[],root+"-output"));
+            var files=new Cerberus.Desktop.Views.FilesView(treeWorkspace);var treeHost=new Window{Content=files,Width=1000,Height=700};treeHost.Show();
+            var tree=(TreeView)files.FindName("Tree");treeHost.UpdateLayout();
+            var treeRoot=(TreeViewItem)tree.ItemContainerGenerator.ContainerFromIndex(0);treeRoot.IsExpanded=true;treeHost.UpdateLayout();
+            shell.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ContextIdle);
+            var longNode=treeWorkspace.Roots[0].Children.Single(n=>n.Name==longName);
+            var longItem=(TreeViewItem)treeRoot.ItemContainerGenerator.ContainerFromItem(longNode);longItem.IsExpanded=true;treeHost.UpdateLayout();
+            var treeScroll=Visuals(tree).OfType<ScrollViewer>().First();treeScroll.ScrollToHorizontalOffset(0);treeHost.UpdateLayout();
+            Check(treeScroll.ExtentWidth>treeScroll.ViewportWidth,"Long tree-label fixture requires horizontal scrolling");
+            longItem.BringIntoView();treeHost.UpdateLayout();shell.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ContextIdle);
+            Check(treeScroll.HorizontalOffset==0,"Expanding and bringing a long folder into view preserves horizontal tree position");treeHost.Close();
             shell.Close(); app.Shutdown();
             Console.WriteLine("Input file/SD checks passed.");
         }

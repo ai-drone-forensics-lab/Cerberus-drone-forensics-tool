@@ -135,7 +135,8 @@
       const clock=second=>card.utc?new Date((card.baseTime+second)*1000).toISOString().slice(11,23):'UTC 미확정';
       engineSessions.set(card.id,{...card,actual:true,preview:false,segments:groups,samples,clock,events:events[card.id]||[],
         coordinate:p=>[p.longitude,p.latitude],localGrid:p=>({east:(p.longitude-samples[0].longitude)*111320*Math.cos(p.latitude*Math.PI/180),north:(p.latitude-samples[0].latitude)*111320}),
-        at:second=>{const group=groups.find(g=>second>=g[0].sec&&second<=g.at(-1).sec);return group?.findLast(p=>p.sec<=second)||null;}});
+        at:second=>{const group=groups.find(g=>second>=g[0].sec&&second<=g.at(-1).sec);if(!group)return null;
+          let low=0,high=group.length;while(low<high){const mid=(low+high)>>>1;if(group[mid].sec<=second)low=mid+1;else high=mid;}return group[low-1]||null;}});
     }
   }
   function listSessions(){
@@ -447,7 +448,11 @@
     cleanup();
     if(App.state.mode!=='demo'&&App.state.mode!=='engine'){localEmpty(root);return;}
     const sessions=listSessions(),requestedId=new URL(location.href).searchParams.get('flight');
-    const session=sessions.find(item=>item.id===requestedId)||sessions.find(item=>item.id===evidenceSessionId)||sessions[0];if(!session){localEmpty(root);return;}
+    const session=sessions.find(item=>item.id===requestedId)||sessions.find(item=>item.id===evidenceSessionId)||sessions[0];if(!session){
+      if(App.state.mode==='engine')root.innerHTML='<section class="panel fm-empty"><h2>표시할 비행 궤적이 없습니다.</h2><p>이 분석 결과에는 표시 가능한 위치 표본이 없습니다.</p></section>';
+      else localEmpty(root);
+      return;
+    }
     const sessionIndex=sessions.indexOf(session),flightEvents=session.events;
     const initial=requestedSample?.sessionId===session.id?requestedSample:sessionViews.get(session.id);requestedSample=null;
     const {clock,at,samples,localGrid}=session,duration=session.durationSeconds,startTime=timeSeconds(session.startTime);
@@ -481,17 +486,21 @@
     root.querySelectorAll('[data-session-step]').forEach(button=>button.onclick=()=>{const next=sessions[sessionIndex+Number(button.dataset.sessionStep)];if(next)openSession(next.id,button.dataset.sessionStep);});
     document.addEventListener('pointerdown',event=>{if(!event.target.closest('.flight-session-nav'))closePicker();},{signal:sessionControls.signal});
     document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!pickerList.hidden){event.preventDefault();closePicker(true);}},{signal:sessionControls.signal});
-    function stop(){clearInterval(timer);timer=null;play.innerHTML=App.icon('play',14);play.setAttribute('aria-label','재생');}
+    const sampleLines = new Map(samples.map((point,index)=>[point,index+4]));
+    let detailKey=null;
+    function stop(){cancelAnimationFrame(timer);timer=null;play.innerHTML=App.icon('play',14);play.setAttribute('aria-label','재생');}
     function detail(){
       const event=flightEvents.find(e=>e.id===selected),point=at(second),exact=session.actual?event?.recordId===point?.recordId:session.preview||event?.path===telemetryPath;
-      const line=point?samples.indexOf(point)+4:null;
+      const key=[selected,point?.recordId??sampleLines.get(point),tab,point?null:clock(second)].join('|');
+      if(key===detailKey)return;detailKey=key;
+      const line=point?sampleLines.get(point):null;
       const origin=session.actual&&point&&!event?window.enginePointOrigins?.[point.recordId]:null;
       const path=session.actual?(event?.path||origin?.path||''):event?.path||telemetryPath,locator=session.actual?(event?.locator||origin?.locator||(point?'분석 기록':'')):event?.locator||(line?'line '+line:'');
       root.querySelector('.flight-detail').innerHTML=tab==='events'?`<div class="flight-event-list">${flightEvents.map(e=>`<button data-event="${e.id}" aria-pressed="${selected===e.id}"><time>${e.time}</time><span>${App.esc(e.title)}</span></button>`).join('')}</div>`:
         `<div class="selected-heading"><h3>${App.esc(event?.title||(point?'위치 표본':'위치 기록 없음'))}</h3><span>${App.esc(event?.source||(session.actual?session.source:'기체'))}</span></div><dl class="compact-fields"><div><dt>기록 시각</dt><dd>${event?.time||(point?clock(point.sec):clock(second))}</dd></div><div><dt>${session.actual?App.esc(session.heightBasis):'고도'}</dt><dd>${point&&(!event||exact)?point.alt==null?'—':Number(point.alt.toFixed(2))+' m':'—'}</dd></div><div><dt>${session.actual?'경도 / 위도':'동 / 북'}</dt><dd>${point&&(!event||exact)?session.actual?point.longitude.toFixed(7)+' / '+point.latitude.toFixed(7):localGrid(point).east+' / '+localGrid(point).north+' m':'—'}</dd></div></dl>
         ${event&&!exact&&point?'<p class="subtle-note">이 이벤트에는 위치값이 없습니다. 지도 표시는 가까운 시각의 기체 표본입니다.</p>':''}
         ${!point?'<p class="subtle-note">선택 시각에 연결 가능한 위치 표본 없음</p>':''}
-        ${session.preview?'<div class="flight-origin flight-preview-origin"><div><span>UI 예시 비행</span></div><small>경로·시각·고도는 미리보기용 데이터입니다.</small></div>':`<div class="flight-origin"><div><span>원본 근거</span><span>${App.esc(locator)}</span></div><b>${App.esc(path.split('/').at(-1)||'원본 파일 미연결')}</b><small>${App.esc(path.split('/').slice(0,-1).join(' / '))}</small><button data-original ${!locator||(session.actual&&!path)?'disabled':''}>원본 행 보기 ${App.icon('expand',12)}</button>${event?'<button data-timeline>타임라인에서 확인</button>':''}</div>`}
+        ${session.preview?'<div class="flight-origin flight-preview-origin"><div><span>UI 예시 비행</span></div><small>경로·시각·고도는 미리보기용 데이터입니다.</small></div>':`<div class="flight-origin"><div><span>원본 근거</span><span>${App.esc(locator)}</span></div><b>${App.esc(path.split('/').at(-1)||'원본 파일 미연결')}</b><small>${App.esc(path.split('/').slice(0,-1).join(' / '))}</small><button data-original title="${session.actual&&!path?'원본 증거 파일 경로가 연결되지 않았습니다.':'등록된 원본 파일의 해당 위치를 엽니다.'}" ${!locator||(session.actual&&!path)?'disabled':''}>원본 행 보기 ${App.icon('expand',12)}</button>${event?'<button data-timeline>타임라인에서 확인</button>':''}</div>`}
         <div class="flight-key-events"><span>주요 시점</span>${importantEvents.map(e=>`<button data-event="${e.id}" aria-pressed="${selected===e.id}"><time>${e.time}</time><span>${e.id==='e10'?'공백 전 마지막 표본':e.title}</span></button>`).join('')}</div>`;
       root.querySelectorAll('[data-event]').forEach(b=>b.onclick=()=>{stop();selected=b.dataset.event;sync(eventSeconds(flightEvents.find(e=>e.id===selected)));selectTab('details');});
       const original=root.querySelector('[data-original]');if(original)original.onclick=()=>Evidence.openPath(path,locator);
@@ -503,7 +512,11 @@
     root.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{stop();mapMode=b.dataset.view;root.querySelectorAll('[data-view]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));root.querySelector('.flight-satellite').hidden=mapMode!=='map';root.querySelector('.flight-map-host').hidden=mapMode==='map';if(mapMode==='map'&&session.actual){root.querySelector('.flight-satellite').hidden=true;root.querySelector('.flight-map-host').hidden=false;spatial.view('top');}else if(mapMode==='map'){if(!satelliteMounted){Satellite.mount(root.querySelector('.flight-satellite'));satelliteMounted=true;}}else spatial.view(mapMode);});
     root.querySelectorAll('[data-adjust]').forEach(b=>b.onclick=()=>mapMode==='map'?Satellite.control(b.dataset.adjust):spatial.adjust(b.dataset.adjust));
     slider.oninput=()=>{stop();selected=null;sync(slider.value);};
-    play.onclick=()=>{if(timer){stop();return;}if(second>=duration)second=0;selected=null;play.innerHTML=App.icon('pause',14);play.setAttribute('aria-label','일시 정지');timer=setInterval(()=>{sync(second+Number(root.querySelector('.flight-speed-value').value));if(second>=duration)stop();},1000);};
+    play.onclick=()=>{if(timer){stop();return;}if(second>=duration)second=0;selected=null;play.innerHTML=App.icon('pause',14);play.setAttribute('aria-label','일시 정지');
+      let previous=performance.now(),lastPaint=previous;
+      const tick=now=>{const elapsed=(now-previous)/1000;previous=now;second=Math.min(duration,second+elapsed*Number(root.querySelector('.flight-speed-value').value));
+        if(now-lastPaint>=50||second>=duration){sync(second);lastPaint=now;}
+        if(second>=duration)stop();else timer=requestAnimationFrame(tick);};timer=requestAnimationFrame(tick);};
     sync(second);
     const speedTrigger=root.querySelector('.flight-speed-trigger'),speedMenu=root.querySelector('.flight-speed-menu');
     function paintSpeed(){const value=root.querySelector('.flight-speed-value').value;speedTrigger.textContent=value+'×';speedMenu.querySelectorAll('[data-speed]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.speed===value)));}
