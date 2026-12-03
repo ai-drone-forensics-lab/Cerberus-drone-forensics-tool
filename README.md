@@ -4,7 +4,14 @@
 
 드론 기체와 모바일 앱의 아티팩트를 분석하고, 비행 경로와 사건 흐름을 원본 근거와 함께 확인 가능한 드론 포렌식 도구이다.
 
-현재 지원 기체: DJI NEO, DJI NEO 2, DJI Mavic Air 2, HOVERAir X1 Pro, Potensic ATOM 2, FIMI X8 SE 2022 V2
+## 지원 기체
+
+| 제조사 | 기종 |
+| --- | --- |
+| DJI | ![DJI NEO](https://badgen.net/badge/model/NEO/334155?label=) ![DJI NEO 2](https://badgen.net/badge/model/NEO%202/334155?label=) ![DJI Mavic Air 2](https://badgen.net/badge/model/Mavic%20Air%202/334155?label=) |
+| HOVERAir | ![HOVERAir X1 Pro](https://badgen.net/badge/model/X1%20Pro/0F766E?label=) |
+| Potensic | ![Potensic ATOM 2](https://badgen.net/badge/model/ATOM%202/0369A1?label=) |
+| FIMI | ![FIMI X8 SE 2022 V2](https://badgen.net/badge/model/X8%20SE%202022%20V2/C2410C?label=) |
 
 ## 사용한 기술
 

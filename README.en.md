@@ -4,7 +4,14 @@
 
 A drone forensics tool that analyzes artifacts from drone aircraft and mobile apps, and lets you review flight paths and the flow of events together with the original evidence.
 
-Supported aircraft: DJI NEO, DJI NEO 2, DJI Mavic Air 2, HOVERAir X1 Pro, Potensic ATOM 2, FIMI X8 SE 2022 V2
+## Supported Aircraft
+
+| Manufacturer | Model |
+| --- | --- |
+| DJI | ![DJI NEO](https://badgen.net/badge/model/NEO/334155?label=) ![DJI NEO 2](https://badgen.net/badge/model/NEO%202/334155?label=) ![DJI Mavic Air 2](https://badgen.net/badge/model/Mavic%20Air%202/334155?label=) |
+| HOVERAir | ![HOVERAir X1 Pro](https://badgen.net/badge/model/X1%20Pro/0F766E?label=) |
+| Potensic | ![Potensic ATOM 2](https://badgen.net/badge/model/ATOM%202/0369A1?label=) |
+| FIMI | ![FIMI X8 SE 2022 V2](https://badgen.net/badge/model/X8%20SE%202022%20V2/C2410C?label=) |
 
 ## Tech Stack
 
