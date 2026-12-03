@@ -18,6 +18,7 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if(args.Length==2&&args[0]=="--verify-portable-case"){VerifyPortableCase(args[1]);return;}
         if(args.Length==2&&args[0]=="--verify-standalone-analysis"){VerifyStandaloneAnalysis(args[1]);return;}
         if(args.Contains("--verify-demo-ui-review")){VerifyDemoUiReview();return;}
         if(args.Contains("--preview-demo-ui")){VerifyDemoUiReview(true);return;}

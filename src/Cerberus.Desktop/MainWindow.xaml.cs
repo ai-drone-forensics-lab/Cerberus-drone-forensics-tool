@@ -146,13 +146,10 @@ public partial class MainWindow : Window
         ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
         try
         {
-            var result = JsonSerializer.Deserialize<DesktopRunResult>(await File.ReadAllTextAsync(manifest), DesktopEngineClient.Json) ?? throw new InvalidDataException("분석 결과 파일이 비어 있습니다.");
-            var requestFile = Path.Combine(Path.GetDirectoryName(result.CaseDirectory)!, "_desktop", "request.json");
-            var request = JsonSerializer.Deserialize<DesktopRunRequest>(await File.ReadAllTextAsync(requestFile), DesktopEngineClient.Json) ?? throw new InvalidDataException("사건 입력 정보를 찾을 수 없습니다.");
-            if (!string.Equals(Path.GetFullPath(request.CaseDirectory), Path.GetFullPath(result.CaseDirectory), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("사건 경로가 다릅니다.");
+            var (result,request)=await Task.Run(()=>SavedCaseReader.Open(manifest));
             var selection = new EvidenceIntakeSelection(request.Manufacturer, request.Model, request.SourceFolders, request.FlightRecords, Path.GetDirectoryName(result.CaseDirectory)!, request.DjiKeys, request.FlightRecordPlatform, request.AdditionalInputs?.FirstOrDefault(i=>i.Key=="aircraft-sd")?.Path);
             progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "저장된 실제 분석 결과 검증");
-            await Task.Run(()=>AnalysisResultReader.Validate(result));
+            await Task.Run(()=>AnalysisResultReader.Validate(result,requireCommon:false));
             string? preparationWarning=null;
             if(selection.SourcePaths.Values.Any(p=>File.Exists(p)||Directory.Exists(p)) && engine is DesktopEngineClient client && await Task.Run(()=>EvidenceBrowserIndex.NeedsPreparation(result)))
             {
