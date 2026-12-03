@@ -1,10 +1,30 @@
 using System.IO;
 using System.Windows;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using Cerberus.Desktop;
 using Cerberus.Desktop.Services;
 
 internal static partial class Program
 {
+    private static void VerifyNativePickerCallbacks()
+    {
+        var sinkType = typeof(EvidencePathDialog).GetNestedType("SelectionEvents", BindingFlags.NonPublic)!;
+        var sink = Activator.CreateInstance(sinkType, new object?[] { null })!;
+        var unknown = Marshal.GetIUnknownForObject(sink);
+        try
+        {
+            foreach (var callback in new[] { typeof(EvidencePathDialog.IFileDialogEvents), typeof(EvidencePathDialog.IFileDialogControlEvents) })
+            {
+                var id = callback.GUID;
+                var result = Marshal.QueryInterface(unknown, in id, out var pointer);
+                try { Check(result == 0 && pointer != IntPtr.Zero, $"Shell can discover {callback.Name} callbacks"); }
+                finally { if (pointer != IntPtr.Zero) Marshal.Release(pointer); }
+            }
+        }
+        finally { Marshal.Release(unknown); }
+    }
+
     private static void VerifyNativePicker()
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

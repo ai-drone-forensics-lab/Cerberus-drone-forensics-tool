@@ -6,9 +6,11 @@ using System.Windows.Interop;
 namespace Cerberus.Desktop.Services;
 
 // One Shell browser: navigate with Open, or accept the highlighted file/folder.
-internal static class EvidencePathDialog
+// COM callback interfaces and their containing type must be public for QueryInterface.
+public static class EvidencePathDialog
 {
     private const uint SelectControl = 1001;
+    private const uint CurrentFolderControl = 1002;
     private const int Cancelled = unchecked((int)0x800704C7);
 
     public static string? Show(Window owner, string title)
@@ -21,7 +23,8 @@ internal static class EvidencePathDialog
             dialog.SetTitle(title);
             dialog.SetOkButtonLabel("열기");
             dialog.SetFileNameLabel("파일 이름");
-            ((IFileDialogCustomize)dialog).AddPushButton(SelectControl, "선택한 항목 등록");
+            ((IFileDialogCustomize)dialog).AddPushButton(SelectControl, "선택 항목 등록");
+            ((IFileDialogCustomize)dialog).AddPushButton(CurrentFolderControl, "현재 폴더 등록");
             var events = new SelectionEvents(dialog);
             dialog.Advise(events, out cookie);
             var result = dialog.Show(new WindowInteropHelper(owner).EnsureHandle());
@@ -59,15 +62,20 @@ internal static class EvidencePathDialog
         public string? Selection { get; private set; }
         public int OnButtonClicked(IFileDialogCustomize customize, uint control)
         {
-            if (control != SelectControl) return 0;
+            if (control != SelectControl && control != CurrentFolderControl) return 0;
             try
             {
                 IShellItem item;
-                try { dialog.GetCurrentSelection(out item); }
-                catch (COMException) { dialog.GetFolder(out item); }
+                if (control == CurrentFolderControl) dialog.GetFolder(out item);
+                else
+                {
+                    try { dialog.GetCurrentSelection(out item); }
+                    catch (COMException) { dialog.GetFolder(out item); }
+                }
                 if (ExistingPath(item) is { } path) { Selection = path; dialog.Close(0); }
+                else MessageBox.Show("실제 파일이나 폴더를 선택하세요. 폴더 안에 들어왔다면 ‘현재 폴더 등록’을 누르세요.", "증거 선택", MessageBoxButton.OK, MessageBoxImage.Information);
             }
-            catch (COMException) { }
+            catch (COMException) { MessageBox.Show("선택한 경로를 읽지 못했습니다. 폴더에 접근할 수 있는지 확인한 뒤 다시 선택하세요.", "증거 선택", MessageBoxButton.OK, MessageBoxImage.Information); }
             return 0;
         }
         public int OnFileOk(IFileDialog sender) => 0;
@@ -87,7 +95,7 @@ internal static class EvidencePathDialog
 
     // Methods retain the native vtable order, including unused slots.
     [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileDialog
+    public interface IFileDialog
     {
         [PreserveSig] int Show(IntPtr owner);
         void SetFileTypes(uint count, IntPtr filters);
@@ -116,7 +124,7 @@ internal static class EvidencePathDialog
     }
 
     [ComImport, Guid("E6FDD21A-163F-4975-9C8C-A69F1BA37034"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileDialogCustomize
+    public interface IFileDialogCustomize
     {
         void EnableOpenDropDown(uint control);
         void AddMenu(uint control, [MarshalAs(UnmanagedType.LPWStr)] string label);
@@ -124,7 +132,7 @@ internal static class EvidencePathDialog
     }
 
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellItem
+    public interface IShellItem
     {
         void BindToHandler(IntPtr context, ref Guid handler, ref Guid iid, out IntPtr result);
         void GetParent(out IShellItem parent);
@@ -134,7 +142,7 @@ internal static class EvidencePathDialog
     }
 
     [ComVisible(true), Guid("973510DB-7D7F-452B-8975-74A85828D354"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileDialogEvents
+    public interface IFileDialogEvents
     {
         [PreserveSig] int OnFileOk(IFileDialog dialog);
         [PreserveSig] int OnFolderChanging(IFileDialog dialog, IShellItem folder);
@@ -146,7 +154,7 @@ internal static class EvidencePathDialog
     }
 
     [ComVisible(true), Guid("36116642-D713-4B97-9B83-7484A9D00433"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileDialogControlEvents
+    public interface IFileDialogControlEvents
     {
         [PreserveSig] int OnItemSelected(IFileDialogCustomize customize, uint control, uint item);
         [PreserveSig] int OnButtonClicked(IFileDialogCustomize customize, uint control);

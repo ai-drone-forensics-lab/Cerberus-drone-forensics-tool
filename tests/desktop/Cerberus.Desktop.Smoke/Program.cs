@@ -18,6 +18,8 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        VerifyNativePickerCallbacks();
+        if (args.Contains("--verify-picker-callbacks")) return;
         if(args.Length==2&&args[0]=="--verify-timeline-pickers"){VerifyTimelinePickers(args[1]);return;}
         if(args.Length==2&&args[0]=="--verify-portable-case"){VerifyPortableCase(args[1]);return;}
         if(args.Length==2&&args[0]=="--verify-standalone-analysis"){VerifyStandaloneAnalysis(args[1]);return;}
