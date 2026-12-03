@@ -25,10 +25,11 @@ public static class ExternalAnalysisReader
             ? JsonSerializer.Deserialize<ExternalAnalysisManifest>(File.ReadAllText(path), DesktopEngineClient.Json)
                 ?? throw new InvalidDataException("외부 분석 결과 정보가 비어 있습니다.")
             : Discover(path);
-        if (string.IsNullOrWhiteSpace(manifest.Provenance) || manifest.CommonSha256.Length != 64 || manifest.AnalysisSha256.Length != 64)
+        if (string.IsNullOrWhiteSpace(manifest.Provenance) || manifest.AnalysisSha256?.Length != 64)
             throw new InvalidDataException("외부 분석 결과의 출처와 SHA-256이 필요합니다.");
         var parent = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        var common = Path.GetFullPath(manifest.CommonDatabase, parent);
+        var common = string.IsNullOrWhiteSpace(manifest.CommonDatabase) ? "" : Path.GetFullPath(manifest.CommonDatabase, parent);
+        if (!File.Exists(common)) common = "";
         var analysis = Path.GetFullPath(manifest.AnalysisDatabase, parent);
         var sources = new Dictionary<string, string>();
         foreach (var (key, folder) in manifest.SourceFolders ?? [])
@@ -55,6 +56,8 @@ public static class ExternalAnalysisReader
         using var db = AnalysisResultReader.Open(analysis);
         using var query = db.CreateCommand();
         query.Parameters.AddWithValue("$run", manifest.AnalysisRunId);
+        query.CommandText = "SELECT common_db_sha256 FROM analysis_run WHERE analysis_run_id=$run";
+        if (string.IsNullOrWhiteSpace(manifest.CommonSha256)) manifest=manifest with{CommonSha256=Convert.ToString(query.ExecuteScalar())??""};
         long Count(string sql) { query.CommandText = sql; return Convert.ToInt64(query.ExecuteScalar()); }
         var records = Count("SELECT count(*) FROM norm_record WHERE analysis_run_id=$run");
         var sessions = Count("SELECT count(*) FROM flight_session WHERE analysis_run_id=$run");
@@ -66,28 +69,26 @@ public static class ExternalAnalysisReader
         var result = new DesktopRunResult("외부 분석 · " + manifest.AnalysisSha256[..8], parent, common, analysis,
             manifest.AnalysisRunId, manifest.EngineVersion, records, sessions, events, actions, start, end, [], false,
             manifest.AnalysisSha256, manifest.CommonSha256);
-        AnalysisResultReader.Validate(result);
+        AnalysisResultReader.Validate(result, requireCommon:false);
         return (manifest, result);
     }
     private static ExternalAnalysisManifest Discover(string analysis)
     {
         if (!File.Exists(analysis)) throw new FileNotFoundException("analysis.sqlite3 파일 또는 분석 결과 JSON을 선택하세요.", analysis);
-        var common = Path.Combine(Path.GetDirectoryName(analysis)!, "common.sqlite3");
-        if (!File.Exists(common)) throw new FileNotFoundException("같은 폴더에 분석에 사용한 common.sqlite3가 필요합니다. 별도 경로는 external-analysis.json에 지정하세요.", common);
         AnalysisResultReader.ValidateSchema(analysis);
         using var db = AnalysisResultReader.Open(analysis); using var query = db.CreateCommand();
-        query.CommandText = "SELECT analysis_run_id,engine_version FROM analysis_run WHERE status='done' ORDER BY analysis_run_id DESC LIMIT 1";
-        long run; string version;
+        query.CommandText = "SELECT analysis_run_id,engine_version,common_db_sha256 FROM analysis_run WHERE status='done' ORDER BY analysis_run_id DESC LIMIT 1";
+        long run; string version, commonHash;
         using (var row = query.ExecuteReader())
         {
             if (!row.Read()) throw new InvalidDataException("완료된 Analysis 실행이 없습니다.");
-            run = row.GetInt64(0); version = row.GetString(1);
+            run = row.GetInt64(0); version = row.GetString(1);commonHash=row.GetString(2);
         }
         query.CommandText = "SELECT DISTINCT model FROM flight_session WHERE analysis_run_id=$run AND model IS NOT NULL AND model<>''";
         query.Parameters.AddWithValue("$run", run);
         var models = new List<string>(); using (var rows = query.ExecuteReader()) while (rows.Read()) models.Add(rows.GetString(0));
         static string Hash(string file) { using var stream = File.OpenRead(file); return Convert.ToHexString(SHA256.HashData(stream)); }
-        return new(common, analysis, run, Hash(common), Hash(analysis), version, "", string.Join(" · ", models), "Operator-selected local Analysis/Common pair");
+        return new("", analysis, run, commonHash, Hash(analysis), version, "", string.Join(" · ", models), "Operator-selected local Analysis database");
     }
 
 }

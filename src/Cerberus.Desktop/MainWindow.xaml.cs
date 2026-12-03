@@ -118,13 +118,13 @@ public partial class MainWindow : Window
     {
         ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
         progress.Prepare(new EvidenceIntakeSelection("", "", new Dictionary<string, string>(), [], Path.GetDirectoryName(Path.GetFullPath(path))!));
-        progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · Common/Analysis SHA-256 확인 중");
+        progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · Analysis SHA-256 확인 중");
         try
         {
             var opened = await Task.Run(() => ExternalAnalysisReader.Open(path));
             var manifest = opened.Manifest; var result = opened.Result;
             var selection = new EvidenceIntakeSelection(manifest.Manufacturer, manifest.Model, manifest.SourceFolders ?? new Dictionary<string, string>(), [], result.CaseDirectory);
-            progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · DB 쌍과 해시 검증 완료");
+            progress.Prepare(selection); progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · Analysis DB 검증 완료");
             var data = await Task.Run(() => { var presentation = new CasePresentation(result) { Browser=EvidenceBrowserIndex.Load(result) }; presentation.ConfigureOrigins(manifest.SourceFolders ?? new Dictionary<string,string>(), manifest.EvidenceLinks ?? []); presentation.LoadFlights(); return presentation; });
             if (manifest.SelectedSessionId is { } id && !data.Flights.Any(f => f.SessionId == id))
                 throw new InvalidDataException("선택한 세션에 표시 가능한 궤적이 없습니다.");

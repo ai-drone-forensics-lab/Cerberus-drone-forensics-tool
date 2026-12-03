@@ -22,6 +22,7 @@ public static class FlightPresentation
             using var rows = selected.ExecuteReader(); while (rows.Read()) selectedRecords.Add(rows.GetString(0));
         }
         var originRuns = new Dictionary<string, string>();
+        if (!string.IsNullOrEmpty(data.Result.CommonDatabase))
         using (var common = AnalysisResultReader.Open(data.Result.CommonDatabase))
         using (var source = common.CreateCommand())
         {
@@ -52,9 +53,11 @@ public static class FlightPresentation
             {
                 var current = reader.GetInt64(6);
                 if (current != segment || !reader.IsDBNull(8)) { groups.Add([]); segment = current; }
+                // Analysis-only viewing retains stored heights matching the selected Analysis basis tags.
                 var usableHeight = !reader.IsDBNull(5) && !reader.IsDBNull(7) && reader.GetString(7) == selectedHeight
                     && selectedBasis is not null && !reader.IsDBNull(9) && reader.GetString(9) == selectedBasis
-                    && selectedRun is not null && originRuns.TryGetValue(reader.GetString(10), out var commonRun) && commonRun == selectedRun;
+                    && selectedRun is not null && (string.IsNullOrEmpty(data.Result.CommonDatabase)
+                        || originRuns.TryGetValue(reader.GetString(10), out var commonRun) && commonRun == selectedRun);
                 groups[^1].Add(new((reader.GetDouble(utc ? 1 : 2) - origin), reader.GetDouble(3), reader.GetDouble(4), usableHeight ? reader.GetDouble(5) : null, reader.GetInt64(0), current, reader.IsDBNull(7) ? null : reader.GetString(7), reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetString(10)));
             }
             var points = groups.SelectMany(g => g).ToArray(); if (points.Length == 0) continue;

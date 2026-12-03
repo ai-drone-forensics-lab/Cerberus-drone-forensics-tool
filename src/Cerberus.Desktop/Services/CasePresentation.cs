@@ -210,6 +210,8 @@ public sealed class CasePresentation
     { originFolders = folders; originLinks = links; originsConfigured=true; records.Clear(); }
     public (string Path, string Locator, string Raw, bool Available) Origin(string sourceRecordId)
     {
+        if (string.IsNullOrEmpty(Result.CommonDatabase))
+            return ("", "Common DB 미연결 · 원본 위치 확인 불가", JsonSerializer.Serialize(new {source_record_id=sourceRecordId}), false);
         using var common = AnalysisResultReader.Open(Result.CommonDatabase); using var command = common.CreateCommand();
         command.CommandText = "SELECT source_file_ref,source_input_ref,record_locator FROM source_record WHERE source_record_id=$id"; command.Parameters.AddWithValue("$id", sourceRecordId);
         using var reader = command.ExecuteReader(); if (!reader.Read()) return ("", "", "", false);

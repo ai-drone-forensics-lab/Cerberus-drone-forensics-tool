@@ -71,12 +71,12 @@ public static class AnalysisResultReader
     {
         using var db=Open(path);using var query=db.CreateCommand();query.CommandText="PRAGMA user_version";return Convert.ToInt32(query.ExecuteScalar());
     }
-    public static void Validate(DesktopRunResult result)
+    public static void Validate(DesktopRunResult result, bool requireCommon = true)
     {
         ValidateSchema(result.AnalysisDatabase);
         static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)); }
         if (!Hash(result.AnalysisDatabase).Equals(result.AnalysisSha256, StringComparison.OrdinalIgnoreCase)
-            || !Hash(result.CommonDatabase).Equals(result.CommonSha256, StringComparison.OrdinalIgnoreCase))
+            || (requireCommon || !string.IsNullOrEmpty(result.CommonDatabase)) && !Hash(result.CommonDatabase).Equals(result.CommonSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("생성된 분석 결과의 해시가 일치하지 않습니다.");
         using var db = Open(result.AnalysisDatabase);
         using var command = db.CreateCommand();
