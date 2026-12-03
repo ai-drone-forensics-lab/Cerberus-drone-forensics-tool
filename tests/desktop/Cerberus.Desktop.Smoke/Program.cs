@@ -18,6 +18,9 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if(args.Contains("--verify-demo-ui-review")){VerifyDemoUiReview();return;}
+        if(args.Contains("--preview-demo-ui")){VerifyDemoUiReview(true);return;}
+        if(args.Length==2&&args[0]=="--verify-ui-feedback-december"){VerifyUiFeedbackDecember(args[1]);return;}
         if (args.Length==2&&args[0]=="--verify-behavior-graph-layout") { VerifyBehaviorGraphLayout(args[1]); return; }
         if (args.Contains("--verify-browser-paths200")) { VerifyBrowserPaths200(); return; }
         if (args.Length == 2 && args[0] == "--verify-assessments201") { VerifyAssessments201(args[1]); return; }

@@ -31,7 +31,8 @@ public partial class RecordsView
         var boxes = new Dictionary<string, (double X, double Y, double W)>();
         Empty.Visibility = Visibility.Collapsed;
         Count.Text = action is null ? "사건 식별 관측" : $"{observations.Select(o => o.Record.Id).Distinct().Count()}개 행동 근거 · UTC";
-        Caption.Text = "식별은 사건 전체 관측 · 행위/촬영물은 선택 비행과 연결 확정 비행의 별도 관측 · 요청·제어 선은 엔진 근거(점선: 보류) · 실행 귀속은 물리적 성공을 뜻하지 않습니다.";
+        Caption.Text = "표시 범위 · 식별은 사건 전체, 행위·촬영물은 선택 비행과 연결이 확정된 비행의 기록입니다.\n연결선 · 요청·제어 선은 분석 엔진이 찾은 근거이며, 점선은 연결이 보류된 관계입니다.\n실행 귀속 · 요청과 실행 기록이 연결됐다는 뜻이며, 실제 동작 성공을 뜻하지는 않습니다.";
+        Caption.Foreground=Brush("#657D8C");
         string limit = "같은 식별값, 같은 비행, 같은 요청의 인과관계는 서로 다른 판단입니다. 연결 보류와 미관측을 확정으로 바꾸지 않습니다.";
         void Node(string id, string text, string type, CaseRecord[] rows, string detail = "", Action? open = null, double? x = null, double? y = null, double? width = null)
         {

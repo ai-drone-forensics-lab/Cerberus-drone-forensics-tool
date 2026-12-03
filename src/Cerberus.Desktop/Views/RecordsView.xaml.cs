@@ -94,22 +94,29 @@ public partial class RecordsView : UserControl
         }
         foreach (var card in groups)
         {
-            var content = new StackPanel(); var header = Text(card.Title, 14); header.FontWeight = FontWeights.Bold; header.Margin = new Thickness(5, 5, 5, 14); content.Children.Add(header);
+            var content = new StackPanel(); var header = Text(card.Title, 14); header.FontWeight = FontWeights.Bold; header.Margin = new Thickness(5, 5, 5, 12); content.Children.Add(header);
+            content.Children.Add(new Border{Height=1,Background=Brush("#306C889A"),Margin=new Thickness(5,0,5,10)});
             foreach (var row in card.Rows)
             {
-                var button = Button("", (_, _) => ShowRecord(row)); button.Tag = row.Id; button.BorderThickness = new Thickness(0); button.Background = Brushes.Transparent; button.Padding = new Thickness(0, 4, 0, 4); button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                var line = new Grid { Width = 246 }; line.ColumnDefinitions.Add(new() { Width = new GridLength(multipleDates ? 100 : 64) }); line.ColumnDefinitions.Add(new());
+                var button = Button("", (_, _) => ShowRecord(row)); button.Style=(Style)FindResource("RangeApplyAction"); button.Tag = row.Id; button.BorderThickness = new Thickness(0); button.BorderBrush=Brushes.Transparent; button.Background = Brush("#45FFFFFF"); button.Padding = new Thickness(6, 5, 6, 5); button.Margin=new Thickness(0,0,0,4); button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                var line = new Grid { Width = 234 }; line.ColumnDefinitions.Add(new() { Width = new GridLength(multipleDates ? 100 : 64) }); line.ColumnDefinitions.Add(new());
                 var time = Text(TimeLabel(row, workspace.Presentation is not null && row.UtcSeconds is not null), 11); time.ToolTip = row.Time; line.Children.Add(time); var detail = new StackPanel(); detail.Children.Add(new TextBlock { Text = row.Title, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = row.Title, MaxWidth = multipleDates ? 140 : 172 }); detail.Children.Add(Text(row.Source, 9, "#8397A4")); Grid.SetColumn(detail, 1); line.Children.Add(detail); button.Content = line; content.Children.Add(button);
             }
-            var panel = new Border { Width = 276, Padding = new Thickness(14), CornerRadius = new CornerRadius(16), Background = Brush("#E6DDE7EE"), BorderBrush = Brush("#A6B5C4CF"), BorderThickness = new Thickness(1), Child = content };
+            var panel = new Border { Width = 276, Padding = new Thickness(14), CornerRadius = new CornerRadius(18), Background = Brush("#B8EEF4F7"), BorderBrush = Brush("#E6FFFFFF"), BorderThickness = new Thickness(1), Child = content,
+                Effect=new System.Windows.Media.Effects.DropShadowEffect{Color=Color.FromRgb(120,144,156),Opacity=.10,BlurRadius=14,ShadowDepth=5} };
             panel.Measure(new Size(276, double.PositiveInfinity)); var height = Math.Max(130, panel.DesiredSize.Height); panel.Height = height;
             WCanvas.SetLeft(panel, card.Left); WCanvas.SetTop(panel, card.Upper ? 254 - height : 322); Canvas.Children.Add(panel);
             var x = X(card.Main); var center = card.Left + 138; var turn = card.Upper ? 270 : 306; var target = card.Upper ? 254 : 322;
             Canvas.Children.Add(new Path { Data = Geometry.Parse(FormattableString.Invariant($"M{x} 282V{turn}H{center}V{target}")), Stroke = Brush("#B4C3CD"), StrokeThickness = 1 });
             var marker = Button("", (_, _) => ShowRecord(card.Main)); marker.Style = (Style)FindResource("GraphNode"); marker.Background = Brush("#F2F7FA"); marker.BorderBrush = Brush("#91A7B7"); marker.Width = marker.Height = 11; marker.Padding = new Thickness(0); marker.ToolTip = card.Main.Time + " " + card.Title; WCanvas.SetLeft(marker, x - 5.5); WCanvas.SetTop(marker, 276.5); Canvas.Children.Add(marker);
         }
-        var first = Text(TimeLabel(rows[0]), 10, "#8397A4"); WCanvas.SetLeft(first, 28); WCanvas.SetTop(first, 296); Canvas.Children.Add(first);
-        var last = Text(TimeLabel(rows[^1]), 10, "#8397A4"); last.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); WCanvas.SetLeft(last, 1172 - last.DesiredSize.Width); WCanvas.SetTop(last, 296); Canvas.Children.Add(last);
+        void TimeBadge(CaseRecord row,bool last)
+        {
+            var label=Text(TimeLabel(row),10,"#405866");label.FontWeight=FontWeights.SemiBold;
+            var badge=new Border{Child=label,Padding=new Thickness(7,4,7,4),CornerRadius=new CornerRadius(7),Background=Brush("#F2FFFFFF"),BorderBrush=Brush("#96AFC0"),BorderThickness=new Thickness(1),ToolTip="표시 기록 경계 · UTC"};
+            badge.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));WCanvas.SetLeft(badge,last?1172-badge.DesiredSize.Width:28);WCanvas.SetTop(badge,292);Canvas.Children.Add(badge);
+        }
+        TimeBadge(rows[0],false);TimeBadge(rows[^1],true);
     }
     private sealed class TimelineCard(string title, CaseRecord[] rows, CaseRecord main)
     { public string Title = title; public CaseRecord[] Rows = rows; public CaseRecord Main = main; public bool Upper; public double Left; }

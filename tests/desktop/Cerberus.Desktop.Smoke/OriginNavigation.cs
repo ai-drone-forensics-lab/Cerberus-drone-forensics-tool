@@ -46,7 +46,7 @@ internal static partial class Program
                 Check(((TextBox)view.FindName("Raw")).SelectedText=="TARGET observed state","Native raw viewer selects source bytes rather than the wrong CR-counted line");
                 Check(((System.Windows.Media.SolidColorBrush)((TextBox)view.FindName("Raw")).SelectionBrush).Color==System.Windows.Media.Color.FromRgb(255,219,112),"Raw source locations use a persistent yellow highlight");
                 await view.OpenPath("ios/CAMLinux.bin","line 2 · byte 6–18");
-                var modes=((StackPanel)view.FindName("ViewModes")).Children.OfType<RadioButton>();
+                var modes=((Panel)view.FindName("ViewModes")).Children.OfType<RadioButton>();
                 Check(modes.Single(b=>(string)b.Tag=="HEX").IsChecked==true&&!modes.Single(b=>(string)b.Tag=="원문 보기").IsEnabled,"Encoded CAMLinux bytes open in HEX without claiming decoded text is original");
                 Check(((TextBox)view.FindName("Raw")).SelectedText=="01","HEX origins select the exact encoded source byte");
                 Check(hashes.All(pair=>SHA256.HashData(File.ReadAllBytes(pair.Key)).SequenceEqual(pair.Value)),"Origin navigation preserves every source byte");

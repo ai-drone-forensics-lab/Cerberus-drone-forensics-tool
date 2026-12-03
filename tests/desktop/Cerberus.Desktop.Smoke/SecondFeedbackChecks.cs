@@ -41,7 +41,7 @@ internal static partial class Program
                 var apply=(Button)timeline.FindName("ApplyRange");apply.ApplyTemplate();
                 Check(((Border)apply.Template.FindName("Surface",apply)).Background==apply.Background,"Range apply control renders its filled button surface");
                 var cards=((Canvas)timeline.FindName("Canvas")).Children.OfType<Border>().Where(b=>b.Child is StackPanel).ToArray();
-                Check(cards.Length>0&&cards.All(b=>((SolidColorBrush)b.Background).Color==Color.FromArgb(230,221,231,238)),"Actual result cards use the stronger timeline surface");
+                Check(cards.Length>0&&cards.All(b=>((SolidColorBrush)b.Background).Color.A is >0 and <255),"Actual result cards use soft translucent timeline surfaces");
                 Check(cards.All(b=>((StackPanel)b.Child).Children[0] is TextBlock),"Timeline headings are labels; only evidence rows are buttons");
                 Check(!((TextBlock)timeline.FindName("Count")).Text.Contains("페이지"),"Unexplained single-page label is absent");Capture(shell,"02-timeline");
                 var record=data.TimelineFacts.SelectMany(f=>f.Evidence.Where(e=>!e.Position)).Select(e=>data.Event(e.Id)).OfType<Cerberus.Desktop.Models.CaseRecord>().First(r=>r.UtcSeconds.HasValue);

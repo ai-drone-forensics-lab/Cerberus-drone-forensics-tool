@@ -24,6 +24,9 @@ public partial class DashboardView : UserControl
     private int galleryVersion;
     private DashboardViewModel? observed;
     public event Action<string>? SelectedFlightChanged;
+    public event Action<string>? EvidenceSearchRequested;
+    private void EvidenceSearchChanged(object sender, TextChangedEventArgs e)
+    { if(IsLoaded)EvidenceSearchRequested?.Invoke(EvidenceSearch.Text); }
     public DashboardView()
     {
         InitializeComponent();

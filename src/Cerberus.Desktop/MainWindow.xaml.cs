@@ -55,6 +55,7 @@ public partial class MainWindow : Window
         };
         dashboard.PageRequested += page => _ = Navigate(page);
         dashboard.EvidenceRequested += key => { _ = Navigate("files"); if (key.Length > 0) files.SelectSource(key); };
+        Dashboard.EvidenceSearchRequested += async query => { await Navigate("files"); files.SetSearchQuery(query); };
         dashboard.FlightRequested += () => _ = Navigate("flight");
         Dashboard.FlightSelected += id => { dashboard.SelectFlight(id); _ = Navigate("flight", id); };
         Dashboard.SelectedFlightChanged += id => dashboard.SelectFlight(id);

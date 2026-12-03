@@ -51,7 +51,7 @@ internal static partial class Program
         {
             try
             {
-                RadioButton Mode(string tag)=>((StackPanel)view.FindName("ViewModes")).Children.OfType<RadioButton>().Single(b=>(string)b.Tag==tag);
+                RadioButton Mode(string tag)=>((Panel)view.FindName("ViewModes")).Children.OfType<RadioButton>().Single(b=>(string)b.Tag==tag);
                 async Task Expect(string path,bool table,bool raw,string selected)
                 {
                     await view.OpenPath(path);host.UpdateLayout();

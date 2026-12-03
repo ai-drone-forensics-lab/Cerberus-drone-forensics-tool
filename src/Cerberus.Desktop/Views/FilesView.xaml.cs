@@ -29,8 +29,10 @@ public partial class FilesView : UserControl
     public FilesView(EvidenceWorkspace workspace)
     {
         this.workspace = workspace; InitializeComponent(); Tree.ItemsSource = workspace.Roots; FileTabs.ItemsSource = tabs;
+        Loaded += (_,_) => SearchChanged(Search,new TextChangedEventArgs(TextBox.TextChangedEvent,UndoAction.None));
         Raw.SelectionBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 219, 112)); Raw.SelectionOpacity = .75;
         var cells = new Style(typeof(DataGridCell), Rows.CellStyle);
+        cells.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(6,2,6,2)));
         var selectedCell = new Trigger { Property = DataGridCell.IsSelectedProperty, Value = true };
         selectedCell.Setters.Add(new Setter(Control.BackgroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 235, 164))));
         selectedCell.Setters.Add(new Setter(Control.ForegroundProperty, System.Windows.Media.Brushes.Black));
@@ -66,7 +68,7 @@ public partial class FilesView : UserControl
     }
     public void Reset()
     {
-        generation++; searchCancellation?.Cancel(); Media.Stop(); Media.Source = null;
+        generation++; searchCancellation?.Cancel(); Media.Stop(); Media.Source = null; PreviewPaging.Visibility=Visibility.Collapsed;
         tabs.Clear(); states.Clear(); selected = folder = null; capabilities = EvidencePreviewCapabilities.None; UpdateModes(); Raw.Clear(); Rows.ItemsSource = null; Picture.Source = null; Info.Text = "";
         Search.Clear(); Listing.ItemsSource = workspace.Roots;
         Notice.Text = workspace.Warning;
@@ -108,7 +110,7 @@ public partial class FilesView : UserControl
     {
         try
         {
-            workspace.Load(node); folder = node; Listing.ItemsSource = node.Children; Breadcrumb.Text = (workspace.IsDemo ? "예시 사본 / " : "원본 입력 / ") + node.Path;
+            workspace.Load(node); folder = node; Listing.ItemsSource = node.Children;
             foreach (var button in SourceButtons.Children.OfType<RadioButton>())
             {
                 var rootKey=node.Path.Split('/')[0];var active = Convert.ToString(button.Tag) == (rootKey=="aircraft-sd"?"aircraft":rootKey);
@@ -124,13 +126,6 @@ public partial class FilesView : UserControl
     private async void ListOpen(object sender, MouseButtonEventArgs e)
     { if (Listing.SelectedItem is EvidenceNode node) { if (node.IsDirectory) ShowFolder(node); else await OpenFile(node); } }
     private void SourceClick(object sender, RoutedEventArgs e) => SelectSource((string)((FrameworkElement)sender).Tag);
-    private void ParentClick(object sender, RoutedEventArgs e)
-    {
-        if (folder is null) return;
-        var split = folder.Path.LastIndexOf('/');
-        if (split < 0) { folder = null; Listing.ItemsSource = workspace.Roots; Breadcrumb.Text = "작업 폴더"; }
-        else if (workspace.Find(folder.Path[..split]) is { } parent) ShowFolder(parent);
-    }
     private async Task OpenFile(EvidenceNode node, string location = "")
     {
         if (node.IsDirectory) return;
@@ -163,7 +158,7 @@ public partial class FilesView : UserControl
     private void CloseTab(object sender, RoutedEventArgs e)
     {
         e.Handled = true; if (((Button)sender).Tag is not EvidenceNode node) return;
-        states.Remove(node.Path); tabs.Remove(node); if (tabs.Count == 0) { generation++; selected = null; capabilities = EvidencePreviewCapabilities.None; UpdateModes(); Raw.Clear(); Rows.ItemsSource = null; Info.Text = ""; Picture.Source = null; Media.Stop(); Media.Source = null; }
+        states.Remove(node.Path); tabs.Remove(node); if (tabs.Count == 0) { generation++; selected = null; PreviewPaging.Visibility=Visibility.Collapsed; capabilities = EvidencePreviewCapabilities.None; UpdateModes(); Raw.Clear(); Rows.ItemsSource = null; Info.Text = ""; Picture.Source = null; Media.Stop(); Media.Source = null; }
     }
     private async void ModeClick(object sender, RoutedEventArgs e)
     {
@@ -184,10 +179,11 @@ public partial class FilesView : UserControl
     private async void PreviousPage(object sender, RoutedEventArgs e) { if (page > 0) { page--; await RefreshPreview(); } }
     private async void NextPage(object sender, RoutedEventArgs e) { if (hasNext) { page++; await RefreshPreview(); } }
     private async void TableChanged(object sender, SelectionChangedEventArgs e) { if (!updating) { page = 0; await RefreshPreview(); } }
-    private void PreviewColumn(object? sender, DataGridAutoGeneratingColumnEventArgs e) { if(e.PropertyName=="__cerberus_rowid")e.Column.Header="rowid"; e.Column.Width = new DataGridLength(110); }
+    private void PreviewColumn(object? sender, DataGridAutoGeneratingColumnEventArgs e) { if(e.PropertyName=="__cerberus_rowid")e.Column.Header="rowid"; e.Column.Width = new DataGridLength(90); }
     private async Task RefreshPreview()
     {
         if (selected is not { } node) return;
+        PreviewPaging.Visibility=Visibility.Collapsed;
         if (!capabilities.Supports(mode)) mode = capabilities.DefaultMode;
         UpdateModes();
         var token = ++generation; var selectedTable = requestedTable ?? Tables.SelectedItem as string; var rowId = requestedRow; requestedRow = null; requestedTable = null;
@@ -214,6 +210,8 @@ public partial class FilesView : UserControl
             Raw.Text = result.Text; Notice.Text = result.Table is not null ? result.Text : workspace.IsDemo ? "예시 기록 · 실제 증거 아님" : "읽기 전용";
             if (result.PageIndex >= 0) page = result.PageIndex;
             hasNext = result.HasNext; PageLabel.Text = $"{page + 1} 페이지";
+            PreviewPaging.Visibility=page>0||hasNext?Visibility.Visible:Visibility.Collapsed;
+            PreviewPrevious.IsEnabled=page>0;PreviewNext.IsEnabled=hasNext;
             updating = true;
             if (result.Tables is { } names) { Tables.ItemsSource = names; Tables.SelectedItem = names.Contains(selectedTable) ? selectedTable : names.FirstOrDefault(); Tables.Visibility = Visibility.Visible; }
             else Tables.Visibility = Visibility.Collapsed;
@@ -252,8 +250,10 @@ public partial class FilesView : UserControl
         {
             await Task.Delay(250, cancellation.Token);
             var roots = workspace.Roots.ToArray();
+            var indexed=workspace.Browser?.Nodes.Values.ToArray();
             var matches = await Task.Run(() =>
             {
+                if(indexed is not null)return indexed.Where(n=>n.Path.Contains(query,StringComparison.OrdinalIgnoreCase)).Take(5000).ToList();
                 var found = new List<EvidenceNode>();
                 void Visit(EvidenceNode node)
                 {
@@ -276,6 +276,7 @@ public partial class FilesView : UserControl
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
     }
+    public void SetSearchQuery(string query) => Search.Text=query;
     private async void HashClick(object sender, RoutedEventArgs e)
     {
         var node = Listing.SelectedItem as EvidenceNode ?? selected; if (node is null || node.IsDirectory) return;
