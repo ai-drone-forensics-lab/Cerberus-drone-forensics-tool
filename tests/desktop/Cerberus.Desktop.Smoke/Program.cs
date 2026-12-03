@@ -18,6 +18,7 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if(args.Length==2&&args[0]=="--verify-timeline-pickers"){VerifyTimelinePickers(args[1]);return;}
         if(args.Length==2&&args[0]=="--verify-portable-case"){VerifyPortableCase(args[1]);return;}
         if(args.Length==2&&args[0]=="--verify-standalone-analysis"){VerifyStandaloneAnalysis(args[1]);return;}
         if(args.Contains("--verify-demo-ui-review")){VerifyDemoUiReview();return;}
@@ -300,14 +301,14 @@ internal static partial class Program
                 string[] Labels() => ((Canvas)view.FindName("Canvas")).Children.OfType<Button>().Select(b => b.Content is TextBlock t ? t.Text : b.Content?.ToString() ?? "").ToArray();
                 Check(new[] { "기록", "선택 비행", "식별", "행위", "요청·제어", "촬영물", "기체", "Android", "iOS" }.All(label => Labels().Contains(label)), "Original mindmap structure and all source branches are retained");
                 Capture("behavior-mindmap");
-                view.SelectSession(24); var picker = (ComboBox)view.FindName("ActionPicker"); picker.SelectedItem = picker.Items.OfType<ActionChoice>().Single(a => a.Id == 502);
-                var cross = data.BehaviorEvidence((ActionChoice)picker.SelectedItem);
+                view.SelectSession(24); Check(view.FindName("ActionPicker") is null, "Session graph omits action selection");
+                var cross = data.BehaviorEvidence(data.Actions(null).Single(a => a.Id == 502));
                 Check(cross.Any(o => o.Phase == "request" && o.Record.Source == "Android") && cross.Any(o => o.Phase == "receive" && o.Record.Source == "기체") && !cross.Any(o => o.Phase == "execute"), "Request/reply uses actual Android/aircraft evidence without inventing execution");
                 Check(Labels().Any(label => label.StartsWith("요청 · Android")), "Cross-source request is visibly labelled Android"); Capture("behavior-cross-source");
-                view.SelectSession(49); picker = (ComboBox)view.FindName("ActionPicker");
-                Check(picker.SelectedItem is ActionChoice ios && data.BehaviorEvidence(ios).Any(o => o.Record.Source == "iOS"), "iOS session displays its own actual action evidence"); Capture("behavior-ios");
-                view.SelectSession(8); picker.SelectedItem = picker.Items.OfType<ActionChoice>().Single(a => a.Id == 911);
-                Check(data.BehaviorEvidence((ActionChoice)picker.SelectedItem).Where(o => o.Phase == "execute").All(o => !o.Accepted), "A911 execution candidates remain unaccepted"); Capture("behavior-pending");
+                view.SelectSession(49);
+                Check(data.Actions(49).SelectMany(data.BehaviorEvidence).Any(o => o.Record.Source == "iOS"), "iOS session displays its own actual action evidence"); Capture("behavior-ios");
+                view.SelectSession(8);
+                Check(data.BehaviorEvidence(data.Actions(null).Single(a => a.Id == 911)).Where(o => o.Phase == "execute").All(o => !o.Accepted), "A911 execution candidates remain unaccepted"); Capture("behavior-pending");
                 Console.WriteLine("PASS: Native original-layout behavior mindmaps verified.");
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
@@ -370,7 +371,7 @@ internal static partial class Program
                 Check(await browser.CoreWebView2.ExecuteScriptAsync("!document.body.innerText.includes('NaN')&&!document.body.innerText.includes('undefined')") == "true", "Live WPF detail clocks and height fields are valid");
                 var workspace = new EvidenceWorkspace(); workspace.Configure(false); workspace.Presentation = data;
                 var timeline = new RecordsView(workspace, false); timeline.SelectSession(8);
-                Check(((ComboBox)timeline.FindName("ClockDomain")).Items.Count == 1 && ((TextBox)timeline.FindName("StartTime")).Text.StartsWith("05:"), "Timeline filters use UTC without KST or relative-clock options");
+                Check(((ComboBox)timeline.FindName("ClockDomain")).Items.Count == 1 && ((Cerberus.Desktop.Controls.TimelineTimePicker)timeline.FindName("StartTime")).SelectedTime?.Hours==5, "Timeline filters use UTC without KST or relative-clock options");
                 var timelineChoices = ((ComboBox)timeline.FindName("Scope")).Items.OfType<ComboBoxItem>().Select(i => i.Tag).OfType<SessionChoice>().ToArray();
                 Check(timelineChoices.SequenceEqual(data.TimelineSessions) && timelineChoices.All(s => s.Start.HasValue && s.End.HasValue), "Timeline selector includes every UTC analysis result");
                 var emptySession = timelineChoices.First(s => TimelineNarrative.Stories(data, s.Id, s.Start, s.End, null).Length == 0);
@@ -388,7 +389,7 @@ internal static partial class Program
                 Check(data.ActionEvidence(data.Actions(null).Single(a => a.Id == 825)).Any(r => r.Id == "E1661"), "Action graph retains a confirmed-fact event without a direct action_id");
                 var identityView = new RecordsView(workspace, true);
                 ((ComboBox)identityView.FindName("Scope")).SelectedIndex = 0;
-                Check(((ComboBox)identityView.FindName("ActionPicker")).Visibility == Visibility.Collapsed, "Record connections open the identity/source overview before a single action");
+                Check(identityView.FindName("ActionPicker") is null, "Record connections open the identity/source overview before a single action");
                 var identityLabels = ((Canvas)identityView.FindName("Canvas")).Children.OfType<Button>().Select(b => b.Content is TextBlock t ? t.Text : b.Content?.ToString() ?? "").ToArray();
                 Check(new[] { "기체", "Android", "iOS" }.All(source => identityLabels.Any(label => label.StartsWith(source + " · "))), "Identity graph visibly contains aircraft, Android and iOS nodes");
                 Check(data.Actions(24).Any(a => a.Id == 502), "Phone session selector includes actions explicitly linked through its session_link");
@@ -488,7 +489,7 @@ internal static partial class Program
         var workspace = new EvidenceWorkspace(); workspace.Configure(false); workspace.Presentation = presentation;
         var timeline = new RecordsView(workspace, false); var graph = new RecordsView(workspace, true);
         graph.SelectSession(presentation.DefaultSession);
-        var action = (ActionChoice)((ComboBox)graph.FindName("ActionPicker")).SelectedItem;
+        var action = presentation.Actions(presentation.DefaultSession).Single(a => a.Id == 911);
         Check(action.Id == 911 && action.Execute == "user_request" && action.LinkState == "pending", "Original graph preserves A911 execution attribution and pending linkage together");
         var scope = (ComboBox)timeline.FindName("Scope");
         Check(!scope.Items.OfType<ComboBoxItem>().Any(i => i.Tag is SessionChoice { Start: null }), "Relative-only session is not offered by UTC timeline");

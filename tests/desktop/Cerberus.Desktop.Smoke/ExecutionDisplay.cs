@@ -38,13 +38,12 @@ internal static partial class Program
             {
                 var chosen = data.Actions(null).FirstOrDefault(a => a.Function == "SOT_INDEX") ?? data.Actions(null).First();
                 view.SelectSession(chosen.SessionId);
-                var picker = (ComboBox)view.FindName("ActionPicker");
-                picker.SelectedItem = picker.Items.OfType<ActionChoice>().Single(a => a.Id == chosen.Id);
+                Check(view.FindName("ActionPicker") is null, "Session graph omits the action selector");
                 host.UpdateLayout();
                 var nodes = ((Canvas)view.FindName("Canvas")).Children.OfType<Button>().ToArray();
                 var execution = nodes.Single(b => b.Content is TextBlock t && t.Text.StartsWith("실행 ·"));
-                Check(((TextBlock)execution.Content).Text == BehaviorPresentation.ExecutionLabel(chosen), "Native graph displays the stored execution verdict");
-                Check(execution.ToolTip.ToString()!.Contains("직접 실행 관측"), "Native graph exposes direct and inferred evidence separately");
+                var count = data.Actions(chosen.SessionId).SelectMany(data.BehaviorEvidence).Where(o => o.Phase == "execute").Select(o => o.Record.Id).Distinct().Count();
+                Check(((TextBlock)execution.Content).Text == (count == 0 ? "실행 · 근거 없음" : $"실행 · {count}건"), "Session graph shows execution record counts without assigning action causality");
                 var bitmap = new RenderTargetBitmap((int)host.ActualWidth, (int)host.ActualHeight, 96, 96, PixelFormats.Pbgra32); bitmap.Render(host);
                 var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
                 var output = Path.Combine(Environment.CurrentDirectory, ".local", "issue193"); Directory.CreateDirectory(output);

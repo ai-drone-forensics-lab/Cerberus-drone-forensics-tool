@@ -70,7 +70,7 @@ internal static partial class Program
                 var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};var attempts=0;
                 timer.Tick+=(_,_)=>
                 {
-                    var popup=app.Windows.OfType<Window>().FirstOrDefault(w=>w.Title=="관측·사건 근거");if(popup is null)return;
+                    var popup=app.Windows.OfType<Window>().FirstOrDefault(w=>w.Title=="기록 목록");if(popup is null)return;
                     var picker=Descendants<ComboBox>(popup).Single();
                     if(Convert.ToString(picker.SelectedItem)!="사건 평가"){picker.SelectedItem="사건 평가";return;}
                     if(Descendants<ListBox>(popup).Single().Items.Count==0&&attempts++<50)return;

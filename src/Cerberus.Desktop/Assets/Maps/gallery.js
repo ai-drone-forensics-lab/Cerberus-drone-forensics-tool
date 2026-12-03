@@ -136,7 +136,7 @@ function setCards(cards,selected){
   flightCardDesigns=cards;flightCardIndex=Math.max(0,cards.findIndex(c=>c.id===selected));
   for(const [index,card] of cards.entries()){
     const element=cardTemplate.cloneNode(true);element.dataset.cardIndex=index;element.setAttribute('aria-label',`${index+1} / ${cards.length} · ${card.date}`);
-    element.querySelector('.record-map').replaceChildren();element.querySelector('.record-image-heading time').textContent=card.date;
+    element.querySelector('.record-map').replaceChildren();element.querySelector('.record-image-heading time').textContent=card.date.replace(/ · UTC$/, '');
     element.querySelector('.record-time-range').textContent=card.startTime+' — '+card.endTime;
     element.querySelectorAll('[data-flight-card]').forEach(button=>{button.dataset.flightCard=card.id;button.setAttribute('aria-label',card.date+' · 궤적 열기');});
     const metrics=element.querySelectorAll('dd');[card.duration,card.altitude,card.distance].forEach((v,i)=>metrics[i].textContent=v);

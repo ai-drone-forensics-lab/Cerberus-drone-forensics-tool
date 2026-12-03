@@ -81,10 +81,12 @@ internal static partial class Program
                 await shell.OpenResultAsync(manifest);
                 var dashboard=(DashboardView)shell.FindName("Dashboard");var vm=(DashboardViewModel)dashboard.DataContext;
                 Check(vm.Presentation is not null&&vm.SelectedFlight is not null,"HOVER Analysis result opens with its actual selected track");
-                var hashes=new[]{vm.Result!.AnalysisDatabase,vm.Result.CommonDatabase}.ToDictionary(p=>p,Hash);
+                var hashes=new[]{vm.Result!.AnalysisDatabase,vm.Result.CommonDatabase}.Where(p=>!string.IsNullOrEmpty(p)).ToDictionary(p=>p,Hash);
                 Check(!Descendants<TextBlock>(dashboard).Any(t=>t.Text.Contains("통계 기준")),"Dashboard omits the redundant metric scope line");
                 var selected=vm.SelectedFlight??throw new InvalidOperationException("No selected trajectory");var other=vm.Presentation!.Flights.FirstOrDefault(f=>f.Id!=selected.Id);
                 if(other is not null){vm.SelectFlight(other.Id);Check(vm.FlightRange.Contains(other.StartTime)&&vm.Duration==other.Duration,"Changing selected track updates the existing footer and values together");vm.SelectFlight(selected.Id);}
+                var events=vm.Presentation.Flights.ToDictionary(f=>f.Id,f=>vm.Presentation.Events(f.SessionId,size:500).Records.Select(r=>new{r.Id,r.Title,r.Source,r.Time,r.Path,r.Locator,r.RecordId,Sec=r.UtcSeconds-f.BaseTime}));
+                File.WriteAllText(Path.Combine(output,"map-payload.json"),System.Text.Json.JsonSerializer.Serialize(new{cards=vm.Presentation.Flights,selected=selected.Id,events},CasePresentation.WebJson));
                 var saved=vm.Sources.ToArray();vm.Sources.Clear();
                 foreach(var key in new[]{"aircraft","android","ios","aircraft-sd"})vm.Sources.Add(new(key,key,1,.25));
                 shell.UpdateLayout();var scroll=(ScrollViewer)dashboard.FindName("EvidenceSourcesScroll");
@@ -96,13 +98,13 @@ internal static partial class Program
                 Check(((TextBox)files.FindName("Search")).Text=="no-such-evidence-20261203","Sidebar text search navigates and forwards the typed query");Capture(shell,"02-sidebar-search");
                 vm.Navigate.Execute("timeline");shell.UpdateLayout();var timeline=(RecordsView)((ContentControl)dashboard.FindName("PageHost")).Content;
                 var canvas=(Canvas)timeline.FindName("Canvas");
-                Check(canvas.Children.OfType<Border>().Count(b=>Convert.ToString(b.ToolTip)=="표시 기록 경계 · UTC")==2,"Both timeline time boundaries have visible badges");
+                Check(!canvas.Children.OfType<Border>().Any(b=>Convert.ToString(b.ToolTip)=="표시 기록 경계 · UTC"),"Timeline omits detached boundary badges");
                 var cards=canvas.Children.OfType<Border>().Where(b=>b.Child is StackPanel).ToArray();
                 Check(cards.Length>0&&cards.All(b=>((SolidColorBrush)b.Background).Color.A is >0 and <255),"Timeline cards use soft translucent surfaces");
                 Check(cards.SelectMany(b=>((StackPanel)b.Child).Children.OfType<Button>()).All(b=>{b.ApplyTemplate();return ((Border)b.Template.FindName("Surface",b)).Background is SolidColorBrush brush&&brush.Color.A<128;}),"Evidence rows avoid opaque white rectangles");Capture(shell,"03-hover-timeline");
                 vm.Navigate.Execute("analysis");shell.UpdateLayout();var graph=(RecordsView)((ContentControl)dashboard.FindName("PageHost")).Content;
                 var caption=((TextBlock)graph.FindName("Caption")).Text;
-                Check(caption.Split('\n').Length==3&&caption.Contains("표시 범위")&&caption.Contains("연결선")&&caption.Contains("실행 귀속"),"Graph explanation separates scope, links and execution attribution");Capture(shell,"04-hover-graph");
+                Check(caption.Split('\n').Length==3&&caption.Contains("표시 범위")&&caption.Contains("연결선")&&caption.Contains("요청·제어"),"Graph explanation separates scope, links and execution attribution");Capture(shell,"04-hover-graph");
                 var folder=Path.Combine(output,"preview-fixture");Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(folder,"small.txt"),"short evidence text");File.WriteAllBytes(Path.Combine(folder,"large.bin"),Enumerable.Repeat((byte)0x41,2048).ToArray());
                 var workspace=new EvidenceWorkspace();workspace.Configure(false,new EvidenceIntakeSelection("HOVERAir","X1 Pro",new Dictionary<string,string>{{"aircraft",folder}},[],""));
                 var fixture=new FilesView(workspace);preview=new Window{Content=fixture,Width=1100,Height=740};preview.Show();fixture.Reset();

@@ -39,7 +39,7 @@ public partial class RecordsView : UserControl
     public void Reset()
     {
         if (workspace.Presentation is not null) { ResetEngine(); return; }
-        Observations.Visibility = ClockDomain.Visibility = ActionPicker.Visibility = PageControls.Visibility = Visibility.Collapsed; Filters.IsEnabled = true;
+        Observations.Visibility = ClockDomain.Visibility = PageControls.Visibility = Visibility.Collapsed; Filters.IsEnabled = true;
         Scope.Visibility = graph ? Visibility.Visible : Visibility.Collapsed;
         if (Scope.Items.Count > 0 && Scope.Items[0] is ComboBoxItem)
         {
@@ -49,7 +49,8 @@ public partial class RecordsView : UserControl
             Scope.SelectedIndex = 3; ready = true;
         }
         StartDate.SelectedDate = EndDate.SelectedDate = workspace.IsDemo ? new DateTime(2026, 11, 18) : null;
-        StartTime.Text = "05:01:08"; EndTime.Text = "05:24:06"; Source.SelectedIndex = 0;
+        StartTime.ClosePopup(); EndTime.ClosePopup(); StartDate.IsDropDownOpen = EndDate.IsDropDownOpen = false;
+        StartTime.SelectedTime = new TimeSpan(5, 1, 8); EndTime.SelectedTime = new TimeSpan(5, 24, 6); Source.SelectedIndex = 0;
         if (graph) DrawGraph(); else DrawTimeline();
     }
     private void ApplyFilter(object sender, RoutedEventArgs e) { eventPage = 0; DrawTimeline(); }
@@ -64,14 +65,14 @@ public partial class RecordsView : UserControl
         Canvas.Children.Clear(); Canvas.Width = 1200; Canvas.Height = 570; Canvas.LayoutTransform = Transform.Identity;
         Caption.Text = "기록 시각 기준 · UTC"; Empty.Visibility = Visibility.Collapsed;
         if (!workspace.IsDemo) { Count.Text = "0개 기록"; Empty.Text = "분석 기록이 연결되면 타임라인이 표시됩니다."; Empty.Visibility = Visibility.Visible; return; }
-        if (!TimeSpan.TryParse(StartTime.Text, CultureInfo.InvariantCulture, out var from) || !TimeSpan.TryParse(EndTime.Text, CultureInfo.InvariantCulture, out var to) || from < TimeSpan.Zero || from.TotalDays >= 1 || to < TimeSpan.Zero || to.TotalDays >= 1)
-        { Count.Text = "시각을 HH:mm:ss 형식으로 입력하세요."; return; }
+        if (StartTime.SelectedTime is not { } from || EndTime.SelectedTime is not { } to)
+        { Count.Text = "시작 시간과 종료 시간을 선택하세요."; return; }
         var start = new DateTimeOffset((StartDate.SelectedDate ?? new DateTime(2026, 11, 18)).Date + from, TimeSpan.Zero);
-        var end = new DateTimeOffset((EndDate.SelectedDate ?? new DateTime(2026, 11, 18)).Date + to, TimeSpan.Zero);
+        var end = new DateTimeOffset((EndDate.SelectedDate ?? new DateTime(2026, 11, 18)).Date + to, TimeSpan.Zero).AddSeconds(1).AddTicks(-1);
         if (end < start) { Count.Text = "종료 시각은 시작 시각보다 빠를 수 없습니다."; return; }
         var source = (Source.SelectedItem as ComboBoxItem)?.Content?.ToString();
         var rows = CaseFixture.Current.Records.Where(r => r.Timestamp >= start && r.Timestamp <= end && (source == "전체" || r.Source == source)).OrderBy(r => r.Timestamp).ToArray();
-        Count.Text = $"{rows.Length}개 기록";
+        Count.Text = "";
         if (rows.Length == 0) { Empty.Text = "이 범위에 기록이 없습니다."; Empty.Visibility = Visibility.Visible; return; }
         RenderTimelineRows(rows, CaseFixture.Current.Groups);
     }
@@ -110,13 +111,6 @@ public partial class RecordsView : UserControl
             Canvas.Children.Add(new Path { Data = Geometry.Parse(FormattableString.Invariant($"M{x} 282V{turn}H{center}V{target}")), Stroke = Brush("#B4C3CD"), StrokeThickness = 1 });
             var marker = Button("", (_, _) => ShowRecord(card.Main)); marker.Style = (Style)FindResource("GraphNode"); marker.Background = Brush("#F2F7FA"); marker.BorderBrush = Brush("#91A7B7"); marker.Width = marker.Height = 11; marker.Padding = new Thickness(0); marker.ToolTip = card.Main.Time + " " + card.Title; WCanvas.SetLeft(marker, x - 5.5); WCanvas.SetTop(marker, 276.5); Canvas.Children.Add(marker);
         }
-        void TimeBadge(CaseRecord row,bool last)
-        {
-            var label=Text(TimeLabel(row),10,"#405866");label.FontWeight=FontWeights.SemiBold;
-            var badge=new Border{Child=label,Padding=new Thickness(7,4,7,4),CornerRadius=new CornerRadius(7),Background=Brush("#F2FFFFFF"),BorderBrush=Brush("#96AFC0"),BorderThickness=new Thickness(1),ToolTip="표시 기록 경계 · UTC"};
-            badge.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));WCanvas.SetLeft(badge,last?1172-badge.DesiredSize.Width:28);WCanvas.SetTop(badge,292);Canvas.Children.Add(badge);
-        }
-        TimeBadge(rows[0],false);TimeBadge(rows[^1],true);
     }
     private sealed class TimelineCard(string title, CaseRecord[] rows, CaseRecord main)
     { public string Title = title; public CaseRecord[] Rows = rows; public CaseRecord Main = main; public bool Upper; public double Left; }
@@ -179,7 +173,7 @@ public partial class RecordsView : UserControl
         if (workspace.Presentation is not { } data) return;
         SelectSession(record.SessionId); ResetEngineSelection(); Source.SelectedIndex = 0;
         var facts = data.TimelineFacts.Where(f => f.Evidence.Any(e => !e.Position && e.Id.ToString() == record.Id.TrimStart('E'))).ToArray();
-        if (facts.Length == 0) { Count.Text = "이 기록은 사건 요약 대상이 아닙니다. 관측·사건 근거에서 확인하세요."; return; }
+        if (facts.Length == 0) { Count.Text = "이 기록은 사건 요약 대상이 아닙니다. 기록 목록에서 확인하세요."; return; }
         var session = data.Session(SelectedSession);
         var stories = TimelineNarrative.Stories(data, SelectedSession, session?.Start, session?.End is { } end ? end + .001 : null, null);
         var index = Array.FindIndex(stories, s => s.Facts.Any(f => facts.Contains(f)));
@@ -188,7 +182,7 @@ public partial class RecordsView : UserControl
             if (panel.Child is StackPanel stack && stack.Children.OfType<Button>().Any(b => b.Tag is string id && timelineFacts.TryGetValue(id, out var shown) && facts.Contains(shown)))
                 panel.BorderBrush = Brush("#8A7042");
     }
-    private void ShowDetail(string title, string category, string verdict, CaseRecord[] records, string limit)
+    private void ShowDetail(string title, string category, string verdict, CaseRecord[] records, string limit, string rawAnalysis = "")
     {
         var dialog = new Window { Owner = Window.GetWindow(this), Title = title, Width = 660, MaxHeight = SystemParameters.WorkArea.Height * .82, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, WindowStyle = WindowStyle.None, AllowsTransparency = true, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent, FontFamily = (FontFamily)FindResource("BodyFont"), Foreground = Brush("#405866") };
         var content = new StackPanel { Margin = new Thickness(26) };
@@ -197,10 +191,38 @@ public partial class RecordsView : UserControl
         var heading = Text(title, 21); heading.FontWeight = FontWeights.SemiBold; header.Children.Add(heading); content.Children.Add(Text(category, 11, "#8095A3"));
         header.MouseLeftButtonDown += (_, _) => dialog.DragMove();
         dialog.PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) dialog.Close(); };
-        if (verdict.Length > 0) content.Children.Add(new TextBlock { Text = verdict, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 16, 0, 10), FontSize = 12 });
+        if (verdict.Length > 0)
+        {
+            var summary = new TextBlock { Text = verdict, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 10), FontSize = 12 };
+            if (verdict.StartsWith("기록 종류", StringComparison.Ordinal))
+                content.Children.Add(new Expander { Header = "분석 판정 상세", Content = summary, Margin = new Thickness(0, 8, 0, 8) });
+            else content.Children.Add(summary);
+        }
+        if (rawAnalysis.Length > 0)
+        {
+            var pairs = new System.Data.DataTable();
+            pairs.Columns.Add("비교 기록 ID A"); pairs.Columns.Add("비교 기록 ID B");
+            foreach (var link in System.Text.Json.JsonSerializer.Deserialize<LinkedSessionChoice[]>(rawAnalysis) ?? [])
+            {
+                try
+                {
+                    using var json = System.Text.Json.JsonDocument.Parse(link.Matched.Length > 0 ? link.Matched : "{}");
+                    if (json.RootElement.TryGetProperty("position", out var position) && position.ValueKind == System.Text.Json.JsonValueKind.Object
+                        && position.TryGetProperty("records", out var entries) && entries.ValueKind == System.Text.Json.JsonValueKind.Array)
+                        foreach (var pair in entries.EnumerateArray())
+                            if (pair.ValueKind == System.Text.Json.JsonValueKind.Array && pair.GetArrayLength() == 2) pairs.Rows.Add(pair[0].ToString(), pair[1].ToString());
+                }
+                catch (System.Text.Json.JsonException) { }
+            }
+            if (pairs.Rows.Count > 0)
+                content.Children.Add(new Expander { Header = $"위치 비교에 사용한 기록 · {pairs.Rows.Count}쌍", Margin = new Thickness(0, 10, 0, 6), Content = new DataGrid { ItemsSource = pairs.DefaultView, IsReadOnly = true, AutoGenerateColumns = true, CanUserAddRows = false, MaxHeight = 240, FontSize = 11, EnableRowVirtualization = true } });
+            var raw = new TextBox { Text = rawAnalysis, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas"), FontSize = 11, MaxHeight = 240, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(10) };
+            content.Children.Add(new Expander { Header = "원본 분석 데이터 · JSON", Content = raw, Margin = new Thickness(0, 12, 0, 8) });
+        }
+        if (graph && records.Length > 0) content.Children.Add(Text($"근거 기록 · {records.Length}건", 14));
         foreach (var record in records)
         {
-            content.Children.Add(new TextBlock { Text = record.Source + " · " + record.Title + "   " + record.Time, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.Bold, FontSize = 12, Margin = new Thickness(0, 18, 0, 8) });
+            content.Children.Add(new TextBlock { Text = record.Source + " · " + BehaviorPresentation.RecordTitle(record.Title) + "   " + record.Time, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.Bold, FontSize = 12, Margin = new Thickness(0, 18, 0, 8) });
             content.Children.Add(new TextBlock { Text = record.Path + "\n" + record.Locator, TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = Brush("#79909F") });
             var excerpt = EvidenceExcerpt.Create(record.Raw, (FontFamily)FindResource("BodyFont"));
             if (graph) content.Children.Add(new Expander { Header = "기록 발췌 펼치기", Content = excerpt, Margin = new Thickness(0, 8, 0, 8) }); else content.Children.Add(excerpt);

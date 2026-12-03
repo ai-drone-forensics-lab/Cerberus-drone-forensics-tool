@@ -58,7 +58,7 @@ internal static partial class Program
                 var workspace=new EvidenceWorkspace();workspace.Configure(false);workspace.Presentation=data;
                 var view=new RecordsView(workspace,true);var host=new Window{Content=view,Width=1280,Height=900,Owner=shell};host.Show();
                 var action=data.Actions(null).OrderByDescending(a=>a.Facts.Length).First();view.SelectSession(action.SessionId);
-                var picker=(ComboBox)view.FindName("ActionPicker");picker.SelectedItem=picker.Items.OfType<ActionChoice>().First(a=>a.Id==action.Id);
+                Check(view.FindName("ActionPicker") is null, "Session graph has no action selector");
                 host.UpdateLayout();Capture(host,"05-hover-relations");
                 var rows=data.Events(null,size:80).Records;
                 var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(150)};

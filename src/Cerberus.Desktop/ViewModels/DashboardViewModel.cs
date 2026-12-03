@@ -26,13 +26,13 @@ public sealed class DashboardViewModel : ObservableObject
     public string SecondaryMetricUnit => "m";
     public string CaseId { get; private set; } = "CBR–2026–018";
     public string Plugin { get; private set; } = "HOVERAir X1 Pro";
-    public string Period { get; private set; } = "2026. 11. 18.     14:01:08 – 14:24:06";
+    public string Period { get; private set; } = "2026. 11. 18.";
     public string Subtitle => IsDemo ? "기록에서 재구성한 비행과 주요 활동" : "등록한 자료에서 비행 기록을 확인하세요.";
     public string Duration => HasResults ? SelectedFlight?.Duration ?? "—" : IsDemo ? "14분 35초" : "—";
     public string Altitude => HasResults ? SelectedFlight?.Altitude.Replace(" m", "") ?? "—" : IsDemo ? "85" : "—";
     public string FlightCount => HasResults ? SelectedFlight is { } flight ? flight.Source + " · 관측 기록" : "좌표 표본 없음" : IsDemo ? "1회 비행 확인" : "분석 대기";
     public string AltitudeBasis => HasResults ? SelectedFlight?.HeightBasis ?? "고도 기준 미확정" : IsDemo ? "이륙 지점 기준" : "위치 기록 대기";
-    public string FlightRange => Result is not null ? SelectedFlight is { } f ? $"{f.Date}   {f.StartTime} — {f.EndTime}" : "선택 가능한 위치 기록이 없습니다." : IsDemo ? "14:05:12 — 14:19:47" : "비행 기록이 연결되면 표시됩니다.";
+    public string FlightRange => Result is not null ? SelectedFlight is { } f ? $"{(f.Date.EndsWith(" · UTC", StringComparison.Ordinal) ? f.Date[..^6] : f.Date)}   {f.StartTime} — {f.EndTime}" : "선택 가능한 위치 기록이 없습니다." : IsDemo ? "14:05:12 — 14:19:47" : "비행 기록이 연결되면 표시됩니다.";
     public string FileCount => HasResults ? Sources.Count == 0 ? "—" : $"{Sources.Sum(s => s.Count ?? 0):N0}" + (Sources.Any(s => !s.Complete || s.Count is null) ? "+" : "") : IsDemo ? "8" : "—";
     public string FileUnit => HasResults && Sources.Count == 0 ? "분석 DB만 열림 · 증거 폴더 미등록" : HasResults && Sources.Any(s => !s.Complete) ? "개 파일 · 일부 접근 불가" : HasResults || IsDemo ? "개 파일" : "파일 집계 대기";
     public string ModeHint => Result is { } r ? r.Partial ? "일부 처리 결과" : "분석 완료" : IsDemo ? "예시 데이터" : "등록 경로 · 엔진 연결 대기";
@@ -57,7 +57,7 @@ public sealed class DashboardViewModel : ObservableObject
     public void ShowDemo()
     {
         Presentation = null; SelectedFlight = null; Result = null; IsDemo = true; CaseId = "CBR–2026–018"; Plugin = "HOVERAir X1 Pro";
-        Period = "2026. 11. 18.     14:01:08 – 14:24:06";
+        Period = "2026. 11. 18.";
         Sources.Clear(); Files.Clear();
         Sources.Add(new("aircraft", "기체", 3, 3.0 / 8));
         Sources.Add(new("android", "Android", 4, 4.0 / 8));
@@ -96,6 +96,7 @@ public sealed class DashboardViewModel : ObservableObject
         Presentation = presentation ?? new CasePresentation(result); if (presentation is null) Presentation.LoadFlights();
         SelectedFlight = Presentation.Flights.FirstOrDefault(f => f.SessionId == Presentation.DefaultSession) ?? Presentation.Flights.FirstOrDefault();
         CaseId = result.Sources.Count == 0 ? "외부 분석 결과" : "사건 분석"; Period = AnalysisResultReader.Period(result);
+        Period = System.Text.RegularExpressions.Regex.Replace(Period, @"\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?", "").Replace(" UTC", "");
         Sources.Clear();
         var counts = result.Sources.GroupBy(s => s.Key).ToDictionary(g => g.Key, g => new EvidenceFileCount(g.Key,g.Sum(s => s.Count),true));
         foreach (var count in folderCounts ?? EvidenceFileInventory.Count(selection)) counts[count.Key] = count;

@@ -24,6 +24,7 @@
         <span class="fm-endpoint-label" data-route-resume hidden>기록 재개</span>
         <span class="fm-current-label" hidden><time></time><span></span></span>
       </div>
+      <div class="fm-inspect-readout" hidden></div>
       <div class="fm-map-status" role="status">지도를 불러오는 중입니다.</div>
       <button class="fm-compass" type="button" aria-label="북쪽으로 정렬"><span>N</span><i></i></button>
     </div>`;
@@ -32,11 +33,12 @@
     const routeCache = document.createElement('canvas');
     let routeCacheKey = '';
     const status = stage.querySelector('.fm-map-status');
+    const inspectReadout = stage.querySelector('.fm-inspect-readout');
     const compass = stage.querySelector('.fm-compass');
     const startLabel=stage.querySelector('[data-route-start]'),endLabel=stage.querySelector('[data-route-end]'),currentLabel=stage.querySelector('.fm-current-label');
     const peakLabel=stage.querySelector('[data-route-peak]'),resumeLabel=stage.querySelector('[data-route-resume]');
     const font = getComputedStyle(stage).fontFamily;
-    let map, matrix, offline=false, loadingTimeout, disposed = false, current = null, mode = '3d', drag = null, hits = [];
+    let map, matrix, offline=false, loadingTimeout, disposed = false, current = null, hovered = null, mode = '3d', drag = null, hits = [];
     let width = 1, height = 1, loaded = false, labelsEnabled = true, groundEnabled = true;
     const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
     const fail = () => {if(map&&!loaded&&!offline){offline=true;map.setStyle({version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#f1f3f4'}}]});}status.hidden=false;status.textContent=map?'배경 지도 연결 없음 · 관측 좌표 표시':'지도 렌더러를 불러오지 못했습니다.';status.style.cssText='top:auto;bottom:80px;font-size:10px';};
@@ -53,7 +55,7 @@
     const neighbors = new Map();
     for (const segment of points) segment.forEach((point, index) => neighbors.set(point, {adjacent:segment[index+1]||segment[index-1],last:index===segment.length-1}));
     overlay.dataset.pointCount=all.length;overlay.dataset.segmentCount=segments.length;overlay.dataset.heightCount=all.filter(p=>p.sample.alt!=null).length;
-    if(evidence){const gaps=all.filter(p=>['gap','missing','reset','time_reverse'].includes(p.sample.breakBefore)).length;overlay.dataset.gapCount=gaps;const note=document.createElement('span');note.style.cssText='position:absolute;left:18px;bottom:80px;font-size:10px;color:#667b8c;pointer-events:none';note.textContent=`관측 ${all.length}점 · ${segments.length}구간 · 끊김 ${gaps}곳`;note.title=['gap','missing','reset','time_reverse'].map(k=>k+': '+all.filter(p=>p.sample.breakBefore===k).length).join(' · ')+' · 구간 사이는 연결하지 않습니다. 고도 미상 점은 2D만 표시합니다.';stage.append(note);}
+    if(evidence)overlay.dataset.gapCount=all.filter(p=>['gap','missing','reset','time_reverse'].includes(p.sample.breakBefore)).length;
     const knownHeights=all.filter(p=>p.sample.alt!=null);
     const peak = knownHeights.length?knownHeights.reduce((a,b) => a.alt >= b.alt ? a : b):all[0];
     const resume=points[1]?.[0],milestones=[first,last,peak,resume].filter(Boolean),heightPoints=[peak,resume].filter(point=>point&&point.sample.alt!=null);
@@ -102,21 +104,54 @@
     function updateCallouts(){
       const inspector=host.closest('.flight-workbench')?.querySelector('.flight-inspector');
       const right=width-(inspector?inspector.offsetWidth+42:12);
-      const position=(element,point,dx,dy,boxWidth,boxHeight)=>{
+      const occupied=[];
+      const anchors=[...milestones,bySample.get(current),hovered].filter(Boolean)
+        .map(point=>project(mode==='top'||point.sample.alt==null?point.ground:point.world)).filter(Boolean);
+      const position=(element,point,dx,dy)=>{
         const p=point&&project(mode==='top'||point.sample.alt==null?point.ground:point.world);
         element.hidden=!p||p[0]<0||p[0]>right||p[1]<0||p[1]>height;
         if(element.hidden)return;
-        element.style.transform=`translate(${clamp(p[0]+dx,12,right-boxWidth)}px,${clamp(p[1]+dy,58,height-boxHeight-68)}px)`;
+        const boxWidth=element.offsetWidth,boxHeight=element.offsetHeight;
+        const minX=12,maxX=right-boxWidth,minY=58,maxY=height-boxHeight-90;
+        if(maxX<minX||maxY<minY){element.hidden=true;return;}
+        const candidates=[];
+        const add=(x,y)=>candidates.push({x:clamp(x,minX,maxX),y:clamp(y,minY,maxY)});
+        add(p[0]+dx,p[1]+dy);
+        // Measure rendered labels; fixed offsets cannot separate nearby milestones.
+        for(const distance of [14,40,80,130,190]){
+          add(p[0]+distance,p[1]-boxHeight/2);
+          add(p[0]-boxWidth-distance,p[1]-boxHeight/2);
+          add(p[0]-boxWidth/2,p[1]-boxHeight-distance);
+          add(p[0]-boxWidth/2,p[1]+distance);
+        }
+        for(let y=minY;y<=maxY;y+=boxHeight+8)
+          for(let x=minX;x<=maxX;x+=boxWidth+8)add(x,y);
+        const available=candidates.filter(a=>occupied.every(b=>
+          a.x+boxWidth+8<=b.x||b.x+b.width+8<=a.x||a.y+boxHeight+8<=b.y||b.y+b.height+8<=a.y)&&
+          anchors.every(([x,y])=>x<a.x-8||x>a.x+boxWidth+8||y<a.y-8||y>a.y+boxHeight+8));
+        const distance=a=>Math.hypot(a.x+boxWidth/2-p[0],a.y+boxHeight/2-p[1]);
+        available.sort((a,b)=>distance(a)-distance(b));
+        const chosen=available[0];
+        if(!chosen){element.hidden=true;return;}
+        element.style.transform=`translate(${chosen.x}px,${chosen.y}px)`;
+        occupied.push({...chosen,width:boxWidth,height:boxHeight});
+        const x=clamp(p[0],chosen.x,chosen.x+boxWidth),y=clamp(p[1],chosen.y,chosen.y+boxHeight);
+        ctx.beginPath();ctx.moveTo(...p);ctx.lineTo(x,y);ctx.strokeStyle=palette.leader;ctx.lineWidth=.8;ctx.stroke();
       };
-      position(startLabel,first,whiteGlass?-106:-50,whiteGlass?-48:-29,whiteGlass?95:40,whiteGlass?43:25);
-      position(endLabel,last,14,13,whiteGlass?95:40,whiteGlass?43:25);
-      position(peakLabel,peak,14,whiteGlass?-52:-32,whiteGlass?100:56,whiteGlass?43:25);
-      position(resumeLabel,resume,14,14,whiteGlass?100:70,whiteGlass?43:25);
-      const selected=bySample.get(current);
-      if(!selected||milestones.includes(selected)){currentLabel.hidden=true;return;}
-      currentLabel.querySelector('time').textContent=clock(selected.sample.sec);
-      currentLabel.querySelector('span').textContent=`${selected.sample.alt==null?'고도 미상':Number(selected.alt.toFixed(2))+' m'}`;
-      position(currentLabel,selected,15,-41,133,30);
+      const selected=hovered||bySample.get(current);
+      currentLabel.hidden=!selected||(!hovered&&milestones.includes(selected));
+      currentLabel.dataset.hover=String(!!hovered);
+      if(!currentLabel.hidden){
+        currentLabel.querySelector('time').textContent=clock(selected.sample.sec);
+        currentLabel.querySelector('span').textContent=selected.sample.alt==null?'고도 미상':`고도 ${Number(selected.alt.toFixed(2))} m`;
+        // Give the inspected point priority over nearby milestone labels.
+        if(hovered)position(currentLabel,selected,15,-41);
+      }
+      position(startLabel,first,whiteGlass?-106:-50,whiteGlass?-48:-29);
+      position(endLabel,last,14,13);
+      position(peakLabel,peak.sample.alt==null?null:peak,14,whiteGlass?-52:-32);
+      position(resumeLabel,resume,14,14);
+      if(!currentLabel.hidden&&!hovered)position(currentLabel,selected,15,-41);
     }
     const eligibleMapLabel=layer=>!(/poi|housenumber|shield/.test(layer.id))&&(whiteGlass?/highway-name-major|label_(town|city)|water_name/.test(layer.id):!dark||/^label_(city|town|village)(_|$)/.test(layer.id));
     function paint() {
@@ -143,7 +178,19 @@
       if(!dark&&!whiteGlass){label(first,'이륙',-20,-35);label(last,'착륙',18,36);label(peak,'최고점',20,-36);if(resume)label(resume,'기록 재개',20,27);}
       routeCache.width=overlay.width;routeCache.height=overlay.height;routeCache.getContext('2d').drawImage(overlay,0,0);routeCacheKey=cacheKey;
       }
+      if(drag?.moved){
+        const rect=canvas.getBoundingClientRect();
+        let distance=17;
+        for(const hit of hits){const next=Math.hypot(hit.p[0]-(drag.lastX-rect.left),hit.p[1]-(drag.lastY-rect.top));if(next<distance){hovered=hit.point;distance=next;}}
+      }
+      inspectReadout.hidden=!hovered;
+      if(hovered)inspectReadout.textContent=`확인 지점 · ${clock(hovered.sample.sec)} · ${hovered.sample.alt==null?'고도 미상':'고도 '+Number(hovered.alt.toFixed(2))+' m'}`;
       if(dark||whiteGlass)updateCallouts();
+      if(hovered){
+        const p=project(mode==='top'||hovered.sample.alt==null?hovered.ground:hovered.world);
+        if(p){dot(p,3.5,true);ctx.beginPath();ctx.arc(...p,7,0,Math.PI*2);ctx.strokeStyle=palette.cursor;ctx.lineWidth=1;ctx.stroke();}
+        if(!dark&&!whiteGlass)label(hovered,'마우스 위치',18,-35);
+      }
       if(current){
         const point=bySample.get(current),p=point&&project(mode==='top'||point.sample.alt==null?point.ground:point.world);
         if(p){
@@ -169,7 +216,7 @@
     } catch { fail(); return {cursor(){},view(){},adjust(){},labels(){},ground(){},remove(){}}; }
     map.addControl(new maplibregl.AttributionControl({compact:true}),whiteGlass?'bottom-right':'top-left');
     map.dragPan.disable();map.dragRotate.disable();map.doubleClickZoom.disable();
-    const canvas=map.getCanvas();canvas.setAttribute('aria-label','비행 지도. 왼쪽 또는 휠 버튼 드래그로 이동, Shift와 왼쪽 드래그로 회전, 휠 스크롤로 확대·축소, 궤적 점을 누르면 기록을 표시합니다.');
+    const canvas=map.getCanvas();canvas.setAttribute('aria-label','비행 지도. 궤적 위에 마우스를 올리면 시각과 고도 표시, 왼쪽 또는 휠 버튼 드래그로 이동, Shift와 왼쪽 드래그로 회전, 휠 스크롤로 확대·축소, 궤적 점을 누르면 기록을 선택합니다.');
     loadingTimeout=setTimeout(()=>{if(!loaded&&!disposed)fail();},6000);
     map.on('load',()=>{
       if(disposed)return;
@@ -228,7 +275,7 @@
       }
     });
     map.on('error',()=>{if(!loaded)fail();});
-    map.on('move',paint);
+    map.on('move',()=>{if(!drag){hovered=null;canvas.style.cursor='';}paint();});
     compass.onclick=()=>map.easeTo({bearing:0,duration:350});
     // Suppress browser autoscroll while the wheel button pans the map.
     canvas.addEventListener('mousedown',event=>{if(event.button===1)event.preventDefault();});
@@ -236,14 +283,27 @@
       drag=null;canvas.style.cursor='';
       if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
     };
+    const nearestPoint=event=>{
+      const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
+      let nearest=null,distance=17;
+      for(const hit of hits){const next=Math.hypot(hit.p[0]-x,hit.p[1]-y);if(next<distance){nearest=hit.point;distance=next;}}
+      return nearest;
+    };
     canvas.addEventListener('pointerdown',event=>{
       if(event.button!==0&&event.button!==1)return;
+      hovered=nearestPoint(event)||bySample.get(current)||null;paint();
       drag={button:event.button,rotate:event.shiftKey&&event.button===0&&mode==='3d',x:event.clientX,y:event.clientY,lastX:event.clientX,lastY:event.clientY,bearing:map.getBearing(),pitch:map.getPitch(),moved:false};
-      if(event.button===1){event.preventDefault();canvas.style.cursor='grabbing';}
+      if(event.button===1)event.preventDefault();
+      canvas.style.cursor='grabbing';
       canvas.setPointerCapture(event.pointerId);
     });
     canvas.addEventListener('pointermove',event=>{
-      if(!drag)return;const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
+      if(!drag){
+        const next=nearestPoint(event);canvas.style.cursor=next?'pointer':'';
+        if(next!==hovered){hovered=next;paint();}
+        return;
+      }
+      const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
       if(Math.hypot(dx,dy)>4)drag.moved=true;
       if(!drag.rotate&&drag.moved){
         event.preventDefault();
@@ -252,11 +312,10 @@
       }else if(drag.rotate&&drag.moved)map.jumpTo({bearing:drag.bearing+dx*.3,pitch:clamp(drag.pitch-dy*.22,12,75)});
     });
     canvas.addEventListener('pointerup',event=>{
-      if(drag?.button===0&&!drag.moved){const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
-        const nearest=hits.map(hit=>({...hit,distance:Math.hypot(hit.p[0]-x,hit.p[1]-y)})).sort((a,b)=>a.distance-b.distance)[0];
-        if(nearest?.distance<17)onSelect(nearest.point.sample.sec);
-      }finishDrag(event);
+      if(drag?.button===0&&!drag.moved){const nearest=nearestPoint(event);if(nearest)onSelect(nearest.sample.sec);}
+      finishDrag(event);
     });
+    canvas.addEventListener('pointerleave',()=>{if(!drag){hovered=null;canvas.style.cursor='';paint();}});
     canvas.addEventListener('pointercancel',finishDrag);
     canvas.addEventListener('lostpointercapture',()=>{drag=null;canvas.style.cursor='';});
     canvas.addEventListener('keydown',event=>{

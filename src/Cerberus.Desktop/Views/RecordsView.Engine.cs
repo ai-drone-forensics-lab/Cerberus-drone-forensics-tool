@@ -19,13 +19,12 @@ public partial class RecordsView
     private void ResetEngine()
     {
         var data = workspace.Presentation!; Observations.Visibility = AnalysisResultReader.SchemaVersion(data.Result.AnalysisDatabase)>=6 ? Visibility.Visible : Visibility.Collapsed; ready = false; zoom = 1; Source.SelectedIndex = 0; Scope.Items.Clear();
-        Scope.Items.Add(new ComboBoxItem { Content = graph ? "식별 · 출처 연결" : "사건 전체 · UTC" });
-        if (graph) Scope.Items.Add(new ComboBoxItem { Content = "사건 행동 연결", Tag = "behavior" });
+        Scope.Items.Add(new ComboBoxItem { Content = graph ? "식별 · 출처 연결" : "전체 기록" });
         var choices = graph ? data.Sessions : data.TimelineSessions;
         foreach (var session in choices) Scope.Items.Add(new ComboBoxItem { Content = session.Label, Tag = session });
         Scope.Visibility = Visibility.Visible;
         var preferred = choices.ToList().FindIndex(s => s.Id == data.DefaultSession);
-        Scope.SelectedIndex = graph ? 1 : preferred >= 0 ? preferred + 1 : choices.Count > 0 ? 1 : 0;
+        Scope.SelectedIndex = preferred >= 0 ? preferred + 1 : choices.Count > 0 ? 1 : 0;
         ready = true; ResetEngineSelection();
     }
     public void SelectSession(long? session)
@@ -37,29 +36,24 @@ public partial class RecordsView
     private void ResetEngineSelection()
     {
         var data = workspace.Presentation!; ready = false; eventPage = 0;
+        StartTime.ClosePopup(); EndTime.ClosePopup(); StartDate.IsDropDownOpen = EndDate.IsDropDownOpen = false;
         var session = data.Session(SelectedSession);
         var from = session is null ? data.Result.StartUtc : session.Start; var to = session is null ? data.Result.EndUtc : session.End;
         if (from is { } start && to is { } end)
         {
-            var first = CasePresentation.Utc(start); var last = CasePresentation.Utc(end).AddMilliseconds(1);
+            var first = CasePresentation.Utc(start); var last = CasePresentation.Utc(end);
             StartDate.SelectedDate = first.Date; EndDate.SelectedDate = last.Date;
-            StartTime.Text = first.ToString("HH:mm:ss.fff"); EndTime.Text = last.ToString("HH:mm:ss.fff");
+            StartTime.SelectedTime = first.TimeOfDay; EndTime.SelectedTime = last.TimeOfDay;
         }
-        else { StartDate.SelectedDate = EndDate.SelectedDate = null; StartTime.Text = EndTime.Text = ""; }
+        else { StartDate.SelectedDate = EndDate.SelectedDate = null; StartTime.SelectedTime = EndTime.SelectedTime = null; }
         ClockDomain.Items.Clear(); ClockDomain.Items.Add(new ComboBoxItem { Content = "UTC" });
         ClockDomain.SelectedIndex = 0;
         ClockDomain.Visibility = Visibility.Collapsed;
-        var actions = graph && Scope.SelectedIndex != 0 ? data.Actions(SelectedSession) : Array.Empty<ActionChoice>();
-        ActionPicker.ItemsSource = actions;
-        var preferredAction = actions.FirstOrDefault(a => a.Execute == "user_request" && a.LinkState == "linked" && a.Facts.Contains("\"execute\"")) ?? actions.FirstOrDefault();
-        ActionPicker.SelectedItem = preferredAction;
-        ActionPicker.Visibility = graph && Scope.SelectedIndex != 0 ? Visibility.Visible : Visibility.Collapsed;
         PageControls.Visibility = graph ? Visibility.Collapsed : Visibility.Visible;
         ready = true;
         if (graph) DrawEngineGraph(); else DrawEngineTimeline();
     }
     private void ClockChanged(object sender, SelectionChangedEventArgs e) { if (ready && workspace.Presentation is not null) { eventPage = 0; DrawEngineTimeline(); } }
-    private void ActionChanged(object sender, SelectionChangedEventArgs e) { if (ready && workspace.Presentation is not null) DrawEngineGraph(); }
     private void PreviousEventsClick(object sender, RoutedEventArgs e) { eventPage = Math.Max(0, eventPage - 1); DrawTimeline(); }
     private void NextEventsClick(object sender, RoutedEventArgs e) { eventPage++; DrawTimeline(); }
     private void DrawEngineTimeline()
@@ -69,10 +63,11 @@ public partial class RecordsView
         double? from = null, to = null;
         if (clock is null && StartDate.SelectedDate is { } date && EndDate.SelectedDate is { } endDate)
         {
-            if (!TimeSpan.TryParse(StartTime.Text, CultureInfo.InvariantCulture, out var first) || !TimeSpan.TryParse(EndTime.Text, CultureInfo.InvariantCulture, out var last) || first.TotalDays is < 0 or >= 1 || last.TotalDays is < 0 or >= 1)
-            { Count.Text = "시각을 HH:mm:ss 형식으로 입력하세요."; return; }
+            if (StartTime.SelectedTime is not { } first || EndTime.SelectedTime is not { } last)
+            { Count.Text = "시작 시간과 종료 시간을 선택하세요."; return; }
             from = new DateTimeOffset(date.Date + first, TimeSpan.Zero).ToUnixTimeMilliseconds() / 1000.0;
-            to = new DateTimeOffset(endDate.Date + last, TimeSpan.Zero).ToUnixTimeMilliseconds() / 1000.0;
+            // Include every fractional timestamp within the selected final second.
+            to = Math.BitDecrement(new DateTimeOffset(endDate.Date + last, TimeSpan.Zero).ToUnixTimeSeconds() + 1d);
             if (to < from) { Count.Text = "종료 시각은 시작보다 빠를 수 없습니다."; return; }
         }
         Filters.IsEnabled = clock is null;
@@ -80,9 +75,10 @@ public partial class RecordsView
         var stories = TimelineNarrative.Stories(data, SelectedSession, from, to, source);
         eventPage = Math.Clamp(eventPage, 0, Math.Max(0, (stories.Length - 1) / 6));
         var pages = (stories.Length + 5) / 6;
-        Count.Text = $"{stories.Sum(s => s.Facts.Length):N0}개 사건 기록" + (pages > 1 ? $" · 묶음 {eventPage + 1}/{pages}" : "");
+        Count.Text = SelectedSession is null ? "사건 전체 기록" : "선택 비행과 연결 확정된 출처의 기록 · 표시 출처: " + ((Source.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "전체");
         PageControls.Visibility = pages > 1 ? Visibility.Visible : Visibility.Collapsed;
-        Count.ToolTip = pages > 1 ? "한 화면에 사건 묶음 6개씩 표시합니다. 화살표로 나머지 묶음을 확인하세요." : null;
+        PreviousEvents.ToolTip = $"이전 기록 ({eventPage + 1}/{Math.Max(1, pages)})";
+        NextEvents.ToolTip = $"다음 기록 ({eventPage + 1}/{Math.Max(1, pages)})";
         PreviousEvents.IsEnabled = eventPage > 0; NextEvents.IsEnabled = (eventPage + 1) * 6 < stories.Length;
         Caption.Visibility = Visibility.Collapsed;
         timelineFacts.Clear();

@@ -10,7 +10,7 @@ namespace Cerberus.Desktop.Services;
 public sealed record SessionChoice(long Id, string Source, string Model, double? Start, double? End,
     double? RelativeStart, double? RelativeEnd, string? Clock, double? Duration, string? PositionKind, JsonElement Bounds)
 {
-    public string Label => $"{CasePresentation.SourceName(Source)} · " + (Start is { } t ? CasePresentation.Utc(t).ToString("MM-dd HH:mm:ss") : "상대시계");
+    public string Label => $"{CasePresentation.SourceName(Source)} · " + (Start is { } t ? CasePresentation.Utc(t).ToString("MM-dd HH:mm:ss") : "날짜·시각 미확정");
 }
 public sealed record EventSlice(CaseRecord[] Records, long Total);
 public sealed record IdentityChoice(string Kind, string Hash, string Masked, string[] Sources, long Count);

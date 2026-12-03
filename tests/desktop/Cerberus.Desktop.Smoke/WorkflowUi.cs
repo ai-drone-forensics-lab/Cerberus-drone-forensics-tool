@@ -82,7 +82,7 @@ internal static partial class Program
                         var timer=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
                         timer.Tick+=(_,_)=>
                         {
-                            var popup=app.Windows.OfType<Window>().FirstOrDefault(w=>w.Title=="관측·사건 근거");
+                            var popup=app.Windows.OfType<Window>().FirstOrDefault(w=>w.Title=="기록 목록");
                             if(popup is null)return;
                             Capture(popup,"stored-observations");timer.Stop();popup.Close();
                         };
