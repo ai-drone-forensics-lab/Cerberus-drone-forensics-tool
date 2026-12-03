@@ -1,8 +1,10 @@
-# CERBERUS · Drone Forensics Tool
+# DAFT (Drone Analysis & Forensic Tool)
+
+**한국어** | [English](README.en.md)
 
 드론 기체와 모바일 앱의 아티팩트를 분석하고, 비행 경로와 사건 흐름을 원본 근거와 함께 확인 가능한 드론 포렌식 도구이다.
 
-현재 DJI NEO·NEO 2·Mavic Air 2, HOVERAir X1 Pro, Potensic ATOM 2, FIMI X8 SE 2022 V2를 지원하고 있다.
+현재 지원 기체: DJI NEO, DJI NEO 2, DJI Mavic Air 2, HOVERAir X1 Pro, Potensic ATOM 2, FIMI X8 SE 2022 V2
 
 ## 사용한 기술
 
@@ -23,33 +25,13 @@
 
 ## 실행 화면
 
-### 1. 증거 등록
+| 1. 증거 등록 | 2. DB 생성 | 3. 메인보드 | 4. 파일 탐색기 |
+| :---: | :---: | :---: | :---: |
+| <img width="1470" src="docs/png/증거등록화면.png" alt="증거 등록 화면" /> | <img width="1470" src="docs/png/DB생성화면.png" alt="DB 생성 화면" /> | <img width="1470" src="docs/png/메인보드화면.png" alt="메인보드 화면" /> | <img width="1470" src="docs/png/파일탐색기화면.png" alt="파일 탐색기 화면" /> |
 
-![증거 등록 화면](docs/png/증거등록화면.png)
-
-### 2. DB 생성
-
-![DB 생성 화면](docs/png/DB생성화면.png)
-
-### 3. 메인보드
-
-![메인보드 화면](docs/png/메인보드화면.png)
-
-### 4. 파일 탐색기
-
-![파일 탐색기 화면](docs/png/파일탐색기화면.png)
-
-### 5. 사건 타임라인
-
-![사건 타임라인 화면](docs/png/사건타임라인화면.png)
-
-### 6. 비행 궤적
-
-![비행 궤적 화면](docs/png/비행궤적화면.png)
-
-### 7. 기록 연결도
-
-![기록 연결도 화면](docs/png/기록연결도화면.png)
+| 5. 사건 타임라인 | 6. 비행 궤적 | 7. 기록 연결도 |
+| :---: | :---: | :---: |
+| <img width="1470" src="docs/png/사건타임라인화면.png" alt="사건 타임라인 화면" /> | <img width="1470" src="docs/png/비행궤적화면.png" alt="비행 궤적 화면" /> | <img width="1470" src="docs/png/기록연결도화면.png" alt="기록 연결도 화면" /> |
 
 ## 실행 방법
 
