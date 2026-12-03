@@ -1,0 +1,75 @@
+# CERBERUS · Drone Forensics Tool
+
+드론 기체와 모바일 앱의 아티팩트를 분석하고, 비행 경로와 사건 흐름을 원본 근거와 함께 확인 가능한 드론 포렌식 도구이다.
+
+현재 DJI NEO·NEO 2·Mavic Air 2, HOVERAir X1 Pro, Potensic ATOM 2, FIMI X8 SE 2022 V2를 지원하고 있다.
+
+## 사용한 기술
+
+| 구분 | 기술 스택 |
+| --- | --- |
+| 데스크톱 UI | ![C#](https://badgen.net/badge/tech/C%23/512BD4?label=) ![XAML](https://badgen.net/badge/tech/XAML/0C54C2?label=) ![WPF](https://badgen.net/badge/tech/WPF/68217A?label=) ![.NET 10](https://badgen.net/badge/tech/.NET%2010/512BD4?label=) |
+| 지도·시각화 | ![WebView2](https://badgen.net/badge/tech/WebView2/0078D4?label=) ![MapLibre GL JS](https://badgen.net/badge/tech/MapLibre%20GL%20JS/396CB2?label=) ![HTML](https://badgen.net/badge/tech/HTML/E34F26?label=) ![CSS](https://badgen.net/badge/tech/CSS/663399?label=) ![JavaScript](https://badgen.net/badge/tech/JavaScript/D4A800?label=) |
+| 처리·분석 엔진 | ![Python 3.14](https://badgen.net/badge/tech/Python%203.14/3776AB?label=) |
+| 데이터 저장 | ![SQLite](https://badgen.net/badge/tech/SQLite/003B57?label=) ![Microsoft.Data.Sqlite](https://badgen.net/badge/tech/Microsoft.Data.Sqlite/512BD4?label=) |
+| 데이터 교환 | ![JSON](https://badgen.net/badge/tech/JSON/353535?label=) ![JSONL](https://badgen.net/badge/tech/JSONL/475569?label=) ![NDJSON](https://badgen.net/badge/tech/NDJSON/64748B?label=) |
+| 복호화·무결성 검증 | ![cryptography](https://badgen.net/badge/tech/cryptography/8B5CF6?label=) ![SHA-256](https://badgen.net/badge/tech/SHA-256/0F766E?label=) ![CRC](https://badgen.net/badge/tech/CRC/0369A1?label=) |
+| 파일·포맷 처리 | ![dfVFS](https://badgen.net/badge/tech/dfVFS/334155?label=) ![pyulog](https://badgen.net/badge/tech/pyulog/3776AB?label=) ![PyYAML](https://badgen.net/badge/tech/PyYAML/CB171E?label=) ![msgpack](https://badgen.net/badge/tech/msgpack/4B5563?label=) ![Pillow](https://badgen.net/badge/tech/Pillow/16A085?label=) |
+| 개발·협업 | ![uv](https://badgen.net/badge/tech/uv/DE5FE9?label=) ![Git](https://badgen.net/badge/tech/Git/F05032?label=) ![GitHub](https://badgen.net/badge/tech/GitHub/181717?label=) ![unittest](https://badgen.net/badge/tech/unittest/3776AB?label=) |
+
+## 아키텍처
+
+![CERBERUS 아키텍처](docs/architecture/Cerberus-architecture.png)
+
+## 실행 화면
+
+### 1. 증거 등록
+
+![증거 등록 화면](docs/png/증거등록화면.png)
+
+### 2. DB 생성
+
+![DB 생성 화면](docs/png/DB생성화면.png)
+
+### 3. 메인보드
+
+![메인보드 화면](docs/png/메인보드화면.png)
+
+### 4. 파일 탐색기
+
+![파일 탐색기 화면](docs/png/파일탐색기화면.png)
+
+### 5. 사건 타임라인
+
+![사건 타임라인 화면](docs/png/사건타임라인화면.png)
+
+### 6. 비행 궤적
+
+![비행 궤적 화면](docs/png/비행궤적화면.png)
+
+### 7. 기록 연결도
+
+![기록 연결도 화면](docs/png/기록연결도화면.png)
+
+## 실행 방법
+
+### 1. 설치 파일 다운로드
+
+[GitHub Releases에서 다운로드](https://github.com/ai-drone-forensics-lab/Cerberus-drone-forensics-tool/releases)
+
+### 2. 설치 파일 실행
+
+1. Installer를 다운로드하여 실행한다.
+2. 안내에 따라 설치를 완료한 뒤 **CERBERUS**를 실행한다.
+
+### 3. 증거 등록 및 분석
+
+DJI 암호화 FlightRecord 분석에는 원본에 대응하는 키·초기 IV 파일이 필요하므로 도구에서 입력 양식을 다운로드한 뒤 키와 초기 IV 값을 기입하고, 작성한 파일을 분석 시 입력으로 선택한다.
+
+1. 제조사·기종 선택 후 기체·Android·iOS 증거 자료를 등록한다.
+2. 원본 증거와 다른 경로에 작업 공간을 지정하고 **사건 분석 시작**을 누른다.
+3. 완료 후 대시보드, 타임라인, 비행 지도에서 결과를 확인한다.
+
+### 4. 기존 분석 결과 열기
+
+**분석 결과 열기**에서 분석 시 생성된 분석 폴더를 선택한다.
