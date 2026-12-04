@@ -2,6 +2,8 @@
 
 **한국어** | [English](README.en.md)
 
+![logo](docs/logo/DAFT-final-transparent.svg)
+
 드론 기체와 모바일 앱의 아티팩트를 분석하고, 비행 경로와 사건 흐름을 원본 근거와 함께 확인 가능한 드론 포렌식 도구이다.
 
 ## 지원 기체
