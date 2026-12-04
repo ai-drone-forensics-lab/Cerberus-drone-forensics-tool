@@ -152,6 +152,9 @@ internal static partial class Program
             dashboard.Navigate.Execute("invalid");
             Check(pages.SequenceEqual(new[] { "files", "timeline", "flight", "analysis" }), "Sidebar routes all four pages and rejects unknown routes");
             var app = new Application();
+            app.Resources["UiText"] = new UiTextConverter();
+            UiLanguage.Initialize();
+            UiLanguage.Set("ko", persist: false);
             var resources = new ResourceDictionary { Source = new Uri("/Cerberus.Desktop;component/Themes/Intake.xaml", UriKind.Relative) };
             app.Resources.MergedDictionaries.Add(resources);
             foreach (var f in Fonts.GetFontFamilies(new Uri("pack://application:,,,/Cerberus.Desktop;component/Assets/Fonts/")))
