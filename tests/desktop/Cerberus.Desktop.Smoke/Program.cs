@@ -159,9 +159,10 @@ internal static partial class Program
             foreach (var key in new[] { "BodyFont", "HeadingFont" })
             {
                 var family = (FontFamily)resources[key];
-                var typeface = new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                var typeface = new Typeface(family, FontStyles.Normal, key == "HeadingFont" ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
                 Check(typeface.TryGetGlyphTypeface(out var glyph), key + " resolves");
-                Check(glyph!.FamilyNames.Values.Any(n=>n.Contains("Pretendard",StringComparison.OrdinalIgnoreCase)),key+" uses actual Pretendard glyphs rather than a system fallback");
+                var expectedFamily = key == "HeadingFont" ? "IBM Plex Sans KR" : "Pretendard";
+                Check(glyph!.FamilyNames.Values.Any(n=>n.Contains(expectedFamily,StringComparison.OrdinalIgnoreCase)),key+" uses actual " + expectedFamily + " glyphs rather than a system fallback");
                 Console.WriteLine(key + ": " + string.Join(", ", glyph!.FamilyNames.Values));
             }
             foreach (var theme in new[] { "Icons", "Workspace", "Controls", "Calendar" })
