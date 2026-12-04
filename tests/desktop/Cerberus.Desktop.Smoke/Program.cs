@@ -19,6 +19,13 @@ internal static partial class Program
     private static void Main(string[] args)
     {
         VerifyNativePickerCallbacks();
+        if (args.Contains("--verify-report-export")) { VerifyReportExport(); return; }
+        if (args.Length == 3 && args[0] == "--export-report-sample")
+        {
+            var result = args[1].EndsWith("desktop-result.json",StringComparison.OrdinalIgnoreCase) ? SavedCaseReader.Open(args[1]).Result : ExternalAnalysisReader.Open(args[1]).Result;
+            var data = new CasePresentation(result); data.LoadFlights();
+            Console.WriteLine(ForensicReportExporter.Export(data,new("사건 결과 검토용","",""),args[2])); return;
+        }
         if (args.Contains("--verify-picker-callbacks")) return;
         if(args.Length==2&&args[0]=="--verify-timeline-pickers"){VerifyTimelinePickers(args[1]);return;}
         if(args.Length==2&&args[0]=="--verify-portable-case"){VerifyPortableCase(args[1]);return;}
@@ -153,6 +160,7 @@ internal static partial class Program
                 var family = (FontFamily)resources[key];
                 var typeface = new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
                 Check(typeface.TryGetGlyphTypeface(out var glyph), key + " resolves");
+                Check(glyph!.FamilyNames.Values.Any(n=>n.Contains("Pretendard",StringComparison.OrdinalIgnoreCase)),key+" uses actual Pretendard glyphs rather than a system fallback");
                 Console.WriteLine(key + ": " + string.Join(", ", glyph!.FamilyNames.Values));
             }
             foreach (var theme in new[] { "Icons", "Workspace", "Controls", "Calendar" })

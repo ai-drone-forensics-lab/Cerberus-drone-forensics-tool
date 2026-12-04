@@ -26,6 +26,8 @@ jobs:
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-portability
       - name: Cross-model display and locators
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-cross-model
+      - name: Template report export and Evidence provenance
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-report-export
       - name: Desktop smoke
         run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build
       - name: Evidence file and Atom SD intake

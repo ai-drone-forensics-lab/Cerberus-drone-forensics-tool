@@ -187,7 +187,7 @@ public partial class FilesView : UserControl
         if (!capabilities.Supports(mode)) mode = capabilities.DefaultMode;
         UpdateModes();
         var token = ++generation; var selectedTable = requestedTable ?? Tables.SelectedItem as string; var rowId = requestedRow; requestedRow = null; requestedTable = null;
-        Raw.FontFamily = mode == "HEX" ? new System.Windows.Media.FontFamily("Consolas") : (System.Windows.Media.FontFamily)FindResource("BodyFont");
+        Raw.FontFamily = (System.Windows.Media.FontFamily)FindResource("BodyFont");
         Raw.Visibility = Visibility.Visible; Rows.Visibility = Picture.Visibility = Media.Visibility = Visibility.Collapsed; Media.Stop();
         Info.Text = $"{node.Name}\n\n경로\n{node.Path}\n\n유형  {node.Type}\n크기  {node.Size}\n\n생성 시각 (UTC)\n{node.Created}\n수정 시각 (UTC)\n{node.Modified}";
         if(node.FullPath is null&&node.UnavailableReason is {} reason)Info.Text+="\n\n상태\n"+reason;
@@ -279,13 +279,19 @@ public partial class FilesView : UserControl
     public void SetSearchQuery(string query) => Search.Text=query;
     private async void HashClick(object sender, RoutedEventArgs e)
     {
-        var node = Listing.SelectedItem as EvidenceNode ?? selected; if (node is null || node.IsDirectory) return;
+        var node = sender is Button { Tag: "opened" } ? selected : Listing.SelectedItem as EvidenceNode ?? selected;
+        if (node is null || node.IsDirectory) { Notice.Text = "해시를 확인할 파일을 선택하세요."; return; }
         try
         {
             Notice.Text = "SHA-256 계산 중…";
-            var hash = await Task.Run(() => { using var stream = workspace.Open(node); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); });
-            var dialog = new Window { Owner = Window.GetWindow(this), Title = "SHA-256", Width = 600, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height * .7, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.AliceBlue };
-            dialog.Content = new TextBox { Text = node.Path + "\n\nSHA-256\n" + hash + (node.IsDemo ? "\n\n예시 자료 바이트 기준" : ""), Margin = new Thickness(20), Padding = new Thickness(10), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = new("Consolas"), FontSize = 12 };
+            var stored = workspace.Presentation is { } data ? await Task.Run(() => ReportEvidence.Find(data, node.Path)) : null;
+            string hash;
+            try { hash = await Task.Run(() => { using var stream = workspace.Open(node); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { hash = "재계산 불가 · " + error.Message; }
+            var registered = stored is { Sha256.Length: 64 } ? stored.Sha256 : "Evidence DB에 등록된 SHA-256 없음";
+            var comparison = registered.Length == 64 && hash.Length == 64 ? registered.Equals(hash, StringComparison.OrdinalIgnoreCase) ? "일치" : "불일치 · 파일 바이트가 등록 해시와 다릅니다." : "비교 불가 · 등록 해시와 현재 파일 바이트가 모두 필요합니다.";
+            var dialog = new Window { Owner = Window.GetWindow(this), Title = "무결성·SHA-256", Width = 650, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height * .8, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.AliceBlue };
+            dialog.Content = new TextBox { Text = node.Path + "\n\nEvidence 원본 경로\n" + (stored?.OriginalUri ?? "Evidence DB 미연결") + "\n\nEvidence 파일 경로\n" + (stored?.LogicalPath ?? "Evidence DB 미연결") + "\n\n등록 SHA-256 (Evidence DB)\n" + registered + "\n\n현재 파일 SHA-256 (재계산)\n" + hash + "\n\n비교 결과\n" + comparison + (node.IsDemo ? "\n\n예시 자료 바이트 기준" : ""), Margin = new Thickness(20), Padding = new Thickness(10), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = (System.Windows.Media.FontFamily)FindResource("BodyFont"), FontSize = 12 };
             dialog.ShowDialog(); Notice.Text = "SHA-256 계산 완료";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }

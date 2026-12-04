@@ -14,6 +14,11 @@ namespace Cerberus.Desktop.Views;
 
 public partial class DashboardView : UserControl
 {
+    private void ExportReportClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is DashboardViewModel { Presentation: { } data } model)
+            new ReportExportDialog(Window.GetWindow(this), data, model.CaseId).ShowDialog();
+    }
     private Task? initialization;
     private bool disposed;
     private WebView2? fallback;

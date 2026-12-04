@@ -26,6 +26,7 @@ public sealed class CasePresentation
 {
     public static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
     public DesktopRunResult Result { get; }
+    public IReadOnlyList<ExternalEvidenceLink> EvidenceLinks => originLinks;
     public IReadOnlyList<SessionChoice> Sessions { get; }
     public IReadOnlyList<SessionChoice> TimelineSessions { get; }
     public TimelineFact[] TimelineFacts { get; }

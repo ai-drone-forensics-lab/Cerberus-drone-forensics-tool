@@ -79,7 +79,7 @@ internal static partial class Program
                     var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));using var stream=File.Create(Path.Combine(directory,name+".png"));encoder.Save(stream);
                 }
                 await Expect("aircraft/firmware.bin",false,false,"HEX");
-                Check(((TextBox)view.FindName("Raw")).FontFamily.Source=="Consolas","HEX uses fixed-width byte columns");
+                Check(((TextBox)view.FindName("Raw")).FontFamily.Source.Contains("#Pretendard"),"HEX uses the shared embedded Pretendard font");
                 Capture(view,"hex-fixed-columns");
                 await Expect("aircraft/atom_media.db",true,false,"표 보기");
                 Capture(view,"sqlite-table-raw-disabled");

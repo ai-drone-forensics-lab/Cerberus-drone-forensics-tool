@@ -1,0 +1,50 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using Cerberus.Desktop.Services;
+
+namespace Cerberus.Desktop.Views;
+
+public sealed class ReportExportDialog : Window
+{
+    public ReportExportDialog(Window owner, CasePresentation data, string caseName)
+    {
+        Owner = owner; Title = "사건 분석 보고서 저장"; Width = 510; SizeToContent = SizeToContent.Height;
+        ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        FontFamily = (FontFamily)Application.Current.FindResource("BodyFont"); FontSize = 13;
+        Background = new SolidColorBrush(Color.FromRgb(242, 247, 250)); Foreground = new SolidColorBrush(Color.FromRgb(64, 88, 102));
+        var panel = new StackPanel { Margin = new Thickness(26) }; Content = panel;
+        panel.Children.Add(new TextBlock { Text = "사건 분석 보고서", FontSize = 22, FontWeight = FontWeights.Bold });
+        panel.Children.Add(new TextBlock { Text = "분석 결과를 첨부 양식의 DOCX 보고서와 전체 상세 CSV로 저장합니다. 모든 시각은 UTC입니다.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 12) });
+        TextBox Field(string label, string text = "")
+        {
+            panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 10, 0, 5) });
+            var input = new TextBox { Text = text, Padding = new Thickness(9), MaxLength = 160, Style = (Style)Application.Current.FindResource("GlassInput") };
+            System.Windows.Automation.AutomationProperties.SetName(input, label); panel.Children.Add(input); return input;
+        }
+        var name = Field("사건명", caseName); var author = Field("작성자"); var organization = Field("소속");
+        panel.Children.Add(new TextBlock { Text = "보고서 본문은 각 표의 최대 10행을 보여주며 전체 결과는 CSV에 포함합니다. 원본 경로·SHA-256은 Evidence DB 저장값을 사용합니다. 없는 값은 미확인으로 표시합니다.", FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 16, 0, 8) });
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 12) }; panel.Children.Add(status);
+        var save = new Button { Content = "보고서 패키지 저장", Padding = new Thickness(15, 10, 15, 10), HorizontalAlignment = HorizontalAlignment.Right };
+        panel.Children.Add(save); var busy = false;
+        Closing += (_, e) => { if (busy) e.Cancel = true; };
+        save.Click += async (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(name.Text)) { status.Text = "사건명을 입력하세요."; name.Focus(); return; }
+            var filename = string.Concat(name.Text.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            var dialog = new Microsoft.Win32.SaveFileDialog { Title = "사건 분석 보고서 저장", Filter = "보고서 패키지 (DOCX·CSV) (*.zip)|*.zip", DefaultExt = ".zip", FileName = filename + "_분석보고서.zip", AddExtension = true, OverwritePrompt = true };
+            if (dialog.ShowDialog(this) != true) return;
+            var details = new ReportDetails(name.Text.Trim(), author.Text.Trim(), organization.Text.Trim());
+            busy = true; save.IsEnabled = false; name.IsEnabled = author.IsEnabled = organization.IsEnabled = false;
+            status.Text = "보고서를 저장하고 있습니다. 기록 수에 따라 시간이 걸릴 수 있습니다.";
+            try
+            {
+                var result = await Task.Run(() => ForensicReportExporter.Export(data, details, dialog.FileName));
+                status.Text = $"저장 완료 · DOCX와 상세 CSV {result.Attachments}개\n{result.Path}";
+            }
+            catch (Exception error) { status.Text = "보고서 저장 실패: " + error.Message; }
+            finally { busy = false; save.IsEnabled = true; name.IsEnabled = author.IsEnabled = organization.IsEnabled = true; }
+        };
+    }
+}

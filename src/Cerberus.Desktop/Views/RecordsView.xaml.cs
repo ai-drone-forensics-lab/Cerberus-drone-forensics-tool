@@ -26,6 +26,7 @@ public partial class RecordsView : UserControl
         PlotFit.Stretch = graph ? Stretch.None : Stretch.Uniform;
         Scroller.HorizontalScrollBarVisibility = Scroller.VerticalScrollBarVisibility = graph ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
         Heading.Text = graph ? "기록 연결도" : "사건 타임라인";
+        GraphDescription.Visibility = graph ? Visibility.Visible : Visibility.Collapsed;
         Scope.Visibility = ZoomButtons.Visibility = graph ? Visibility.Visible : Visibility.Collapsed;
         Filters.Visibility = graph ? Visibility.Collapsed : Visibility.Visible;
         Scope.Items.Add("사건 전체");

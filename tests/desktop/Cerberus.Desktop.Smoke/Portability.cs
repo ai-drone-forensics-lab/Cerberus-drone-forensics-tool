@@ -25,20 +25,22 @@ internal static partial class Program
             Sql(analysis, """
                 PRAGMA user_version=5;
                 CREATE TABLE analysis_run(analysis_run_id INTEGER PRIMARY KEY,status TEXT,common_db_sha256 TEXT,engine_version TEXT);
-                CREATE TABLE norm_record(record_id INTEGER PRIMARY KEY,analysis_run_id INTEGER,utc_s REAL,end_utc_s REAL);
-                CREATE TABLE flight_session(session_id INTEGER PRIMARY KEY,analysis_run_id INTEGER,model TEXT);
-                CREATE TABLE event(event_id INTEGER PRIMARY KEY,record_id INTEGER,action_id INTEGER);
-                CREATE TABLE action(action_id INTEGER PRIMARY KEY,session_id INTEGER);
-                CREATE TABLE session_link(link_id INTEGER PRIMARY KEY);
-                INSERT INTO norm_record VALUES(1,7,100,101);
-                INSERT INTO flight_session VALUES(1,7,'Team test model');
-                INSERT INTO event VALUES(1,1,1); INSERT INTO action VALUES(1,1); INSERT INTO action VALUES(2,99);
+                CREATE TABLE norm_record(record_id INTEGER PRIMARY KEY,analysis_run_id INTEGER,source_record_id TEXT,source_type TEXT,session_id INTEGER,utc_s REAL,end_utc_s REAL,rel_s REAL,rel_clock TEXT);
+                CREATE TABLE flight_session(session_id INTEGER PRIMARY KEY,analysis_run_id INTEGER,source_type TEXT,model TEXT,start_utc_s REAL,end_utc_s REAL,rel_clock TEXT,rel_start_s REAL,rel_end_s REAL);
+                CREATE TABLE event(event_id INTEGER PRIMARY KEY,record_id INTEGER,event_type TEXT,function_name TEXT,state_item TEXT,value TEXT,action_id INTEGER);
+                CREATE TABLE action(action_id INTEGER PRIMARY KEY,session_id INTEGER,execute_verdict TEXT,request_verdict TEXT,confirmed_facts TEXT,missing_links TEXT);
+                CREATE TABLE session_link(link_id INTEGER PRIMARY KEY,aircraft_session_id INTEGER,device_session_id INTEGER,state TEXT,offset_s REAL,time_relation TEXT,matched TEXT,mismatched TEXT);
+                INSERT INTO norm_record(record_id,analysis_run_id,utc_s,end_utc_s) VALUES(1,7,100,101);
+                INSERT INTO flight_session(session_id,analysis_run_id,model) VALUES(1,7,'Team test model');
+                INSERT INTO event(event_id,record_id,action_id) VALUES(1,1,1);
+                INSERT INTO action(action_id,session_id) VALUES(1,1),(2,99);
                 """);
             Sql(analysis, $"INSERT INTO analysis_run VALUES(7,'done','{Hash(common)}','test-engine');");
             var original = Hash(analysis); var originalCommon = Hash(common);
             var opened = ExternalAnalysisReader.Open(directory);
             Check(opened.Result.AnalysisRunId == 7 && opened.Manifest.Model == "Team test model" && opened.Result.RecordCount == 1 && opened.Result.ActionCount == 1, "A team-owned folder discovers run/model/counts without HOVER identifiers");
-            Check(ExternalAnalysisReader.Open(analysis).Result.CommonSha256 == originalCommon, "Direct DB opening finds and verifies its adjacent Common DB");
+            var standalone = ExternalAnalysisReader.Open(analysis);
+            Check(standalone.Result.CommonDatabase.Length == 0 && standalone.Result.CommonSha256 == originalCommon, "Direct DB opening preserves Common provenance without implicitly attaching adjacent files");
             var evidence = Path.Combine(directory,"evidence"); Directory.CreateDirectory(evidence);
             var manifest = opened.Manifest with { CommonDatabase="common.sqlite3", AnalysisDatabase="analysis.sqlite3", SourceFolders=new() {{"android","evidence"}} };
             var json = Path.Combine(directory,"external-analysis.json");
@@ -60,8 +62,12 @@ internal static partial class Program
             Sql(analysis,"PRAGMA user_version=8");
             Reject(()=>ExternalAnalysisReader.Open(analysis),"A schema-8 header without the observation/assessment tables is rejected");
             Sql(analysis,"PRAGMA user_version=5");
+            Sql(analysis,"ALTER TABLE norm_record RENAME COLUMN source_record_id TO missing_source_record_id");
+            Reject(()=>ExternalAnalysisReader.Open(analysis),"A schema-5 header without a required provenance column is rejected");
+            Sql(analysis,"ALTER TABLE norm_record RENAME COLUMN missing_source_record_id TO source_record_id");
             File.Move(common,common+".unavailable");
-            Reject(()=>ExternalAnalysisReader.Open(analysis),"Analysis-only input explains that Common is required");
+            var withoutCommon = ExternalAnalysisReader.Open(analysis);
+            Check(withoutCommon.Result.CommonDatabase.Length == 0 && withoutCommon.Result.RecordCount == 1, "Analysis-only input remains readable when Common is unavailable");
             Check(Hash(common+".unavailable")==originalCommon,"Opening results preserves Common evidence bytes");
             Console.WriteLine("PASS: Portable folder/DB/manifest import and failure cases verified.");
         }
