@@ -30,7 +30,7 @@ DAFT는 드론 기체와 모바일 앱의 아티팩트를 분석하고, 비행 �
 
 ## 아키텍처
 
-![CERBERUS 아키텍처](docs/architecture/daft-architecture.png)
+![CERBERUS 아키텍처](docs/architecture/daft-architecture-kor.png)
 
 
 ## 실행 화면
