@@ -80,10 +80,13 @@ Verdicts (step 5). The request stage and the execution stage are judged apart.
                       request_id, function or order, or a state change or action that holds as for execute_verdict:
                       either shows that the request reached the aircraft. Otherwise undetermined.
     execute_verdict   user_request when the request stage is user_request, no reply is a reject, and a state
-                      change or action follows by request_id, function or order, or a capture holds the execution
-                      (time_ground.span); otherwise undetermined. A step found by time alone, accepted or not, is
-                      kept in the chain but judges nothing: a request near a change of state does not show that it
-                      was carried out, as automatic and periodic requests come near every change (issue #101).
+                      change or action follows by request_id, function or order, or by time and accepted;
+                      otherwise undetermined. A step found by time that was not accepted is kept in the chain
+                      and judges nothing. An accepted step by time is attributed by its time, its clock and its
+                      being the only candidate, not by what it does: on one clock, as the first change after the
+                      only request before it, a state that the request's function has nothing to do with is
+                      taken too. The verdict names whom the execution is attributed to under this rule; it does
+                      not say that the command succeeded (issue #152 took back the limit of issue #101).
     aircraft_internal is not given: COMMON has no column for an internal reason of the aircraft, and an action
                       without a request is not taken for one.
 
@@ -123,7 +126,7 @@ carried out, and a step found by time alone that was not accepted does not eithe
 and, when none of those is seen, at position_end (the last track record of the session after the start) or
 last_record (the last record of the session). movement measures the session's track between the two times: the
 path along the track (within its segments), the straight distance and the height change (heights of the track's
-origin, issue #87). position_gap is 1 when the track has a break in the execution or leaves more than MAX_GAP_S of it
+origin, issue #87; a point's own or the one step 6 takes from a height record, issue #148). position_gap is 1 when the track has a break in the execution or leaves more than MAX_GAP_S of it
 without a record, also when it has no record there at all.
 
 Clocks of the course. The execution span is on UTC (the action's clock, moved by the clock offset of a linked
@@ -143,9 +146,9 @@ from .links import LINKED as LINK_LINKED
 from .links import Link, distance_m
 from .records import Rec, order_key, source_key
 from .sessions import Session
-from .track import MAX_GAP_S, Track, height_origin
+from .track import MAX_GAP_S, Track, point_height
 
-RULE_VERSION = "0.11.0"
+RULE_VERSION = "0.12.0"
 NO_LINKED_DEVICE, NO_LINKED_AIRCRAFT = "no_linked_device_session", "no_linked_aircraft_session"
 STATUS_REPORT = "status_report"
 EVENT_ATTACH_S = 5.0
@@ -576,9 +579,7 @@ def _judge(action: Action) -> None:
         return
     received = [e for e in action.events if e is not action.anchor and e.kind in (REPLY, REQUEST) and _counts(e)]
     executed = [e for e in action.events if e is not action.anchor and e.kind in (STATE, EXECUTE, CAPTURE)]
-    # nearness in time alone does not show an execution (issue #101): a step found by time stays in the chain, and
-    # judges only when a capture holds the execution (the span of two records of one recording)
-    carried = [e for e in executed if _counts(e) and (e.matched_by != BY_TIME or "span" in (e.time_ground or {}))]
+    carried = [e for e in executed if _counts(e)]       # a step by time judges when it was accepted (issue #152)
     if not received:
         action.missing.append({"step": "receive", "reason": "candidates" if action.candidates else "no_reply"})
     if not received and not carried:
@@ -721,8 +722,8 @@ def _movement(action: Action, track: Track | None) -> None:
     height_ref = None if track.bounds is None else track.bounds.get("height_ref")
     basis = None if track.bounds is None else track.bounds.get("height_basis")
     origin = None if basis is None else (height_ref, basis["common_run_id"], basis["basis_id"])
-    heights = [(p.rec.position.alt_m, p.rec) for p in points        # heights of the track's one origin (issue #87)
-               if p.rec.position.alt_m is not None and height_origin(p.rec) == origin]
+    heights = [found for found in map(point_height, points)         # heights of the track's one origin (issue #87),
+               if found is not None and found[1] == origin]         # a point's own or the one it takes (issue #148)
     action.movement = {
         "points": len(points), "from_record_id": first.record_id, "to_record_id": last.record_id,
         "path_m": round(path, 2),

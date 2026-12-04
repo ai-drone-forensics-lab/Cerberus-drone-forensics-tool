@@ -27,6 +27,7 @@ class Rec:
     model: str | None = None        # COMMON aircraft.model the record carries
     session_id: int | None = None   # step 3
     clock: str | None = None        # input and COMMON time basis key of its time: times on one clock compare
+    clock_root: str | None = None   # the clock that clock follows, through every clock in between (clock_root)
     rel_s: float | None = None      # seconds on a relative clock (step 1), for a record of one such clock
     rel_base: str | None = None     # the relative clock: one counter of one source (common_db.record_rel_times)
     rel_seg: int = 0                # the stretch of that counter in its file: resets before it, in source order
@@ -61,6 +62,23 @@ class Rec:
     def raw_time(self) -> str | None:
         """The elapsed time of the record as the source counts it, for a session without a UTC time."""
         return None if self.elapsed is None else f"{self.elapsed[0]}={self.elapsed[1]!r}"
+
+
+def clock_root(clock: str, bounds: dict) -> str:
+    """The clock a clock follows, through every clock in between; itself when it follows none. bounds maps a clock
+    to the clock it follows and the bounds of its offset (common_db.time_clocks, spec 4.3 clock.follows)."""
+    seen = {clock}
+    while clock in bounds and bounds[clock][0] not in seen:
+        clock = bounds[clock][0]
+        seen.add(clock)
+    return clock
+
+
+def utc_clock(rec: Rec) -> str | None:
+    """The clock the UTC time of a record is followed on in a stream: the root of its clock. Two time bases that
+    follow one clock within bounds read that clock, each with its own error, so their times stand in one order;
+    two clocks with no such relation do not (issue #167)."""
+    return rec.clock_root if rec.clock_root is not None else rec.clock
 
 
 def source_key(rec: Rec) -> tuple[str, str | None, str]:

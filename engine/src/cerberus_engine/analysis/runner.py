@@ -2,9 +2,11 @@
 
 Steps: the run row and the base record rows, step 0 (acquisition condition), step 1 (record time and the clock
 offset of linked sessions), step 2 (position check), step 3 (sessions, session links, identifiers), step 6
-(tracks), step 4 (events and event chains), step 5 (verdicts) and step 7 (the course of each action). Every step
-reads COMMON columns whose meaning is the same for all aircraft and applies one rule to all of them; nothing is
-decided per manufacturer or per plugin.
+(tracks), step 4 (events and event chains), step 5 (verdicts), step 7 (the course of each action), step 9 (what a
+plugin hands over under the common observation contract), step 10 (what the observations of a session establish
+together) and step 8 (the flow of each session). Every step reads
+COMMON columns and common keys whose meaning is the same for all aircraft and applies one rule to all of them;
+nothing is decided per manufacturer or per plugin.
 The rows of a run are written in one transaction. A run that fails keeps its analysis_run row with the status
 failed and none of its other rows. The error that stopped the run is the one raised: SQLite may have rolled the
 transaction back by itself (a full disk, say), so only an open transaction is rolled back, and when the failed
@@ -19,25 +21,36 @@ from pathlib import Path
 
 from . import acquisition as step_acquisition
 from . import actions as step_actions
+from . import assess as step_assess
 from . import events as step_events
+from . import flow as step_flow
 from . import identity as step_identity
 from . import links as step_links
+from . import observations as step_observations
 from . import position as step_position
 from . import record_time as step_time
 from . import sessions as step_sessions
 from . import track as step_track
 from .common_db import CommonDb, RecordSamples
-from .records import Rec
-from .store import (add_events_and_actions, add_identities, add_link, add_overlaps, add_record, add_session,
-                    add_warning_conditions, add_warning_intervals, begin_run, finish_run, open_analysis_db, set_acquisition, set_members,
-                    set_relative)
+from .records import Rec, clock_root
+from .store import (add_assessments, add_axis_definitions, add_control_axes, add_control_parts, add_diagnostics,
+                    add_events_and_actions, add_flows, add_identities, add_link, add_measurements, add_overlaps,
+                    add_record, add_session, add_state_intervals, add_warning_conditions, add_warning_intervals,
+                    begin_run, finish_run, open_analysis_db, set_acquisition, set_members, set_relative)
 
-ENGINE_VERSION = "0.7.0"        # 0.7.0: analysis DB schema 5 (warning conditions, #140); 0.6.0: schema 4 (#134)
+# 0.10.0: analysis DB schema 8 (assessments, #179); 0.9.0: schema 7 (common observations, #171); 0.8.0: schema 6
+# (state intervals, control axes, session flow, #167); 0.7.0: schema 5 (#140)
+ENGINE_VERSION = "0.10.0"
 RULE_VERSIONS = {
     "acquisition": step_acquisition.RULE_VERSION, "record_time": step_time.RULE_VERSION,
     "position": step_position.RULE_VERSION, "session": step_sessions.RULE_VERSION,
     "session_link": step_links.RULE_VERSION, "identity": step_identity.RULE_VERSION,
     "track": step_track.RULE_VERSION, "event": step_events.RULE_VERSION, "action": step_actions.RULE_VERSION,
+    "flow": step_flow.RULE_VERSION, "observation": step_observations.RULE_VERSION,
+    # the contract the run reads: a result made before a contract was read is not one made with it
+    "observation_contract": step_observations.CONTRACT,
+    # step 10 and each of its rules: a result made under another version of a rule is not one made under this one
+    "assessment": step_assess.RULE_VERSION, **{f"rule:{name}": version for name, version in step_assess.RULES.items()},
 }
 NO_SAMPLES = RecordSamples()
 
@@ -53,6 +66,7 @@ class RunSummary:
     acquisition: dict
     positions: dict = field(default_factory=dict)       # records by pos_status
     position_ambiguous: int = 0
+    height_rows: dict = field(default_factory=dict)     # records by height_source: a height of another row (#156)
     session_ambiguous: int = 0                          # records whose UTC lies in several sessions: in none (#97)
     sessions: dict = field(default_factory=dict)        # sessions by source
     links: dict = field(default_factory=dict)           # session links by state
@@ -67,6 +81,16 @@ class RunSummary:
     warning_intervals: int = 0
     overlaps: dict = field(default_factory=dict)        # event_overlap rows by other_kind
     warning_conditions: dict = field(default_factory=dict)  # warning_condition stretches by result
+    state_intervals: dict = field(default_factory=dict)     # state_interval rows by ended_by
+    control_axes: int = 0                                   # control_input_axis rows
+    flow_items: dict = field(default_factory=dict)          # session_flow rows by kind
+    measurements: dict = field(default_factory=dict)        # measurement_series rows by quantity
+    measurement_values: int = 0                             # measurement_value rows
+    control_samples: dict = field(default_factory=dict)     # control input samples by reading
+    axis_definitions: int = 0                               # control_axis_definition rows
+    semantics: int = 0                                      # state intervals with a semantic key
+    observation_diagnostics: dict = field(default_factory=dict)    # rows noted, by "origin/part/code"
+    assessments: dict = field(default_factory=dict)         # assessment rows by "rule_id/status"
 
 
 def run_analysis(
@@ -101,6 +125,7 @@ def run_analysis(
                 state_readings: list[tuple] = []
                 input_readings: list[tuple] = []
                 clock_bounds: dict[str, tuple[str, float, float]] = {}
+                reader = step_observations.Reader()
                 confirmed = ambiguous = position_ambiguous = 0
                 for run in runs:
                     times, samples = common.record_times(run), common.record_samples(run)
@@ -149,11 +174,17 @@ def run_analysis(
                             readings.append(step_sessions.Reading(rec, step_sessions.MOTOR_STATE, motor[source_id] == 1))
                     for source_id, kind, value in common.identity_values(run):
                         identifiers.append((by_source[source_id].record_id, kind, value))
-                    found, states, inputs = step_events.run_events(common.event_rows(run), by_source, run.rule_id)
+                    rows = common.event_rows(run)
+                    found, states, inputs = step_events.run_events(rows, by_source, run.rule_id)
                     events.extend(found)
                     state_readings.extend(states)
                     input_readings.extend(inputs)
+                    reader.read((*rows.observations, *common.position_observations(run)), by_source,
+                                common.time_bases(run))
 
+                for rec in recs:        # the clock each record's clock follows; every run's time bases are read
+                    if rec.clock is not None:
+                        rec.clock_root = clock_root(rec.clock, clock_bounds)
                 step_time.clock_stretches(recs)
                 set_relative(db, recs)
                 step_acquisition.time_conditions(acquired, recs)        # step 0, once step 1 has the times
@@ -194,6 +225,20 @@ def run_analysis(
                 stretches = step_events.condition_stretches(intervals)
                 add_warning_conditions(db, stretches)
                 add_overlaps(db, overlaps)
+                add_state_intervals(db, events)
+                semantics = reader.semantics(events)
+                parts = reader.control_parts(events)
+                control_axes = add_control_axes(db, events)
+                add_axis_definitions(db, run_id, reader.definitions)
+                add_control_parts(db, parts, reader.definitions)
+                series = reader.series(sessions)
+                measurement_values = add_measurements(db, run_id, series)
+                notes = reader.notes()
+                add_diagnostics(db, run_id, notes)
+                assessments = step_assess.assess(sessions, events, parts, series, intervals, links)
+                add_assessments(db, run_id, assessments)
+                flows = step_flow.build_flows(sessions, tracks, events, intervals, links)
+                add_flows(db, flows)
 
                 common.unchanged()      # every COMMON row and the hash came from one state (issue #106)
                 finish_run(db, run_id, "done")
@@ -213,6 +258,8 @@ def run_analysis(
                 positions=dict(Counter(rec.position.pos_status for rec in recs
                                        if rec.position is not None and rec.position.pos_status is not None)),
                 position_ambiguous=position_ambiguous, session_ambiguous=session_ambiguous,
+                height_rows=dict(Counter(rec.position.height_source for rec in recs
+                                         if rec.position is not None and rec.position.height_source is not None)),
                 sessions=dict(Counter(session.platform or "unconfirmed" for session in sessions)),
                 links=dict(Counter(link.state for link in links)),
                 offsets=sum(1 for link in links if link.offset_s is not None),
@@ -226,6 +273,19 @@ def run_analysis(
                 warning_intervals=len(intervals),
                 overlaps=dict(Counter(o.kind for o in overlaps)),
                 warning_conditions=dict(Counter(s.result for s in stretches)),
+                state_intervals=dict(Counter(e.ended_by for e in events if e.kind == step_events.STATE)),
+                control_axes=control_axes,
+                flow_items=dict(Counter(item.kind for item in flows)),
+                measurements=dict(Counter(group.head.quantity for group in series)),
+                measurement_values=measurement_values,
+                control_samples={name: sum(part.counts()[number] for part in parts)
+                                 for number, name in enumerate(("neutral", "non_neutral", "unknown"))},
+                axis_definitions=len(reader.definitions),
+                semantics=semantics,
+                observation_diagnostics=dict(sum(
+                    (Counter({f"{origin}/{part}/{code}": usage.records})
+                     for _, origin, part, _, code, _, usage in notes), Counter())),
+                assessments=dict(Counter(f"{item.rule_id}/{item.status}" for item in assessments)),
             )
         finally:
             db.close()

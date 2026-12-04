@@ -16,14 +16,40 @@ checked in this order and written to matched or mismatched:
                      POSITION_AGREE_M (median). It agrees when at least POSITION_MIN_PAIRS such pairs do.
                      position.records holds the aircraft and device record_id of each pair (issue #109).
 
-    linked    the times overlap, and the keys are equal or the positions agree; no ground disagrees; and
-              each other candidate of either session lies apart in time from this one: one flight recorded as
-              several pieces (a video each), or one piece across two flights. Candidates that overlap each
-              other leave both pending. Keys that differ are no disagreement: an aircraft and a phone name the
-              same flight in their own ways.
+    linked    the times overlap, and the keys are equal or the positions agree; no ground disagrees; and no
+              other candidate of either session competes with this one (see Candidates below). Keys that differ
+              are no disagreement: an aircraft and a phone name the same flight in their own ways.
     unlinked  the serial numbers differ, or the keys are equal but the times do not overlap
-    pending   everything else: only the times overlap, several candidates, or the boundaries or the positions
-              disagree
+    pending   everything else: only the times overlap, a candidate that competes, or the boundaries or the
+              positions disagree
+
+Candidates (issue #185). A pair whose own grounds would link it is held against the other candidates of its two
+sessions, each on the timeline of the session they share. Only a candidate that competes holds the pair back:
+
+    overlaps         its times are known on that timeline and overlap this pair's: which of the two the shared
+                     session belongs to is not known. Both stay pending
+    same_fixes       another aircraft session whose track holds the device session's own fixes (it fits them, at a
+                     time the fixes do not settle) and fits them no more than TRACK_DISTINCT times worse than this
+                     pair's track does: a device log records one aircraft, and which one is not settled. It holds
+                     the pair back although its time is not known
+    apart            its times are known there and lie apart from this pair's: one flight recorded as several
+                     pieces (a video each), or one piece across two flights
+    another_flight   its track was laid on the shared session's track and fitted at no shift
+    same_recording   two device sessions that both are the aircraft's own fixes: one flight, two records
+    distinct_fit     of two aircraft sessions that fit one device session's fixes, it fits more than
+                     TRACK_DISTINCT times worse: another flight at the same place
+    time_unknown     its times are not known on that timeline: its session has no UTC span, no relation of samples
+                     and no track relation that holds, or it lies on another timeline of the shared session. Its
+                     lack of time is no ground against this pair, so it holds nothing back. A device session whose
+                     track holds the aircraft's fixes at a time not settled is read so too: one aircraft session
+                     may be recorded by several device logs
+
+A pair that is held back names the candidates that hold it back (overlaps, same_fixes) in mismatched.candidates; a
+pair that links names the others it was held against, and how each was read, in matched.candidates. Each entry gives the session the shared
+session's other candidate is (session_id), which session of the pair they share, the reading and its measure: the
+overlap or the gap in seconds and the timeline for overlaps and apart, the scores of the fits, or why the time is
+not known with the time relation the candidate has. A pair whose own grounds do not link it is not held against
+its candidates and names none.
 
 on_ground is not needed for a link.
 
@@ -62,12 +88,12 @@ The pair is then compared on the device track's timeline with the aircraft's tim
 above, and time_relation.track records the clocks, the shift, its score, fix pair count and, in records, the
 aircraft and device record_id pairs the score was taken on, so the trace reaches them (issue #94). Without one (too
 few fixes, no fit, or an ambiguous fit) the pair stays pending with matched.position_area. Such a pair
-gets no offset_s, and no UTC is made for either session. A candidate whose times are not known on the timeline
-of the other candidates of a session is not apart from them, so it keeps them pending; but a candidate whose
-track fitted at no shift is another flight and keeps nothing pending, and a device session that fits an aircraft
-session's track does not keep pending another one that fits it too, even ambiguously (two logs of one recording).
-Of two aircraft sessions that fit one device session, one whose median is more than TRACK_DISTINCT times the
-other's is another flight at the same place and keeps the better pair from nothing.
+gets no offset_s, and no UTC is made for either session. As a candidate of another pair it is read as above: a
+track that fitted at no shift is another flight, a device session that fits an aircraft session's track as another
+one does (even ambiguously) is a second record of one recording, an aircraft session that fits a device session's
+fixes far worse than another is another flight at the same place, an aircraft session that holds a device
+session's fixes as well as this one does competes for it, and any other whose times are still not known holds no
+pair back.
 """
 
 import bisect
@@ -81,7 +107,7 @@ from .records import UTC, Rec
 from .sessions import Session
 from .track import MAX_GAP_S, track_stream
 
-RULE_VERSION = "0.12.0"
+RULE_VERSION = "0.13.0"       # 0.13.0: a candidate whose time is not known holds no pair back (#185)
 RELATION_MIN_SAMPLES = 2
 RELATION_TOLERANCE_S = 1.0
 TRACK_CELL_M = 5.0          # fixes this close vote for a shift between two tracks
@@ -89,6 +115,10 @@ TRACK_AGREE_M = 1.0         # median distance of a track relation: the two track
 TRACK_SAMPLE = 100          # device fixes that vote and score the shifts while one is looked for
 TRACK_DISTINCT = 2.0        # a fit stands apart from another fit that scores more than this many times worse
 LINKED, PENDING, UNLINKED = "linked", "pending", "unlinked"
+# how another candidate of one session of a pair stands to it (see Candidates above); only OVERLAPS holds it back
+OVERLAPS, SAME_FIXES, APART, ANOTHER_FLIGHT, SAME_RECORDING, DISTINCT_FIT, TIME_UNKNOWN = (
+    "overlaps", "same_fixes", "apart", "another_flight", "same_recording", "distinct_fit", "time_unknown")
+HOLDS_BACK = (OVERLAPS, SAME_FIXES)
 DEVICE_PLATFORMS = ("android", "ios")
 PAIRED_BOUNDARIES = ("motor_start", "takeoff", "landing", "motor_stop")
 LAST_BOUNDARIES = ("landing", "motor_stop")         # of several in a session, the last one is paired
@@ -116,6 +146,18 @@ class Link:
     offset_records: list[list[int]] | None = None
     time_relation: dict | None = None   # how a session without a UTC span was compared (None: both on UTC)
     link_id: int | None = None          # session_link row, once written
+    # the other candidates the pair was held against: (shared session, the other Link, reading, its measure)
+    candidates: list = field(default_factory=list)
+
+    def grounds(self) -> tuple[dict, dict]:
+        """matched and mismatched as stored, with the candidates named by their sessions once those have their ids:
+        the ones that hold the pair back under mismatched, the others under matched (see Candidates above)."""
+        matched, mismatched = dict(self.matched), dict(self.mismatched)
+        for shared, other, reading, measure in self.candidates:
+            session = other.aircraft if shared == "device" else other.device
+            entry = {"session_id": session.session_id, "shared": shared, "reading": reading, **measure}
+            (mismatched if reading in HOLDS_BACK else matched).setdefault("candidates", []).append(entry)
+        return matched, mismatched
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -409,6 +451,14 @@ def _boundaries(aircraft: Session, device: Session, a_view: View, d_view: View) 
     return diffs, pairs
 
 
+def _time_grounds(link: Link) -> dict:
+    """What a pair has of a time relation, in brief: each side's status and method, and why one does not hold."""
+    if not link.time_relation:
+        return {}
+    return {"relation": {side: {key: entry[key] for key in ("status", "method", "reason") if key in entry}
+                         for side, entry in link.time_relation.items()}}
+
+
 def _relation_entry(session: Session, relation: Relation | None, refused: dict) -> dict | None:
     """How a session without a UTC span was put on UTC for the pair: its relation, or why it has none."""
     if session.lo is not None or session.rel_clock is None:
@@ -544,36 +594,51 @@ def build_links(sessions: list[Session], serials: dict[int, set[str]], own_seria
     for link in links:
         link.candidate_count = sum(1 for other in open_links if other.device is link.device)
 
-    def apart(link: Link, other: Link, side: str) -> bool:
-        """The other candidate of one session lies apart in time from this link, on that session's timeline. A
-        candidate whose track was laid on the other and fitted at no shift is another flight, not a rival."""
+    def reading(link: Link, other: Link, shared: str) -> tuple[str, dict]:
+        """How another candidate of the shared session (device: another aircraft session for the pair's device
+        session; aircraft: another device session for its aircraft session) stands to the pair, on that session's
+        timeline, and the measure of it (see Candidates above). OVERLAPS and SAME_FIXES hold the pair back."""
         track = (other.time_relation or {}).get("track")
         if track is not None and track.get("reason") == "no_fit":
-            return True
+            return ANOTHER_FLIGHT, {"track": "no_fit"}
         own = (link.time_relation or {}).get("track") or {}
         fits = (track or {}).get("status") == "confirmed" or (track or {}).get("reason") == "ambiguous"
-        if side == "aircraft" and own.get("status") == "confirmed" and fits:
-            return True     # two logs of one phone that both are the aircraft's own fixes: one flight, two records
-        if side == "device" and own.get("status") == "confirmed" and fits:
-            theirs_m = track.get("median_m", track.get("best_median_m"))
-            if theirs_m > TRACK_DISTINCT * own["median_m"]:
-                return True     # the other aircraft fits this phone's fixes far worse: another flight at the place
-        mine, theirs = pairs.get(id(link)), pairs.get(id(other))
-        if mine is None or theirs is None:
-            return False
-        if side == "device":            # two aircraft sessions for one device session
-            if mine.d_view.source != theirs.d_view.source:
-                return False
-            return _apart(theirs.aircraft_on_device(), mine.aircraft_on_device())
-        if mine.a_view.source != theirs.a_view.source:
-            return False
-        return _apart(theirs.device_on_aircraft(), mine.device_on_aircraft())
+        theirs_m = (track or {}).get("median_m", (track or {}).get("best_median_m"))
+        if shared == "aircraft" and own.get("status") == "confirmed" and fits:
+            # two logs of one phone that both are the aircraft's own fixes: one flight, two records
+            return SAME_RECORDING, {"track_median_m": theirs_m}
+        if shared == "device" and own.get("status") == "confirmed" and fits and theirs_m > TRACK_DISTINCT * own["median_m"]:
+            # the other aircraft fits this phone's fixes far worse: another flight at the place
+            return DISTINCT_FIT, {"track_median_m": theirs_m, "own_median_m": own["median_m"]}
+        mine, theirs = pairs[id(link)], pairs.get(id(other))
+        if theirs is None:              # the candidate's times were not placed on any timeline with the shared session
+            if shared == "device" and fits:
+                # another aircraft whose track holds this device's own fixes: a device log records one aircraft
+                return SAME_FIXES, {"track_median_m": theirs_m,
+                                    **({"own_median_m": own["median_m"]} if "median_m" in own else {})}
+            return TIME_UNKNOWN, {"time": "not_placed", **_time_grounds(other)}
+        view = "d_view" if shared == "device" else "a_view"
+        timeline = getattr(mine, view).source
+        if getattr(theirs, view).source != timeline:
+            return TIME_UNKNOWN, {"time": "another_timeline", "timeline": getattr(theirs, view).source}
+        if shared == "device":          # the two aircraft sessions on the device session's timeline
+            span, own_span = theirs.aircraft_on_device(), mine.aircraft_on_device()
+        else:                           # the two device sessions on the aircraft session's timeline
+            span, own_span = theirs.device_on_aircraft(), mine.device_on_aircraft()
+        if span is None:
+            return TIME_UNKNOWN, {"time": "no_span", "timeline": timeline}
+        if _apart(span, own_span):
+            return APART, {"timeline": timeline,
+                           "gap_s": round(max(span[0] - own_span[1], own_span[0] - span[1]), 3)}
+        return OVERLAPS, {"timeline": timeline,
+                          "overlap_s": round(min(span[1], own_span[1]) - max(span[0], own_span[0]), 3)}
 
     for link, diffs, boundary_pairs in linkable:
         other_aircraft = [o for o in open_links if o.device is link.device and o is not link]
         other_devices = [o for o in open_links if o.aircraft is link.aircraft and o is not link]
-        if (all(apart(link, other, "device") for other in other_aircraft)
-                and all(apart(link, other, "aircraft") for other in other_devices)):
+        link.candidates = ([("device", other, *reading(link, other, "device")) for other in other_aircraft]
+                           + [("aircraft", other, *reading(link, other, "aircraft")) for other in other_devices])
+        if all(found not in HOLDS_BACK for _, _, found, _ in link.candidates):
             link.state = LINKED
             if link.time_relation is not None:
                 continue        # an offset holds between two UTC clocks; the relation is kept instead

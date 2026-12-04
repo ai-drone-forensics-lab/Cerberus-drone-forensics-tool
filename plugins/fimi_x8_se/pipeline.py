@@ -2,8 +2,10 @@
 
 from dataclasses import asdict, dataclass, replace
 import json
+import sqlite3
 from pathlib import Path
 from types import MappingProxyType
+from time import perf_counter
 from uuid import uuid4
 
 from cerberus_engine.cases.session import CaseSession
@@ -28,6 +30,8 @@ class FimiEngineFlowResult:
     diagnostics: tuple[dict, ...] = ()
     reused: bool = False
     job_key: str | None = None
+    timings: dict[str, float] | None = None
+    scenario_observations: Path | None = None
 
 
 def _reused(value, job, settings, diagnostics):
@@ -49,8 +53,8 @@ def _reused(value, job, settings, diagnostics):
         diagnostics = (*diagnostics, {'code':'FIMI_REUSED_ARTIFACT_MISSING',
                                      'detail':'The Common result is committed; its published JSONL is unavailable.'})
     common = result_from(value)
-    return FimiEngineFlowResult(mapping, normalization, common, settings,
-                                tuple(diagnostics) + common.diagnostics, True, job['job_key'])
+    return _publish_result(root.parent, FimiEngineFlowResult(mapping, normalization, common, settings,
+                                tuple(diagnostics) + common.diagnostics, True, job['job_key']))
 
 
 def _write_flow_report(output_dir, result):
@@ -58,10 +62,23 @@ def _write_flow_report(output_dir, result):
     temporary = output_dir / "flow.json.partial"
     temporary.write_text(json.dumps(asdict(result), ensure_ascii=False, indent=2, default=str) + "\n",
                          encoding="utf-8")
-    temporary.rename(path)
+    temporary.replace(path)
 
 
 def _publish_result(output_dir, result):
+    if result.common is not None and result.normalization is not None:
+        try:
+            from .scenario_observations import write_observations
+            manifest = json.loads(result.normalization.manifest.read_text(encoding="utf-8"))
+            expected = manifest["artifacts"]["normalized"]["sha256"]
+            report = write_observations(result.normalization.normalized,
+                output_dir / "scenario-observations.json", expected_sha256=expected,
+                common_database=result.common.database)
+            result = replace(result, scenario_observations=report)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+            result = replace(result, diagnostics=(*result.diagnostics, {
+                "code": "FIMI_SCENARIO_OBSERVATIONS_FAILED", "detail": str(error),
+            }))
     try:
         _write_flow_report(output_dir, result)
     except OSError as error:
@@ -92,7 +109,7 @@ def _process_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Pat
     job = policy.plan(case, prepared_inputs, registry, output_dir, app_evidence_scopes, physical_evidence,
                       session_tolerance_ms, tolerance)
     scopes = job['request']['app_scopes']
-    diagnostics = []
+    diagnostics = list(job.get("scope_diagnostics", ()))
     for prepared in prepared_inputs:
         platforms = {target.source_platform for target in prepared.targets} & {"android", "ios"}
         for platform in sorted(platforms):
@@ -128,27 +145,34 @@ def _execute(case, prepared_inputs, output_dir, registry, app_evidence_scopes, p
              session_tolerance_ms, tolerance, cancel, job, settings, diagnostics):
     from cerberus_engine.jobs import processing as jobs
     from .processing import attempt_failure_state
+    started = perf_counter()
     mapping = map_prepared_inputs(case, prepared_inputs, output_dir / 'mapped', registry=registry,
                                   app_evidence_scopes=app_evidence_scopes, cancel=cancel)
+    timings = {"parsing_mapping_seconds": perf_counter() - started}
     if mapping.status not in {"completed", "partial"} or not mapping.mapped_count:
         jobs.finish_attempt(case, job, attempt_failure_state(cancel, mapping_status=mapping.status))
         return _publish_result(output_dir, FimiEngineFlowResult(mapping, clock_settings=settings,
-                                                               diagnostics=tuple(diagnostics), job_key=job['job_key']))
+                                                               diagnostics=tuple(diagnostics), job_key=job['job_key'],
+                                                               timings=timings))
+    started = perf_counter()
     normalization = normalize_mapped_handoff(
         mapping.mapped_manifest, output_dir / "final", physical_evidence=physical_evidence,
         session_tolerance_ms=session_tolerance_ms, anchor_tolerance_ms=tolerance,
         cancel=cancel, case=case,
     )
+    timings["normalization_seconds"] = perf_counter() - started
+    started = perf_counter()
     common = ingest_fimi_results(case, normalization.normalized_manifest, cancel=cancel, job=job)
+    timings["common_loading_seconds"] = perf_counter() - started
     jobs.finish_attempt(case, job, 'REUSED' if common.reused else 'COMPLETE')
     if common.reused:
         from plugins.fimi_x8_se.processing import lookup
         prior = lookup(case, job)
         if prior is None:
             raise ValueError('The reused completion no longer exists.')
-        return _reused(prior, job, settings, diagnostics)
+        return replace(_reused(prior, job, settings, diagnostics), timings=timings)
     return _publish_result(output_dir, FimiEngineFlowResult(mapping, normalization, common,
-        settings, tuple(diagnostics) + common.diagnostics, common.reused, job['job_key']))
+        settings, tuple(diagnostics) + common.diagnostics, common.reused, job['job_key'], timings))
 
 
 def process_prepared_inputs(case: CaseSession, prepared_inputs, output_dir: Path, *,

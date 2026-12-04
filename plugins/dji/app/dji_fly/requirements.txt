@@ -1,0 +1,2 @@
+-r conversion/requirements.txt
+msgpack>=1,<2

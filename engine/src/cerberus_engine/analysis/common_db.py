@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from .contract import KEY as OBSERVATIONS_KEY
 from .errors import AnalysisError
 
 # The engine reads COMMON schema 5 (migration 0005: coordinate frames GNSS_NATIVE and SOURCE_LOCAL).
@@ -128,6 +129,9 @@ class ControlRow:
     request_result: str | None
     command_state: str | None
     flight_action: str | None
+    # control_aileron, control_elevator, control_throttle and control_rudder as stored: the source's own scale
+    axes: tuple[float | None, ...] = (None, None, None, None)
+    occurrence: int = 0                         # with source_record_id, the row: its envelope is found by it (#171)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +159,17 @@ class MediaRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ObservationRow:
+    """The common_observations envelope of one time_position, behavior or control row, as stored (issue #171): the
+    value of that key beside the columns of its quality_json."""
+
+    table: str
+    source_record_id: str
+    occurrence: int
+    found: object
+
+
+@dataclass(frozen=True, slots=True)
 class EventRows:
     """What the control, behavior and media rows of one run hold for the events of step 4."""
 
@@ -164,6 +179,7 @@ class EventRows:
     warnings: list[tuple[str, str | None, str, object]]
     media: list[MediaRow]
     boolean_results: bool                           # request_result is read as 1 approve and 0 reject
+    observations: tuple[ObservationRow, ...] = ()   # the control and behavior rows that carry common_observations
 
 
 def _json_object(text: str | None) -> dict:
@@ -187,6 +203,15 @@ def _contexts(text: str | None, key: str) -> dict[str, object]:
         if isinstance(context, dict) and key in context:
             found[column] = context[key]
     return found
+
+
+def _row_entry(text: str | None, key: str) -> tuple[bool, object]:
+    """The value a quality_json text holds under a key beside its columns: (True, value), or (False, None) when it
+    has no such key. The engine reads the common key common_observations there (issue #171)."""
+    if not text or key not in text:
+        return False, None
+    quality = _json_object(text)
+    return (True, quality[key]) if key in quality else (False, None)
 
 
 def _form_is_boolean(values: list[str]) -> bool:
@@ -552,6 +577,11 @@ class CommonDb:
         record["run"] = dict(zip(("common_run_id", "plugin_id", "manufacturer", "parser_version", "mapping_version",
                                   "normalization_version", "run_status", "started_at_utc", "source_parse_run_id"), run))
         record["rows"] = []
+        record["positions"] = {         # the position and height columns of its time_position rows, by occurrence
+            row[0]: PositionRow(*row[1:]) for row in self._db.execute(
+                """SELECT occurrence, observation_role, latitude_deg, longitude_deg, position_x_m, position_y_m,
+                          height_m, height_ref, pos_basis_id, height_basis_id
+                   FROM time_position WHERE source_record_id = ?""", (source_record_id,))}
         for table in RESULT_TABLES:
             for occurrence, role, location in self._db.execute(
                 f"SELECT occurrence, observation_role, source_location FROM {table} "   # noqa: S608 - fixed names
@@ -688,14 +718,18 @@ class CommonDb:
         control: list[ControlRow] = []
         states: list[StateRow] = []
         results: list[str] = []
+        observations: list[ObservationRow] = []
         for row in self._db.execute(
             """SELECT source_record_id, observation_role, event_role, link_key, request_command,
                       request_parameters_json, request_result, command_state, flight_action, control_aileron,
-                      control_elevator, control_throttle, control_rudder, quality_json
+                      control_elevator, control_throttle, control_rudder, quality_json, occurrence
                FROM control WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",
             (run.common_run_id,),
         ):
             record_id, role, event_role, link_key = row[:4]
+            carried, found = _row_entry(row[13], OBSERVATIONS_KEY)
+            if carried:     # before the roles are looked at: a row without a role may carry an envelope
+                observations.append(ObservationRow("control", record_id, row[14], found))
             columns = dict(zip(("request_command", "request_parameters_json", "request_result", "command_state",
                                 "flight_action", "control_aileron", "control_elevator", "control_throttle",
                                 "control_rudder"), row[4:13]))
@@ -708,7 +742,8 @@ class CommonDb:
                 roles = ()
             if not roles:
                 continue
-            control.append(ControlRow(record_id, role, roles, link_key, *row[4:9]))
+            control.append(ControlRow(record_id, role, roles, link_key, *row[4:9], axes=tuple(row[9:13]),
+                                      occurrence=row[14]))
             if "response" in roles and columns["request_result"] is not None:
                 results.append(columns["request_result"])
             if "command_state" in roles and columns["command_state"] is not None:
@@ -723,15 +758,19 @@ class CommonDb:
             motor_defined = False
         warnings = []
         for row in self._db.execute(
-            f"""SELECT source_record_id, observation_role, warning_events_json, quality_json, {", ".join(STATE_COLUMNS)}
+            f"""SELECT source_record_id, observation_role, warning_events_json, quality_json, occurrence,
+                       {", ".join(STATE_COLUMNS)}
                 FROM behavior WHERE common_run_id = ? ORDER BY source_record_id, occurrence""",   # noqa: S608
             (run.common_run_id,),
         ):
             record_id, role, warning, quality = row[:4]
+            carried, found = _row_entry(quality, OBSERVATIONS_KEY)
+            if carried:
+                observations.append(ObservationRow("behavior", record_id, row[4], found))
             meanings = _contexts(quality, "code_meaning")
             if warning is not None:
                 warnings.append((record_id, role, warning, _contexts(quality, "warning_bits").get("warning_events_json")))
-            for column, value in zip(STATE_COLUMNS, row[4:]):
+            for column, value in zip(STATE_COLUMNS, row[5:]):
                 if value is None:
                     continue
                 defined = column == "on_ground" or (column == "motor_state" and motor_defined)
@@ -743,7 +782,26 @@ class CommonDb:
                ORDER BY source_record_id, occurrence""",
             (run.common_run_id,),
         )]
-        return EventRows(control, states, warnings, media, _form_is_boolean(results))
+        return EventRows(control, states, warnings, media, _form_is_boolean(results), tuple(observations))
+
+    def position_observations(self, run: CommonRun) -> list[ObservationRow]:
+        """The time_position rows of a run that carry common_observations (issue #171). Only rows whose quality_json
+        names the key are parsed."""
+        rows = []
+        for record_id, occurrence, quality in self._db.execute(
+            """SELECT source_record_id, occurrence, quality_json FROM time_position
+               WHERE common_run_id = ? AND instr(quality_json, ?) > 0 ORDER BY source_record_id, occurrence""",
+            (run.common_run_id, OBSERVATIONS_KEY),
+        ):
+            carried, found = _row_entry(quality, OBSERVATIONS_KEY)
+            if carried:
+                rows.append(ObservationRow("time_position", record_id, occurrence, found))
+        return rows
+
+    def time_bases(self, run: CommonRun) -> set[str]:
+        """The ids of the time bases of a run: the bases a time reference of the run may name."""
+        return {basis_id for (basis_id,) in self._db.execute(
+            "SELECT basis_id FROM value_basis WHERE common_run_id = ? AND basis_kind = 'time'", (run.common_run_id,))}
 
     def models(self, run: CommonRun) -> list[str]:
         rows = self._db.execute(

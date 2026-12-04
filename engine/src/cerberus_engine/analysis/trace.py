@@ -21,12 +21,18 @@ from pathlib import Path
 
 from .common_db import CommonDb
 from .errors import AnalysisError
+from .position import NOT_OWN_POSITION
 
-ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5)   # 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions
+# 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions, 6: state intervals and flows,
+# 7: common observations, 8: assessments
+ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5, 6, 7, 8)
 EVIDENCE_SCHEMA_VERSIONS = (1,)
 ROW_KEYS = {"norm_record": "record_id", "identity": "identity_id", "event": "event_id", "action": "action_id",
             "flight_session": "session_id", "session_link": "link_id", "time_basis": "basis_id",
-            "warning_interval": "interval_id", "warning_condition": "condition_id"}
+            "warning_interval": "interval_id", "warning_condition": "condition_id",
+            "state_interval": "event_id", "session_flow": "flow_id", "measurement_series": "series_id",
+            "control_input_part": "part_id", "control_axis_definition": "definition_ref",
+            "observation_diagnostic": "diagnostic_id", "assessment": "assessment_id"}
 
 
 def _read_only(path: Path, label: str, versions: tuple[int, ...]) -> sqlite3.Connection:
@@ -139,8 +145,9 @@ class Tracer:
     def records_of(self, table: str, row_id: int) -> list[tuple[str, int]]:
         """The norm_record rows an analysis row rests on, each with its role in that row."""
         found = self._found(table, row_id)
-        if table == "norm_record":
-            return [("record", row_id)]
+        if table == "norm_record":      # with the record a track point takes its height from (issue #148)
+            return [("record", row_id)] + \
+                   ([("height_record", found["alt_record_id"])] if found["alt_record_id"] is not None else [])
         if table == "identity":
             return [("identity", found["record_id"])]
         if table == "event":
@@ -172,6 +179,29 @@ class Tracer:
             return [("warning_start", found["record_id"]), ("warning_until", found["until_record_id"])]
         if table == "warning_condition":    # the first and the last record of a condition stretch (issue #140)
             return [("condition_start", found["record_id"]), ("condition_until", found["until_record_id"])]
+        if table == "state_interval":       # the first and the last record of the value, and the next one (#167)
+            rows = dict(self._analysis.execute("SELECT event_id, record_id FROM event WHERE event_id IN (?, ?)",
+                                               (found["event_id"], found["next_event_id"])))
+            roles = [("state_first", rows[found["event_id"]]), ("state_last", found["until_record_id"])]
+            if found["next_event_id"] is not None:
+                roles.append(("state_next", rows[found["next_event_id"]]))
+            return roles
+        if table == "session_flow":         # the first and the last record of a flow item (issue #167)
+            return [("flow_first", found["record_id"]), ("flow_last", found["until_record_id"])]
+        if table == "measurement_series":   # its first and last value and where the extremes were recorded (#171)
+            return [(role, found[f"{role[7:]}_record_id"])
+                    for role in ("series_first", "series_last", "series_min", "series_max")]
+        if table == "assessment":           # what it is about, and each observation it rests on (issue #179)
+            rows = self._analysis.execute(
+                "SELECT role, record_id, until_record_id FROM assessment_evidence WHERE assessment_id = ? ORDER BY seq",
+                (row_id,)).fetchall()
+            return ([("assessment_first", found["record_id"]), ("assessment_last", found["until_record_id"])]
+                    + [(f"{role}{suffix}", record_id) for role, first, last in rows
+                       for suffix, record_id in (("_first", first), ("_last", last))])
+        if table == "control_input_part":
+            return [("part_first", found["record_id"]), ("part_last", found["until_record_id"])]
+        if table in ("control_axis_definition", "observation_diagnostic"):      # the rows that carry it
+            return [("first_carrier", found["first_record_id"]), ("last_carrier", found["last_record_id"])]
         return [("basis", record_id) for record_id in _json(found["basis_records"]) or []]    # time_basis
 
     def trace(self, record_id: int) -> dict:
@@ -179,11 +209,14 @@ class Tracer:
         relative = ", n.rel_s, n.rel_clock" if self._relative else ""
         record = _row(self._analysis.execute(
             f"""SELECT n.record_id, n.analysis_run_id, n.source_record_id, n.source_type, n.utc_s{relative},
-                       r.common_db_sha256
+                       r.common_db_sha256, n.lat, n.lon, n.x_m, n.y_m, n.pos_basis_ref, n.alt_m, n.height_basis_ref,
+                       n.alt_record_id
                 FROM norm_record n JOIN analysis_run r USING (analysis_run_id) WHERE n.record_id = ?""",  # noqa: S608
             (record_id,)))
         if record is None:
             raise AnalysisError("INPUT_NOT_FOUND", f"norm_record {record_id} is not in the analysis DB.")
+        chosen = {name: record.pop(name) for name in ("lat", "lon", "x_m", "y_m", "pos_basis_ref", "alt_m",
+                                                      "height_basis_ref", "alt_record_id")}
         if record.get("rel_clock", 0) is None:      # a record without seconds on a relative clock shows none
             del record["rel_s"], record["rel_clock"]
         if record.pop("common_db_sha256") != self._common_sha256:
@@ -193,6 +226,7 @@ class Tracer:
         self._common.unchanged()        # the hash above is of the state these rows were read from
         if common is None:
             raise AnalysisError("INPUT_NOT_FOUND", f"COMMON source_record {record['source_record_id']} is missing.")
+        self._mark_rows(common, chosen)
         result = {"analysis": record, "common": common, "evidence": None, "missing": None}
         found = self._evidence.get(common["source_input_ref"])
         if found is None:
@@ -201,6 +235,30 @@ class Tracer:
         path, db = found
         result["evidence"] = self._evidence_chain(path, db, common)
         return result
+
+    @staticmethod
+    def _mark_rows(common: dict, chosen: dict) -> None:
+        """Mark the time_position rows the record's position and height come from (gives: position, height): the
+        rows that state the coordinates and position basis, or the height and height basis, norm_record holds
+        (issue #156: the two may be different rows of one record). A height taken from another record
+        (alt_record_id) is in no row of this one, and a row of a role that is not the aircraft's own position
+        gives neither."""
+        positions = common.pop("positions")
+        placed = chosen["pos_basis_ref"] is not None
+        high = chosen["alt_m"] is not None and chosen["alt_record_id"] is None
+        for row in common["rows"]:
+            found = positions.get(row["occurrence"]) if row["table"] == "time_position" else None
+            if found is None or found.observation_role in NOT_OWN_POSITION:
+                continue
+            gives = []
+            if placed and found.pos_basis_id == chosen["pos_basis_ref"] and (
+                    found.latitude_deg, found.longitude_deg, found.position_x_m, found.position_y_m) == (
+                    chosen["lat"], chosen["lon"], chosen["x_m"], chosen["y_m"]):
+                gives.append("position")
+            if high and found.height_basis_id == chosen["height_basis_ref"] and found.height_m == chosen["alt_m"]:
+                gives.append("height")
+            if gives:
+                row["gives"] = gives
 
     def _evidence_chain(self, path: Path, db: sqlite3.Connection, common: dict) -> dict:
         source = _row(db.execute(
