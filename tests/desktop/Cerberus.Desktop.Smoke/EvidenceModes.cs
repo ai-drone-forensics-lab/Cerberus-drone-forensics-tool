@@ -79,7 +79,10 @@ internal static partial class Program
                     var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));using var stream=File.Create(Path.Combine(directory,name+".png"));encoder.Save(stream);
                 }
                 await Expect("aircraft/firmware.bin",false,false,"HEX");
-                Check(((TextBox)view.FindName("Raw")).FontFamily.Source.Contains("#Pretendard"),"HEX uses the shared embedded Pretendard font");
+                var hexFont = new Typeface(((TextBox)view.FindName("Raw")).FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+                Check(hexFont.TryGetGlyphTypeface(out var hexGlyph), "HEX font resolves");
+                var widths = "0123456789ABCDEF .".Select(c => hexGlyph!.AdvanceWidths[hexGlyph.CharacterToGlyphMap[c]]).ToArray();
+                Check(widths.Max() - widths.Min() < 0.0001, "HEX glyphs have equal widths for aligned byte columns");
                 Capture(view,"hex-fixed-columns");
                 await Expect("aircraft/atom_media.db",true,false,"표 보기");
                 Capture(view,"sqlite-table-raw-disabled");
