@@ -1,6 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <FontFamily x:Key="BodyFont">/Cerberus.Desktop;component/Assets/Fonts/#Pretendard</FontFamily>
- <FontFamily x:Key="HeadingFont">/Cerberus.Desktop;component/Assets/Fonts/#Pretendard</FontFamily>
+ <FontFamily x:Key="HeadingFont">/Cerberus.Desktop;component/Assets/Fonts/#IBM Plex Sans KR</FontFamily>
  <SolidColorBrush x:Key="Ink" Color="#332C27" />
  <SolidColorBrush x:Key="Muted" Color="#5B5149" />
  <BooleanToVisibilityConverter x:Key="Visible" />

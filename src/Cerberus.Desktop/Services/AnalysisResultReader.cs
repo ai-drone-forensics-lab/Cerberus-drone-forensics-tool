@@ -127,7 +127,7 @@ public static class AnalysisResultReader
     public static string Period(DesktopRunResult result)
     {
         static string Time(double unix) => DateTimeOffset.FromUnixTimeMilliseconds(checked((long)(unix * 1000))).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss");
-        return result.StartUtc is double start && result.EndUtc is double end ? $"{Time(start)} — {Time(end)} UTC" : "UTC 관측 없음 · 상대시계는 결과에서 별도 확인";
+        return result.StartUtc is double start && result.EndUtc is double end ? $"{Time(start)} - {Time(end)} UTC" : "UTC 관측 없음 · 상대시계는 결과에서 별도 확인";
     }
     public static DataTable SessionSummary(DesktopRunResult result)
     {

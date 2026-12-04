@@ -581,7 +581,7 @@ body[data-onboarding=false] .flight-workbench[data-map-tone=white-glass] :is(.fl
 .flight-workbench[data-map-tone=white-glass] .flight-origin button{color:#53657a}
 .flight-workbench[data-map-tone=white-glass] .flight-key-events{margin-top:14px;padding-top:10px;border-color:var(--flight-rule)}
 .flight-workbench[data-map-tone=white-glass] .flight-key-events>span{font-size:10px!important;color:var(--flight-muted);display:block;margin-bottom:5px}
-.flight-workbench[data-map-tone=white-glass] :is(.flight-key-events,.flight-event-list) button{grid-template-columns:65px minmax(0,1fr);gap:6px;padding:6px 2px;border-radius:4px;color:var(--flight-ink);border-color:var(--flight-rule)}
+.flight-workbench[data-map-tone=white-glass] :is(.flight-key-events,.flight-event-list) button{grid-template-columns:65px minmax(0,1fr);gap:6px;padding:6px 12px;border-radius:4px;color:var(--flight-ink);border-color:var(--flight-rule)}
 .flight-workbench[data-map-tone=white-glass] :is(.flight-key-events,.flight-event-list) button>span{font-size:10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .flight-workbench[data-map-tone=white-glass] :is(.flight-key-events,.flight-event-list) time{font-size:9px!important;color:var(--flight-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .flight-workbench[data-map-tone=white-glass] :is(.flight-key-events,.flight-event-list) button[aria-pressed=true]{background:#e1e9f080;box-shadow:inset 2px 0 var(--flight-route)}
@@ -697,3 +697,5 @@ body[data-onboarding="true"] > .entry-demo-arrow{display:grid;position:fixed;rig
 body > .entry-demo-arrow svg{width:22px;height:22px;stroke-width:1.8}
 
 .fm-inspect-readout{position:absolute;top:16px;left:16px;z-index:4;pointer-events:none;padding:9px 12px;border:1px solid #b6c8d5;border-radius:8px;background:#f5f9fbef;color:#354f70;font:12px/1.5 "Segoe UI",sans-serif;box-shadow:0 3px 12px #233c5318}.fm-inspect-readout[hidden]{display:none}
+
+.flight-workbench[data-map-tone=white-glass] .flight-event-list button>span{white-space:normal;overflow-wrap:break-word;text-overflow:clip}

@@ -34,8 +34,9 @@ public partial class DashboardView : UserControl
     { if(IsLoaded)EvidenceSearchRequested?.Invoke(EvidenceSearch.Text); }
     public DashboardView()
     {
+        UiLanguage.Changed += UpdateLanguage;
         InitializeComponent();
-        Gallery.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 233, 234, 237);
+        Gallery.DefaultBackgroundColor = System.Drawing.Color.Transparent;
         DataContextChanged += (_, _) => { if (observed is not null) observed.PropertyChanged -= DashboardChanged; observed = DataContext as DashboardViewModel; if (observed is not null) observed.PropertyChanged += DashboardChanged; };
         IsVisibleChanged += async (_, _) =>
         {
@@ -115,21 +116,34 @@ public partial class DashboardView : UserControl
                 }
                 catch (Exception ex) when (ex is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException) { }
             };
-            core.NewWindowRequested += (_, e) => e.Handled = true;
+            core.NewWindowRequested += (_, e) =>
+            {
+                e.Handled = true;
+                if (!e.IsUserInitiated || !Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)
+                    || uri.Scheme != Uri.UriSchemeHttps
+                    || uri.Host is not ("openfreemap.org" or "openmaptiles.org" or "www.openstreetmap.org")) return;
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
+                catch (Exception error) when (error is Win32Exception or InvalidOperationException) { }
+            };
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             core.DownloadStarting += (_, e) => e.Cancel = true;
             core.NavigationStarting += (_, e) => e.Cancel = e.Uri != GalleryUrl;
             core.NavigationCompleted += (_, e) =>
             {
-                if (!e.IsSuccess) MapStatus.Text = "지도 미리보기를 불러오지 못했습니다.";
+                if (!e.IsSuccess) MapStatus.Text = UiLanguage.Get("지도 미리보기를 불러오지 못했습니다.");
                 else MapStatus.Visibility = Visibility.Collapsed;
                 navigationReady.TrySetResult(e.IsSuccess);
             };
+            var localizationScript = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Flight", "localization.js"))
+                .Replace("let language='ko';", "let language=" + JsonSerializer.Serialize(UiLanguage.Current) + ";");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(localizationScript);
+            core.NavigationCompleted += (_, _) => UpdateLanguage();
             core.Navigate(GalleryUrl);
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or COMException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            MapStatus.Text = "지도 미리보기를 불러오지 못했습니다. WebView2 Runtime을 확인하세요.";
+            MapStatus.Text = UiLanguage.Get("지도 미리보기를 불러오지 못했습니다. WebView2 Runtime을 확인하세요.");
+            MapStatus.ToolTip = ex.Message;
             Gallery.Visibility = Visibility.Collapsed;
             if (fallback is not null) fallback.Visibility = Visibility.Collapsed;
             navigationReady.TrySetResult(false);
@@ -141,8 +155,18 @@ public partial class DashboardView : UserControl
         if (await navigationReady.Task && !disposed && Core is not null)
             await Core.ExecuteScriptAsync("window.openEvidenceFlight?.()");
     }
-    public void Dispose()
+    private async void UpdateLanguage()
     {
+        if (disposed) return;
+        try
+        {
+            if (Core is { } core)
+                await core.ExecuteScriptAsync("window.daftSetLanguage?.(" + JsonSerializer.Serialize(UiLanguage.Current) + ")");
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+    }
+    public void Dispose()
+    { UiLanguage.Changed -= UpdateLanguage;
         disposed = true;
         navigationReady.TrySetResult(false);
         Gallery.Dispose();

@@ -289,8 +289,8 @@
         ctx.strokeStyle = '#514a37';ctx.lineWidth = 1.5;ctx.stroke();
       }
       drawGap();
-      endpoint(samples[0], '이륙', -1);
-      endpoint(samples.at(-1), '착륙', 1);
+      endpoint(samples[0], window.daftTranslate?.('이륙')??'이륙', -1);
+      endpoint(samples.at(-1), window.daftTranslate?.('착륙')??'착륙', 1);
       if (cursor) {
         const [x,y] = pixel(cursor.x,cursor.y);
         ctx.strokeStyle = '#6a5133';ctx.lineWidth=1;

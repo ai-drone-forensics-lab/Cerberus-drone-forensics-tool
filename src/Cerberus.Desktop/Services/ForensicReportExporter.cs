@@ -381,6 +381,29 @@ public static class ForensicReportExporter
             }
             part.Delete(); using(var output=archive.CreateEntry("word/document.xml").Open())xml.Save(output);
             var settings=archive.GetEntry("word/settings.xml"); if(settings is not null){XDocument doc;using(var input=settings.Open())doc=XDocument.Load(input);doc.Root!.Elements(W+"updateFields").Remove();doc.Root.Add(new XElement(W+"updateFields",new XAttribute(W+"val","false")));settings.Delete();using var output=archive.CreateEntry("word/settings.xml").Open();doc.Save(output);}
+            // Apply explicit black to template styles and generated text, including headers and footers.
+            foreach (var entry in archive.Entries.Where(e => e.FullName.StartsWith("word/", StringComparison.Ordinal)
+                && e.FullName.EndsWith(".xml", StringComparison.Ordinal)).ToArray())
+            {
+                XDocument document;
+                using (var input = entry.Open()) document = XDocument.Load(input);
+                foreach (var color in document.Descendants(W + "color"))
+                {
+                    color.RemoveAttributes();
+                    color.SetAttributeValue(W + "val", "000000");
+                }
+                foreach (var run in document.Descendants(W + "r"))
+                {
+                    var properties = run.Element(W + "rPr");
+                    if (properties is null) { properties = new XElement(W + "rPr"); run.AddFirst(properties); }
+                    if (properties.Element(W + "color") is null)
+                        properties.Add(new XElement(W + "color", new XAttribute(W + "val", "000000")));
+                }
+                var name = entry.FullName;
+                entry.Delete();
+                using var output = archive.CreateEntry(name).Open();
+                document.Save(output);
+            }
             var core=archive.GetEntry("docProps/core.xml");
             if(core is not null)
             {

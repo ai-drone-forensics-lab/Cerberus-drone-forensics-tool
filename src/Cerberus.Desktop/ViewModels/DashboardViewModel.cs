@@ -32,7 +32,7 @@ public sealed class DashboardViewModel : ObservableObject
     public string Altitude => HasResults ? SelectedFlight?.Altitude.Replace(" m", "") ?? "—" : IsDemo ? "85" : "—";
     public string FlightCount => HasResults ? SelectedFlight is { } flight ? flight.Source + " · 관측 기록" : "좌표 표본 없음" : IsDemo ? "1회 비행 확인" : "분석 대기";
     public string AltitudeBasis => HasResults ? SelectedFlight?.HeightBasis ?? "고도 기준 미확정" : IsDemo ? "이륙 지점 기준" : "위치 기록 대기";
-    public string FlightRange => Result is not null ? SelectedFlight is { } f ? $"{(f.Date.EndsWith(" · UTC", StringComparison.Ordinal) ? f.Date[..^6] : f.Date)}   {f.StartTime} — {f.EndTime}" : "선택 가능한 위치 기록이 없습니다." : IsDemo ? "14:05:12 — 14:19:47" : "비행 기록이 연결되면 표시됩니다.";
+    public string FlightRange => Result is not null ? SelectedFlight is { } f ? $"{(f.Date.EndsWith(" · UTC", StringComparison.Ordinal) ? f.Date[..^6] : f.Date)}   {f.StartTime} - {f.EndTime}" : "선택 가능한 위치 기록이 없습니다." : IsDemo ? "14:05:12 - 14:19:47" : "비행 기록이 연결되면 표시됩니다.";
     public string FileCount => HasResults ? Sources.Count == 0 ? "—" : $"{Sources.Sum(s => s.Count ?? 0):N0}" + (Sources.Any(s => !s.Complete || s.Count is null) ? "+" : "") : IsDemo ? "8" : "—";
     public string FileUnit => HasResults && Sources.Count == 0 ? "분석 DB만 열림 · 증거 폴더 미등록" : HasResults && Sources.Any(s => !s.Complete) ? "개 파일 · 일부 접근 불가" : HasResults || IsDemo ? "개 파일" : "파일 집계 대기";
     public string ModeHint => Result is { } r ? r.Partial ? "일부 처리 결과" : "분석 완료" : IsDemo ? "예시 데이터" : "등록 경로 · 엔진 연결 대기";
@@ -111,6 +111,7 @@ public sealed class DashboardViewModel : ObservableObject
         if (Presentation?.Flights.FirstOrDefault(f => f.Id == id) is { } selected) { SelectedFlight = selected; foreach (var name in new[] { nameof(SelectedFlight), nameof(Duration), nameof(Altitude), nameof(FlightCount), nameof(AltitudeBasis), nameof(FlightRange) }) Changed(name); }
     }
     private void AddFile(string source, string path) => Files.Add(new(source, Path.GetFileName(path), path));
+    public void RefreshLanguage() => Refresh();
     private void Refresh()
     {
         foreach (var name in new[] { nameof(HasGallery), nameof(Presentation), nameof(SelectedFlight), nameof(VerdictSummary), nameof(HasResults), nameof(PrimaryMetricLabel), nameof(SecondaryMetricLabel), nameof(SecondaryMetricUnit), nameof(IsDemo), nameof(CaseId), nameof(Plugin), nameof(Period), nameof(Subtitle), nameof(Duration), nameof(Altitude), nameof(FlightCount), nameof(AltitudeBasis), nameof(FlightRange), nameof(FileCount), nameof(FileUnit), nameof(ModeHint) }) Changed(name);

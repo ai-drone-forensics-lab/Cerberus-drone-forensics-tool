@@ -11,19 +11,19 @@ public partial class RecordsView
     {
         var assessment=AssessmentPresentation.Detail(data,id);
         var title=AssessmentPresentation.RuleLabel(assessment.Rule)+" · "+AssessmentPresentation.StatusLabel(assessment.Status);
-        var dialog=new Window{Owner=Window.GetWindow(this),Title=title,Width=780,Height=640,MaxHeight=SystemParameters.WorkArea.Height*.9,WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=(FontFamily)FindResource("BodyFont"),Foreground=Brush("#405866"),Background=Brush("#EDF2F7F9")};
+        var dialog=new Window{Owner=Window.GetWindow(this),Title=UiLanguage.Get(title),Width=780,Height=640,MaxHeight=SystemParameters.WorkArea.Height*.9,WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=(FontFamily)FindResource("BodyFont"),Foreground=Brush("#405866"),Background=Brush("#EDF2F7F9")};
         var layout=new DockPanel{Margin=new Thickness(22)};var header=new DockPanel{Margin=new Thickness(0,0,0,14)};
-        var close=Button("×",(_,_)=>dialog.Close());DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);header.Children.Add(new TextBlock{Text=title,FontSize=19,FontWeight=FontWeights.Bold});DockPanel.SetDock(header,Dock.Top);layout.Children.Add(header);
+        var close=Button("×",(_,_)=>dialog.Close());DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);header.Children.Add(new TextBlock{Text=UiLanguage.Get(title),FontSize=19,FontWeight=FontWeights.Bold});DockPanel.SetDock(header,Dock.Top);layout.Children.Add(header);
         var body=new StackPanel();layout.Children.Add(new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
-        void TextLine(string value,bool strong=false){body.Children.Add(new TextBlock{Text=value,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10),FontSize=12,FontWeight=strong?FontWeights.SemiBold:FontWeights.Normal});}
-        void Raw(string heading,string raw){body.Children.Add(new Expander{Header=heading,Content=new TextBox{Text=AssessmentPresentation.Explain(raw),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Background=Brush("#80FFFFFF"),BorderThickness=new Thickness(0),Padding=new Thickness(10)},Margin=new Thickness(0,0,0,12)});}
+        void TextLine(string value,bool strong=false){body.Children.Add(new TextBlock{Text=UiLanguage.Get(value),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10),FontSize=12,FontWeight=strong?FontWeights.SemiBold:FontWeights.Normal});}
+        void Raw(string heading,string raw){body.Children.Add(new Expander{Header=UiLanguage.Get(heading),Content=new TextBox{Text=UiLanguage.Get(AssessmentPresentation.Explain(raw)),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Background=Brush("#80FFFFFF"),BorderThickness=new Thickness(0),Padding=new Thickness(10)},Margin=new Thickness(0,0,0,12)});}
         void GoSession(long session)
         {dialog.Close();showSession(session);}
         TextLine(data.Session(assessment.Session)?.Label??"평가 세션 미확인",true);
         TextLine(AssessmentPresentation.LimitsNotice);
         TextLine($"규칙: {assessment.Rule} · 버전 {assessment.Version}\n평가 시각: {assessment.From:R} — {assessment.To:R}\n평가 시계: {assessment.Timeline} / {assessment.Clock??"미기록"}");
         Raw("저장된 임계값·파라미터",assessment.Parameters);Raw("미충족 요구사항",assessment.Missing);Raw("판정 한계",assessment.Limits);
-        body.Children.Add(new TextBox{Text="결합 판정·보류 사유\n"+AssessmentPresentation.Explain(assessment.Detail),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Background=Brush("#50FFFFFF"),BorderThickness=new Thickness(0),Padding=new Thickness(10),Margin=new Thickness(0,0,0,14)});
+        body.Children.Add(new TextBox{Text=UiLanguage.Get("결합 판정·보류 사유")+"\n"+UiLanguage.Get(AssessmentPresentation.Explain(assessment.Detail)),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Background=Brush("#50FFFFFF"),BorderThickness=new Thickness(0),Padding=new Thickness(10),Margin=new Thickness(0,0,0,14)});
         TextLine("연결된 세션과 시계 관계",true);
         if(assessment.Links.Length==0)TextLine("연결된 세션 없음 · 다른 시계의 근거를 임의로 결합하지 않습니다.");
         foreach(var link in assessment.Links)

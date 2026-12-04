@@ -26,9 +26,9 @@
    <ControlTemplate.Resources><DataTemplate x:Key="{x:Static p:CalendarItem.DayTitleTemplateResourceKey}"><TextBlock Text="{Binding}" FontSize="11" Foreground="#8697A4" HorizontalAlignment="Center" VerticalAlignment="Center"/></DataTemplate></ControlTemplate.Resources>
    <Grid x:Name="PART_Root" Background="Transparent"><Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="252"/></Grid.RowDefinitions>
     <Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="*"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions>
-     <Button x:Name="PART_PreviousButton" Style="{StaticResource CalendarHeader}" AutomationProperties.Name="이전 달"><Path Data="M6 0L0 5L6 10" Stroke="#405866" StrokeThickness="1.2"/></Button>
+     <Button x:Name="PART_PreviousButton" Style="{StaticResource CalendarHeader}" AutomationProperties.Name="{DynamicResource Ui.77f9e60849376668ca6b5a00f8e4e31e9b6c7e112d755d3f34f91bc3f556305b}"><Path Data="M6 0L0 5L6 10" Stroke="#405866" StrokeThickness="1.2"/></Button>
      <Button x:Name="PART_HeaderButton" Grid.Column="1" Style="{StaticResource CalendarHeader}" FontSize="13" FontWeight="SemiBold"/>
-     <Button x:Name="PART_NextButton" Grid.Column="2" Style="{StaticResource CalendarHeader}" AutomationProperties.Name="다음 달"><Path Data="M0 0L6 5L0 10" Stroke="#405866" StrokeThickness="1.2"/></Button>
+     <Button x:Name="PART_NextButton" Grid.Column="2" Style="{StaticResource CalendarHeader}" AutomationProperties.Name="{DynamicResource Ui.4c33c6a0b753342a4b80fcddb09f29715d88d32d94adc36449de51c6a59e155f}"><Path Data="M0 0L6 5L0 10" Stroke="#405866" StrokeThickness="1.2"/></Button>
     </Grid>
     <Grid x:Name="PART_MonthView" Grid.Row="1"><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions></Grid>
     <Grid x:Name="PART_YearView" Grid.Row="1" Visibility="Collapsed"><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions></Grid>
@@ -40,7 +40,7 @@
   </ControlTemplate></Setter.Value></Setter>
  </Style>
  <Style x:Key="PopupCalendar" TargetType="Calendar">
-  <Setter Property="FontFamily" Value="{StaticResource BodyFont}"/><Setter Property="Foreground" Value="#405866"/><Setter Property="Language" Value="ko-KR"/><Setter Property="FirstDayOfWeek" Value="Sunday"/>
+  <Setter Property="FontFamily" Value="{StaticResource BodyFont}"/><Setter Property="Foreground" Value="#405866"/><Setter Property="Language" Value="{DynamicResource Ui.Culture}"/><Setter Property="FirstDayOfWeek" Value="Sunday"/>
   <Setter Property="CalendarDayButtonStyle" Value="{StaticResource CalendarDay}"/><Setter Property="CalendarButtonStyle" Value="{StaticResource CalendarPeriod}"/><Setter Property="CalendarItemStyle" Value="{StaticResource PopupCalendarItem}"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Calendar">
    <Border Width="286" CornerRadius="16" BorderBrush="#EEFFFFFF" BorderThickness="1" Padding="16,12,16,10" Margin="0,7,0,0">
@@ -48,7 +48,7 @@
     <StackPanel>
      <p:CalendarItem x:Name="PART_CalendarItem" Style="{TemplateBinding CalendarItemStyle}"/>
      <Border Height="1" Background="#236D8494" Margin="0,10,0,8"/>
-     <DockPanel><Button DockPanel.Dock="Right" Content="닫기" Style="{StaticResource CalendarHeader}" Command="{Binding Tag.CloseCalendar, RelativeSource={RelativeSource TemplatedParent}}"/><Button Content="기록 날짜" HorizontalAlignment="Left" Style="{StaticResource CalendarHeader}" Command="{Binding Tag.ShowRecordDate, RelativeSource={RelativeSource TemplatedParent}}"/></DockPanel>
+     <DockPanel><Button DockPanel.Dock="Right" Content="{DynamicResource Ui.1e8c10206f5b35bd96122e14038b5afd38e326a758874332b3931d6db9b25259}" Style="{StaticResource CalendarHeader}" Command="{Binding Tag.CloseCalendar, RelativeSource={RelativeSource TemplatedParent}}"/><Button Content="{DynamicResource Ui.39f1abd898b1ffd8c3dcaa0296240446d2269d25601dd1d85ab063bdf3c9afe7}" HorizontalAlignment="Left" Style="{StaticResource CalendarHeader}" Command="{Binding Tag.ShowRecordDate, RelativeSource={RelativeSource TemplatedParent}}"/></DockPanel>
     </StackPanel>
    </Border>
   </ControlTemplate></Setter.Value></Setter>
@@ -62,7 +62,7 @@
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DatePicker">
    <Border x:Name="Surface" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="29"/></Grid.ColumnDefinitions>
     <p:DatePickerTextBox x:Name="PART_TextBox" Style="{StaticResource DateField}" VerticalAlignment="Center"/>
-    <Button x:Name="PART_Button" Grid.Column="1" Focusable="False" Style="{StaticResource CalendarHeader}" Padding="4" AutomationProperties.Name="달력 열기"><Path Data="M1 3H15V16H1ZM1 7H15M4 1V5M12 1V5" Stroke="#8397A4" StrokeThickness="1" Width="14" Height="15" Stretch="Uniform"/></Button>
+    <Button x:Name="PART_Button" Grid.Column="1" Focusable="False" Style="{StaticResource CalendarHeader}" Padding="4" AutomationProperties.Name="{DynamicResource Ui.7015826fba7d3a915b5433b1c69978dee542758c07faa7c1e466f6fbb101d055}"><Path Data="M1 3H15V16H1ZM1 7H15M4 1V5M12 1V5" Stroke="#8397A4" StrokeThickness="1" Width="14" Height="15" Stretch="Uniform"/></Button>
     <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" StaysOpen="False" IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"/>
    </Grid></Border>
    <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#8C91AEBE"/></Trigger></ControlTemplate.Triggers>

@@ -1,3 +1,4 @@
+using System.Windows.Media;
 using System.Windows;
 using System.IO;
 using System.Text.Json;
@@ -29,6 +30,8 @@ public partial class MainWindow : Window
     {
         this.engine = engine;
         InitializeComponent();
+        LanguagePicker.SelectedIndex = UiLanguage.Current == "en" ? 1 : 0;
+        LanguagePicker.SelectionChanged += LanguageChanged;
         files = new FilesView(workspace); timeline = new RecordsView(workspace, false); relations = new RecordsView(workspace, true); flight = new FlightView();
         var intake = new EvidenceIntakeViewModel(new IntakeDialogs());
         DataContext = intake;
@@ -36,21 +39,21 @@ public partial class MainWindow : Window
         intake.DemoRequested += () => { workspace.Configure(true); dashboard.ShowDemo(); ResetViews(); ShowDashboard(); };
         ProgressScreen.DataContext = progress;
         progress.StopRequested += () => analysisCancellation?.Cancel();
-        progress.ReturnRequested += () => { ProgressHost.Visibility = Visibility.Collapsed; DemoArrow.Visibility = Visibility.Visible; Title = "CERBERUS · 증거 등록"; };
+        progress.ReturnRequested += () => { ProgressHost.Visibility = Visibility.Collapsed; DemoArrow.Visibility = Visibility.Visible; Title = "DAFT"; };
         intake.SelectionPrepared += selection => CurrentAnalysisTask = StartAnalysis(selection);
         if (Environment.GetCommandLineArgs().Contains("--preview-progress"))
         {
             progress.Prepare(new EvidenceIntakeSelection("HOVERAir", "X1 Pro", new Dictionary<string, string>(), [], ""));
             progress.Report(AnalysisStage.Detection, "화면 미리보기 · 엔진 실행 없음");
             ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
-            Title = "CERBERUS · 분석 진행 미리보기";
+            Title = "DAFT";
         }
         dashboard.ReturnRequested += () =>
         {
             Dashboard.Visibility = Visibility.Collapsed;
             files.Deactivate(); _ = flight.Deactivate();
             Stage.Visibility = DemoArrow.Visibility = Visibility.Visible;
-            Title = "CERBERUS · 증거 등록";
+            Title = "DAFT";
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(AlignBackdrop));
         };
         dashboard.PageRequested += page => _ = Navigate(page);
@@ -80,12 +83,10 @@ public partial class MainWindow : Window
     }
     private void OpenAnalysisClick(object sender, RoutedEventArgs e)
     {
-        var dialog = new Microsoft.Win32.OpenFileDialog
-        {
-            Title = "분석 결과 열기 · Analysis DB 또는 결과 JSON", CheckFileExists = true,
-            Filter = "분석 결과 (*.sqlite3;*.db;*.json)|*.sqlite3;*.db;*.json|모든 파일 (*.*)|*.*"
-        };
-        if (dialog.ShowDialog(this) == true) CurrentAnalysisTask = OpenResultAsync(dialog.FileName);
+        if (analysisCancellation is not null) return;
+        var chooser = new ResultOpenDialog(this);
+        if (chooser.ShowDialog() == true && chooser.SelectedPath is { } path)
+            CurrentAnalysisTask = OpenResultAsync(path);
     }
     private void OpenResultFolderClick(object sender, RoutedEventArgs e)
     {
@@ -133,7 +134,7 @@ public partial class MainWindow : Window
             dashboard.ShowResult(selection, result, data, fileCounts);
             if (manifest.SelectedSessionId is { } selected) dashboard.SelectFlight("S" + selected);
             ResetViews(); progress.Complete(); ProgressHost.Visibility = Visibility.Collapsed; ShowDashboard();
-            Title = "CERBERUS · 외부 분석 결과 · 읽기 전용";
+            Title = "DAFT";
             var arguments = Environment.GetCommandLineArgs(); var pageIndex = Array.IndexOf(arguments, "--page");
             if (pageIndex >= 0 && pageIndex + 1 < arguments.Length && arguments[pageIndex + 1] is "analysis" or "timeline" or "flight" or "files")
                 await Navigate(arguments[pageIndex + 1]);
@@ -178,7 +179,7 @@ public partial class MainWindow : Window
         if (analysisCancellation is not null) return;
         using var cancellation = new CancellationTokenSource(); analysisCancellation = cancellation;
         progress.Prepare(selection); progress.AllowStop(); DemoArrow.Visibility = Visibility.Collapsed;
-        ProgressHost.Visibility = Visibility.Visible; Title = "CERBERUS · 사건 분석";
+        ProgressHost.Visibility = Visibility.Visible; Title = "DAFT";
         var reports = new Progress<EngineProgress>(update =>
         {
             if (cancellation.IsCancellationRequested || analysisCancellation != cancellation) return;
@@ -210,7 +211,7 @@ public partial class MainWindow : Window
         Stage.Visibility = DemoArrow.Visibility = Visibility.Collapsed;
         Dashboard.Visibility = Visibility.Visible;
         Dashboard.ScrollToTop();
-        Title = "CERBERUS · 사건 대시보드";
+        Title = "DAFT";
         _ = Navigate("dashboard");
     }
     private void ResetViews() { files.Reset(); timeline.Reset(); relations.Reset(); }
@@ -226,7 +227,7 @@ public partial class MainWindow : Window
         if (previousPage == "files" && page != "files") files.Deactivate();
         UIElement? content = page switch { "files" => files, "timeline" => timeline, "analysis" => relations, "flight" => flight, _ => null };
         Dashboard.SetPage(content, page);
-        Title = "CERBERUS · " + (page switch { "files" => "파일 탐색기", "timeline" => "사건 타임라인", "analysis" => "기록 연결도", "flight" => "비행 궤적", _ => "사건 대시보드" });
+        Title = "DAFT";
         if (page == "flight")
         {
             var data = dashboard.Presentation ?? workspace.Presentation;
@@ -234,16 +235,31 @@ public partial class MainWindow : Window
             await flight.Open(id, dashboard.IsDemo, data);
         }
     }
+    private void LanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UiLanguage.Set(LanguagePicker.SelectedIndex == 1 ? "en" : "ko");
+        files.RefreshLanguage();
+        timeline.RefreshLanguage();
+        relations.RefreshLanguage();
+        dashboard.RefreshLanguage();
+        UiTextConverter.Refresh(this);
+        UiTextConverter.Refresh(files);
+        UiTextConverter.Refresh(timeline);
+        UiTextConverter.Refresh(relations);
+    }
     private void LayoutChanged(object sender, SizeChangedEventArgs e) =>
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(AlignBackdrop));
     private void AlignBackdrop()
     {
         if (Scene is null || Panel is null || SceneImage is null || Scene.ActualWidth <= 0) return;
-        var inset = Math.Clamp(Root.ActualWidth * .044, 20, 64);
-        Stage.Margin = new Thickness(inset);
+        Stage.Margin = new Thickness(0);
         var padding = Math.Clamp(Root.ActualWidth * .064, 28, 100);
-        Panel.Margin = new Thickness(0, 40, padding, 0);
-        Brand.Margin = new Thickness(padding, 25, 0, 0);
+        Panel.Width = Math.Clamp(Root.ActualWidth * .38, 420, 500);
+        Panel.Height = Math.Max(400, Math.Min(580, Root.ActualHeight - 150));
+        Panel.Margin = new Thickness(0, 24, padding, 0);
+        Brand.Margin = new Thickness(28, 24, 0, 0);
+        if (Panel.Clip is RectangleGeometry panelClip)
+            panelClip.Rect = new Rect(0, 0, Panel.Width, Panel.Height);
         SceneClip.Rect = new Rect(0, 0, Scene.ActualWidth, Scene.ActualHeight);
         var origin = Panel.TranslatePoint(new Point(), SceneImage);
         Backdrop.Viewbox = new Rect(origin, new Size(Panel.ActualWidth, Panel.ActualHeight));

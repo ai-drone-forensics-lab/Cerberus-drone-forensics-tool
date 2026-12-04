@@ -18,6 +18,7 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Contains("--verify-localization")) { VerifyLocalization(); return; }
         VerifyNativePickerCallbacks();
         if (args.Contains("--verify-report-export")) { VerifyReportExport(); return; }
         if (args.Length == 3 && args[0] == "--export-report-sample")

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>Assets/daft.ico</ApplicationIcon>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
@@ -8,11 +9,12 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Cerberus.EngineClient/Cerberus.EngineClient.csproj" />
-    <Resource Include="Assets\**\*.png;Assets\Fonts\*.otf" />
+    <Resource Include="Assets\**\*.png;Assets\daft.ico;Assets\Fonts\*.otf;Assets\Fonts\*.ttf" />
+    <EmbeddedResource Include="Localization/English.json" />
     <EmbeddedResource Include="Assets\Templates\FlightRecord_key_iv.txt;Assets\Templates\ForensicReport.docx" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
-    <Content Include="Assets\Maps\**\*;Assets\Fonts\*.otf;Assets\Fonts\Pretendard-LICENSE.txt;Assets\Fonts\pretendard.css" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Maps\**\*;Assets\Fonts\*.otf;Assets\Fonts\*.ttf;Assets\Fonts\IBMPlexSansKR-OFL.txt;Assets\Fonts\Pretendard-LICENSE.txt;Assets\Fonts\pretendard.css" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Fixtures\**\*;Assets\Flight\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -12,7 +12,7 @@ namespace Cerberus.Desktop.Views;
 public sealed class FlightView : Grid, IDisposable
 {
     private readonly WebView2 browser = new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 233, 234, 237) };
-    private readonly TextBlock status = new() { Text = "지도 불러오는 중", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock status = new() { Text = UiLanguage.Get("지도 불러오는 중"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private Task? initialization;
     private bool disposed;
     private int requestVersion;
@@ -26,6 +26,7 @@ public sealed class FlightView : Grid, IDisposable
     public event Action<string>? SessionSelected;
     public FlightView()
     {
+        UiLanguage.Changed += UpdateLanguage;
         Children.Add(status); Children.Add(browser);
         using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Maps", "cards.json")));
         ids = data.RootElement.EnumerateArray().Select(c => c.GetProperty("id").GetString()!).ToHashSet();
@@ -63,15 +64,19 @@ public sealed class FlightView : Grid, IDisposable
                 }
                 catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { }
             };
+            var localizationScript = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Flight", "localization.js"))
+                .Replace("let language='ko';", "let language=" + JsonSerializer.Serialize(UiLanguage.Current) + ";");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(localizationScript);
+            core.NavigationCompleted += (_, _) => UpdateLanguage();
             core.Navigate(Url);
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException or InvalidOperationException)
-        { status.Text = "지도 미리보기를 불러오지 못했습니다. WebView2 Runtime을 확인하세요."; browser.Visibility = Visibility.Collapsed; loaded.TrySetResult(false); }
+        { status.Text = UiLanguage.Get("지도 미리보기를 불러오지 못했습니다. WebView2 Runtime을 확인하세요."); browser.Visibility = Visibility.Collapsed; loaded.TrySetResult(false); }
     }
     public async Task Open(string id, bool demo, CasePresentation? data = null)
     {
         var version = ++requestVersion; presentation = data;
-        status.Text = data is null ? "지도 불러오는 중" : "분석 결과의 비행 궤적을 불러오는 중";
+        status.Text = UiLanguage.Get(data is null ? "지도 불러오는 중" : "분석 결과의 비행 궤적을 불러오는 중");
         status.Visibility = Visibility.Visible; browser.Visibility = Visibility.Hidden;
         if (data is null && !ids.Contains(id)) id = "flight-evidence-01";
         await (initialization ??= Initialize());
@@ -92,7 +97,7 @@ public sealed class FlightView : Grid, IDisposable
             ShowResult();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or System.Runtime.InteropServices.COMException)
-        { status.Text = "궤적 기록을 불러오지 못했습니다: " + ex.Message; browser.Visibility = Visibility.Collapsed; }
+        { status.Text = UiLanguage.Get("궤적 기록을 불러오지 못했습니다: " + ex.Message); browser.Visibility = Visibility.Collapsed; }
         void ShowResult()
         {
             if (disposed || version != requestVersion) return;
@@ -101,5 +106,15 @@ public sealed class FlightView : Grid, IDisposable
     }
     public async Task Deactivate()
     { requestVersion++; if (!disposed && browser.CoreWebView2 is not null) await browser.CoreWebView2.ExecuteScriptAsync("window.pauseFlight?.()"); }
-    public void Dispose() { disposed = true; loaded.TrySetResult(false); browser.Dispose(); }
+    private async void UpdateLanguage()
+    {
+        if (disposed) return;
+        try
+        {
+            if (browser.CoreWebView2 is { } core)
+                await core.ExecuteScriptAsync("window.daftSetLanguage?.(" + JsonSerializer.Serialize(UiLanguage.Current) + ")");
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+    }
+    public void Dispose() { UiLanguage.Changed -= UpdateLanguage; disposed = true; loaded.TrySetResult(false); browser.Dispose(); }
 }

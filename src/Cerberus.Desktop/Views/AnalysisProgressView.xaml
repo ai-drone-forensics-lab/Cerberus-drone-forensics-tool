@@ -7,19 +7,19 @@
    <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#E0F8FBFD"/><GradientStop Color="#BFE7EDF3" Offset="1"/></LinearGradientBrush></Border.Background>
    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel>
-     <DockPanel Margin="0,0,0,22"><TextBlock Text="CERBERUS" FontFamily="{StaticResource HeadingFont}" FontSize="13" Foreground="#8397A4"/><TextBlock Text="{Binding Elapsed}" FontSize="11" HorizontalAlignment="Right"/></DockPanel>
-     <TextBlock Text="{Binding Title}" FontFamily="{StaticResource HeadingFont}" FontSize="25" AutomationProperties.LiveSetting="Polite"/>
-     <TextBlock Text="{Binding Context}" FontSize="11" Foreground="#8397A4" Margin="0,8,0,18" TextWrapping="Wrap"/>
+     <DockPanel Margin="0,0,0,22"><Image Source="/Cerberus.Desktop;component/Assets/daft-logo.png" Width="90" Height="24" Stretch="Uniform" HorizontalAlignment="Left" AutomationProperties.Name="DAFT" /><TextBlock Text="{Binding Elapsed}" FontSize="11" HorizontalAlignment="Right"/></DockPanel>
+     <TextBlock Text="{Binding Title, Converter={StaticResource UiText}}" FontFamily="{StaticResource HeadingFont}" FontSize="25" AutomationProperties.LiveSetting="Polite"/>
+     <TextBlock Text="{Binding Context, Converter={StaticResource UiText}}" FontSize="11" Foreground="#8397A4" Margin="0,8,0,18" TextWrapping="Wrap"/>
      <ProgressBar Height="3" Minimum="0" Maximum="100" Value="{Binding Percentage, Mode=OneWay}" IsIndeterminate="{Binding Indeterminate}" Foreground="#819CAA" Background="#2595A3AD" BorderThickness="0">
       <ProgressBar.Template><ControlTemplate TargetType="ProgressBar"><Grid x:Name="PART_Track" ClipToBounds="True" Background="{TemplateBinding Background}"><Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/><Border x:Name="Busy" Background="{TemplateBinding Foreground}" Visibility="Collapsed"/></Grid><ControlTemplate.Triggers><Trigger Property="IsIndeterminate" Value="True"><Setter TargetName="PART_Indicator" Property="Visibility" Value="Collapsed"/><Setter TargetName="Busy" Property="Visibility" Value="Visible"/><Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Busy" Storyboard.TargetProperty="Opacity" From=".2" To=".8" Duration="0:0:1" AutoReverse="True" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></Trigger.EnterActions></Trigger></ControlTemplate.Triggers></ControlTemplate></ProgressBar.Template>
      </ProgressBar>
-     <DockPanel Margin="0,9,0,18"><TextBlock Text="{Binding ProgressLabel}" FontSize="10" Foreground="#8397A4"/><TextBlock Text="{Binding Count}" HorizontalAlignment="Right" FontSize="10"/></DockPanel>
+     <DockPanel Margin="0,9,0,18"><TextBlock Text="{Binding ProgressLabel, Converter={StaticResource UiText}}" FontSize="10" Foreground="#8397A4"/><TextBlock Text="{Binding Count, Converter={StaticResource UiText}}" HorizontalAlignment="Right" FontSize="10"/></DockPanel>
      <ItemsControl ItemsSource="{Binding Steps}"><ItemsControl.ItemTemplate><DataTemplate>
       <Border x:Name="Row" Padding="10,8" CornerRadius="7" Margin="0,1">
        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Ellipse x:Name="Dot" Width="5" Height="5" Fill="#6495A3AD" VerticalAlignment="Center" HorizontalAlignment="Left"/>
-        <TextBlock x:Name="Label" Grid.Column="1" Text="{Binding Title}" FontSize="12"/>
-        <TextBlock x:Name="StateLabel" Grid.Column="2" Text="{Binding State}" Foreground="#8397A4" FontSize="10" VerticalAlignment="Center"/>
+        <TextBlock x:Name="Label" Grid.Column="1" Text="{Binding Title, Converter={StaticResource UiText}}" FontSize="12"/>
+        <TextBlock x:Name="StateLabel" Grid.Column="2" Text="{Binding State, Converter={StaticResource UiText}}" Foreground="#8397A4" FontSize="10" VerticalAlignment="Center"/>
        </Grid>
       </Border>
       <DataTemplate.Triggers>
@@ -28,10 +28,10 @@
        <DataTrigger Binding="{Binding State}" Value="실패"><Setter TargetName="Dot" Property="Fill" Value="#9A685A"/><Setter TargetName="StateLabel" Property="Foreground" Value="#9A685A"/></DataTrigger>
       </DataTemplate.Triggers>
      </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-     <TextBlock Text="{Binding Detail}" Visibility="{Binding HasError, Converter={StaticResource Visible}}" FontSize="11" TextWrapping="Wrap" Margin="10,17,10,4" AutomationProperties.LiveSetting="Polite"/>
-     <Expander Header="오류 상세" Visibility="{Binding HasError, Converter={StaticResource Visible}}" Margin="10,8"><TextBox Text="{Binding Error, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="100" VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource BodyFont}" FontSize="11" Foreground="#9A685A"/></Expander>
-     <Button x:Name="StopButton" Content="분석 중지" Command="{Binding Stop}" Style="{StaticResource GlassAction}" Visibility="{Binding CanStop, Converter={StaticResource Visible}}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-     <Button Content="등록 화면으로" Command="{Binding Return}" Style="{StaticResource GlassAction}" Visibility="{Binding CanReturn, Converter={StaticResource Visible}}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+     <TextBlock Text="{Binding Detail, Converter={StaticResource UiText}}" Visibility="{Binding HasError, Converter={StaticResource Visible}}" FontSize="11" TextWrapping="Wrap" Margin="10,17,10,4" AutomationProperties.LiveSetting="Polite"/>
+     <Expander Header="{DynamicResource Ui.a2157e1ed7fccecbe15e572e1900cce0cd8b4ef747c2fc8b1a7140a25b89b90d}" Visibility="{Binding HasError, Converter={StaticResource Visible}}" Margin="10,8"><TextBox Text="{Binding Error, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="100" VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource BodyFont}" FontSize="11" Foreground="#9A685A"/></Expander>
+     <Button x:Name="StopButton" Content="{DynamicResource Ui.3e8b7c55f9671653de3f5ef108d78945cdd2a7c1041b39e4f49405ff686bb004}" Command="{Binding Stop}" Style="{StaticResource GlassAction}" Visibility="{Binding CanStop, Converter={StaticResource Visible}}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+     <Button Content="{DynamicResource Ui.e8a171c6740179df9094e444ac2384b4991136ffbaefdd0c104e4652e42b4e01}" Command="{Binding Return}" Style="{StaticResource GlassAction}" Visibility="{Binding CanReturn, Converter={StaticResource Visible}}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
     </StackPanel>
    </ScrollViewer>
   </Border>

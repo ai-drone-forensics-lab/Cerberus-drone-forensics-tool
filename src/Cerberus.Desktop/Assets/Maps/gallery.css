@@ -40,6 +40,13 @@
 .record-carousel-dots>button::after{content:'';position:absolute;left:50%;top:50%;width:5px;height:5px;border-radius:8px;background:#bcc9d0;transform:translate(-50%,-50%);transition:width .2s,background .2s}
 .record-carousel-dots>button[aria-current=true]::after{width:18px;background:#586f7f}
 .record-carousel-position{font:400 12px var(--sans);font-variant-numeric:tabular-nums;letter-spacing:.06em;color:#8797a3;justify-self:end}
-.gallery-attribution{position:absolute;right:5px;bottom:1px;font:9px Arial,sans-serif;color:#71868c;background:#ffffff65;padding:2px 4px;border-radius:4px;pointer-events:none}
+.gallery-attribution{position:absolute;right:8px;bottom:8px;z-index:10;font:11px Pretendard,Arial,sans-serif;color:#607b8c;max-width:calc(100% - 16px)}
+.gallery-attribution summary{display:grid;place-items:center;list-style:none;width:26px;height:26px;margin-left:auto;border:1px solid #ffffffd0;border-radius:50%;background:#f6fafbd9;cursor:pointer;font:700 13px Georgia,serif}
+.gallery-attribution summary::-webkit-details-marker{display:none}
+.gallery-attribution[open]{background:#f7fafbf0;border:1px solid white;border-radius:10px;padding:12px 46px 12px 14px;box-shadow:0 4px 18px #415b6c0c}
+.gallery-attribution[open] summary{position:absolute;right:6px;bottom:6px}
+.gallery-attribution div{line-height:1.8}
+.gallery-attribution a{color:inherit;text-underline-offset:2px}
+.gallery-attribution summary:focus-visible{outline:2px solid #58768c;outline-offset:2px}
 
 .record-gallery{visibility:hidden}

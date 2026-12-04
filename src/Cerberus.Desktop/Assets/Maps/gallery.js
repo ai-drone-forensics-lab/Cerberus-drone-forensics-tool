@@ -22,6 +22,17 @@ let flightCardDesigns=[{"id":"flight-01","date":"2026. 11. 18.","startTime":"09:
   }
   function mountFlightCardMap(host,card,detail=false){
     let map,overlay,timeout,offline=false,disposed=false;
+    const text=value=>window.daftTranslate?.(value)??value;
+    function updateMapLanguage(){
+      if(!map||disposed||!map.isStyleLoaded())return;
+      const english=document.documentElement.lang==='en';
+      for(const layer of map.getStyle().layers??[]){
+        if(layer.type==='symbol'&&layer.id!=='flight-record-labels'&&JSON.stringify(layer.layout?.['text-field']??'').includes('name'))
+          map.setLayoutProperty(layer.id,'text-field',english?['coalesce',['get','name:en'],['get','name_en'],['get','name']]:['coalesce',['get','name:ko'],['get','name'],['get','name_en']]);
+      }
+      if(map.getLayer('flight-record-labels'))map.setLayoutProperty('flight-record-labels','text-field',['case',['==',['get','endpoint'],0],text(card.samples?'첫 관측':'이륙'),text(card.samples?'마지막 관측':'착륙')]);
+    }
+    window.addEventListener('daftlanguagechange',updateMapLanguage);
     host.innerHTML='<span class="record-map-status">지도 불러오는 중</span>';
     const status=host.firstElementChild;
     cardMapStyle().then(style=>{
@@ -52,15 +63,15 @@ let flightCardDesigns=[{"id":"flight-01","date":"2026. 11. 18.","startTime":"09:
         }
         map.addSource('flight-record-route',{type:'geojson',data:{type:'Feature',properties:{},geometry:{type:'MultiLineString',coordinates:routeCoordinates.filter(segment=>segment.length>1)}}});
         map.addLayer({id:'flight-record-route-line',type:'line',source:'flight-record-route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#34424b','line-width':1.5,'line-dasharray':[0.01,2.9]}});
-        map.addSource('flight-record-points',{type:'geojson',data:{type:'FeatureCollection',features:[coordinates[0],coordinates.at(-1)].map((p,i)=>({type:'Feature',properties:{label:card.samples?(i?'마지막 관측':'첫 관측'):(i?'착륙':'이륙')},geometry:{type:'Point',coordinates:p}}))}});
+        map.addSource('flight-record-points',{type:'geojson',data:{type:'FeatureCollection',features:[coordinates[0],coordinates.at(-1)].map((p,i)=>({type:'Feature',properties:{endpoint:i,label:card.samples?(i?'마지막 관측':'첫 관측'):(i?'착륙':'이륙')},geometry:{type:'Point',coordinates:p}}))}});
         map.addLayer({id:'flight-record-points',type:'circle',source:'flight-record-points',paint:{'circle-color':'#34424b','circle-radius':2,'circle-stroke-width':0}});
         if(map.getStyle().glyphs)map.addLayer({id:'flight-record-labels',type:'symbol',source:'flight-record-points',layout:{'text-field':['get','label'],'text-font':['Noto Sans Regular'],'text-size':10,'text-offset':[0,1.3],'text-anchor':'top','text-allow-overlap':true},paint:{'text-color':'#344c58'}});
         if(card.samples){map.addSource('engine-samples',{type:'geojson',data:{type:'FeatureCollection',features:coordinates.map(c=>({type:'Feature',properties:{},geometry:{type:'Point',coordinates:c}}))}});map.addLayer({id:'engine-samples',source:'engine-samples',type:'circle',paint:{'circle-radius':1.1,'circle-color':'#466178','circle-opacity':.65}});}
-        fit();status.remove();host.dataset.mapReady='true';
+        updateMapLanguage();fit();status.remove();host.dataset.mapReady='true';
       });
       map.on('error',()=>{if(!host.dataset.mapReady){status.textContent='지도 연결을 확인해 주세요';offlineBase();}});
     }).catch(()=>{if(!disposed)status.textContent='지도를 불러오지 못했습니다';});
-    return ()=>{disposed=true;clearTimeout(timeout);overlay?.remove();map?.remove();};
+    return ()=>{disposed=true;window.removeEventListener('daftlanguagechange',updateMapLanguage);clearTimeout(timeout);overlay?.remove();map?.remove();};
   }
   function cardMetrics(card){
     return `<dl class="record-card-metrics"><div><dt>비행 시간</dt><dd>${card.duration}</dd></div><div><dt>최고 고도</dt><dd>${card.altitude}</dd></div><div><dt>이동 거리</dt><dd>${card.distance}</dd></div></dl>`;
@@ -152,3 +163,12 @@ function setCards(cards,selected){
 window.setFlightCards=(cards,selected)=>setCards(cards,selected);
 window.restoreDemoCards=()=>setCards(demoCards,'flight-evidence-01');
 window.addEventListener('unload',()=>{cardGalleryCleanup();detailCleanup();});
+
+// Keep attribution discoverable after its initial display.
+document.addEventListener('DOMContentLoaded',()=>{
+  const attribution=document.querySelector('.gallery-attribution');
+  if(!attribution)return;
+  const collapse=setTimeout(()=>{attribution.open=false;},5000);
+  attribution.addEventListener('pointerenter',()=>clearTimeout(collapse),{once:true});
+  attribution.addEventListener('focusin',()=>clearTimeout(collapse),{once:true});
+});

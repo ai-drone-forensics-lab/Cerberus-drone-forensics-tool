@@ -22,6 +22,7 @@ public partial class RecordsView
         Scope.Items.Add(new ComboBoxItem { Content = graph ? "식별 · 출처 연결" : "전체 기록" });
         var choices = graph ? data.Sessions : data.TimelineSessions;
         foreach (var session in choices) Scope.Items.Add(new ComboBoxItem { Content = session.Label, Tag = session });
+        RefreshScopeLabels();
         Scope.Visibility = Visibility.Visible;
         var preferred = choices.ToList().FindIndex(s => s.Id == data.DefaultSession);
         Scope.SelectedIndex = preferred >= 0 ? preferred + 1 : choices.Count > 0 ? 1 : 0;
@@ -64,18 +65,18 @@ public partial class RecordsView
         if (clock is null && StartDate.SelectedDate is { } date && EndDate.SelectedDate is { } endDate)
         {
             if (StartTime.SelectedTime is not { } first || EndTime.SelectedTime is not { } last)
-            { Count.Text = "시작 시간과 종료 시간을 선택하세요."; return; }
+            { Count.Text = UiLanguage.Get("시작 시간과 종료 시간을 선택하세요."); return; }
             from = new DateTimeOffset(date.Date + first, TimeSpan.Zero).ToUnixTimeMilliseconds() / 1000.0;
             // Include every fractional timestamp within the selected final second.
             to = Math.BitDecrement(new DateTimeOffset(endDate.Date + last, TimeSpan.Zero).ToUnixTimeSeconds() + 1d);
-            if (to < from) { Count.Text = "종료 시각은 시작보다 빠를 수 없습니다."; return; }
+            if (to < from) { Count.Text = UiLanguage.Get("종료 시각은 시작보다 빠를 수 없습니다."); return; }
         }
         Filters.IsEnabled = clock is null;
         var source = (Source.SelectedItem as ComboBoxItem)?.Content?.ToString() switch { "기체" => "aircraft", "Android" => "android", "iOS" => "ios", _ => null };
         var stories = TimelineNarrative.Stories(data, SelectedSession, from, to, source);
         eventPage = Math.Clamp(eventPage, 0, Math.Max(0, (stories.Length - 1) / 6));
         var pages = (stories.Length + 5) / 6;
-        Count.Text = SelectedSession is null ? "사건 전체 기록" : "선택 비행과 연결 확정된 출처의 기록 · 표시 출처: " + ((Source.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "전체");
+        Count.Text = UiLanguage.Get(SelectedSession is null ? "사건 전체 기록" : "선택 비행과 연결 확정된 출처의 기록 · 표시 출처: " + ((Source.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "전체"));
         PageControls.Visibility = pages > 1 ? Visibility.Visible : Visibility.Collapsed;
         PreviousEvents.ToolTip = $"이전 기록 ({eventPage + 1}/{Math.Max(1, pages)})";
         NextEvents.ToolTip = $"다음 기록 ({eventPage + 1}/{Math.Max(1, pages)})";

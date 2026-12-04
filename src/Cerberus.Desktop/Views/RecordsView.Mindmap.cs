@@ -32,14 +32,19 @@ public partial class RecordsView
         var geometry = CaseFixture.Current.Graph.GetProperty("nodes").EnumerateArray().ToDictionary(n => n.GetProperty("id").GetString()!);
         var boxes = new Dictionary<string, (double X, double Y, double W)>();
         Empty.Visibility = Visibility.Collapsed;
-        Count.Text = SelectedSession is null ? "사건 식별 관측" : $"{observations.Select(o => o.Record.Id).Distinct().Count()}개 행동 근거 · UTC";
-        Caption.Text = "표시 범위 · 식별은 사건 전체, 행위·촬영물은 선택 비행과 연결이 확정된 비행의 기록입니다.\n연결선 · 요청·제어 선은 분석 엔진이 찾은 근거이며, 점선은 연결이 보류된 관계입니다.\n요청·제어 · 선택 비행의 기록을 종류별로 모아 표시하며, 서로 다른 명령 사이의 인과관계나 동작 성공을 뜻하지 않습니다.";
+        Count.Text = UiLanguage.Get(SelectedSession is null ? "사건 식별 관측" : $"{observations.Select(o => o.Record.Id).Distinct().Count()}개 행동 근거 · UTC");
+        Caption.Text = UiLanguage.Get("표시 범위 · 식별은 사건 전체, 행위·촬영물은 선택 비행과 연결이 확정된 비행의 기록입니다.\n연결선 · 요청·제어 선은 분석 엔진이 찾은 근거이며, 점선은 연결이 보류된 관계입니다.\n요청·제어 · 선택 비행의 기록을 종류별로 모아 표시하며, 서로 다른 명령 사이의 인과관계나 동작 성공을 뜻하지 않습니다.");
         var legendLines = Caption.Text.Split('\n');
         Caption.Inlines.Clear();
         foreach (var line in legendLines)
         {
             if (Caption.Inlines.Count > 0) Caption.Inlines.Add(new System.Windows.Documents.LineBreak());
-            var separator = line.IndexOf(" · ", StringComparison.Ordinal);
+            var separator = line.IndexOf(" / ", StringComparison.Ordinal);
+            if (separator < 0)
+            {
+                Caption.Inlines.Add(new System.Windows.Documents.Run(line));
+                continue;
+            }
             Caption.Inlines.Add(new System.Windows.Documents.Run(line[..separator]) { FontWeight = FontWeights.SemiBold, Foreground = Brush("#334E60") });
             Caption.Inlines.Add(new System.Windows.Documents.Run("   " + line[(separator + 3)..]));
         }
@@ -51,7 +56,7 @@ public partial class RecordsView
             var box = (X: x ?? 0, Y: y ?? 0, W: width ?? 180); boxes[id] = box;
             var button = Button(text, (_, _) => { if (open is not null) open(); else ShowDetail(text, action?.Function ?? "사건 기록", detail, rows, limit); });
             button.Style = (Style)FindResource("GraphNode"); button.Width = box.W; button.Height = 30; button.FontSize = 12;
-            button.Content = new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = box.W - 16, VerticalAlignment = VerticalAlignment.Center };
+            button.Content = new TextBlock { Text = UiLanguage.Get(text), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = box.W - 16, VerticalAlignment = VerticalAlignment.Center };
             button.ToolTip = text + (detail.Length > 0 ? "\n" + detail : "");
             button.Background = Brush(type is "root" ? "#2B9EB7C5" : type is "category" ? "#3DB2CBD8" : type is "shared" ? "#65DCEAF1" : "#65FFFFFF");
             button.BorderBrush = Brush(type is "weak" ? "#AD9979" : type is "empty" ? "#99C6D5DF" : "#B0FFFFFF");
@@ -75,7 +80,7 @@ public partial class RecordsView
             var labelY = noteY ?? b.Y - 20;
             var leader = new Line { X1 = right, Y1 = b.Y - 12, X2 = labelX - 8, Y2 = labelY + 8, Stroke = line.Stroke, StrokeThickness = 1, IsHitTestVisible = false };
             Canvas.Children.Insert(0, leader);
-            var note = Text(label, 10, weak ? "#937852" : "#466D83"); note.FontWeight = FontWeights.SemiBold;
+            var note = Text(label, 10, weak ? "#937852" : "#466D83"); note.FontWeight = FontWeights.SemiBold; note.Width = Math.Max(80, Canvas.Width - labelX - 12);
             WCanvas.SetLeft(note, labelX); WCanvas.SetTop(note, labelY); Canvas.Children.Add(note);
         }
         Node("start", "기록", "root", []); Node("root", primary is null ? "사건 기록" : "선택 비행", "root", [], data.Session(primary)?.Label ?? "사건 전체"); Wire("start", "root");

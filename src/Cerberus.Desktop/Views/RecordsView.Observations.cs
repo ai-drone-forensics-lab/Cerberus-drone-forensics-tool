@@ -9,14 +9,18 @@ public partial class RecordsView
 {
     private sealed record ObservationRow(Models.CaseRecord Record)
     {
-        public string Label => $"{Record.Date} {Record.Time} · {Record.Source} · {Record.Title}";
+        public string Label => UiLanguage.Get($"{Record.Date} {Record.Time} · {Record.Source} · {Record.Title}");
     }
     private void ObservationsClick(object sender,RoutedEventArgs e)
     {
         if(workspace.Presentation is not {} data)return;
-        var dialog=new Window {Owner=Window.GetWindow(this),Title="기록 목록",Width=720,Height=530,WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=(FontFamily)FindResource("BodyFont"),WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brush("#00000000"),Foreground=Brush("#405866")};
+        var dialog=new Window {Owner=Window.GetWindow(this),Title=UiLanguage.Get("기록 목록"),Width=720,Height=530,WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=(FontFamily)FindResource("BodyFont"),WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brush("#00000000"),Foreground=Brush("#405866")};
         var grid=new Grid {Margin=new Thickness(18)};grid.RowDefinitions.Add(new(){Height=GridLength.Auto});grid.RowDefinitions.Add(new());grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
         var picker=new ComboBox {ItemsSource=new[]{"상태 구간","RC 관측","보고 측정값","관측 흐름","사건 평가"},Style=(Style)FindResource("GlassSelect"),Margin=new Thickness(0,0,0,10)};
+        var optionTemplate = new DataTemplate();
+        var optionLabel = new FrameworkElementFactory(typeof(TextBlock));
+        optionLabel.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding { Converter = new UiTextConverter() });
+        optionTemplate.VisualTree = optionLabel; picker.ItemTemplate = optionTemplate;
         var summary=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=11,Margin=new Thickness(0,0,0,8)};
         var list=new ListBox {Background=Brush("#50FFFFFF"),BorderThickness=new Thickness(0),DisplayMemberPath="Label"};Grid.SetRow(list,1);
         var footer=new DockPanel {Margin=new Thickness(0,10,0,0)};Grid.SetRow(footer,2);var label=new TextBlock {VerticalAlignment=VerticalAlignment.Center};
@@ -46,7 +50,7 @@ public partial class RecordsView
         };
         var filters=new StackPanel();filters.Children.Add(picker);filters.Children.Add(summary);
         grid.Children.Add(filters);grid.Children.Add(list);grid.Children.Add(footer);var container=new DockPanel();var header=new DockPanel{Margin=new Thickness(18,10,12,0)};
-        var close=Button("×",(_,_)=>dialog.Close());DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);header.Children.Add(new TextBlock{Text="기록 목록",VerticalAlignment=VerticalAlignment.Center,FontWeight=FontWeights.Bold});
+        var close=Button("×",(_,_)=>dialog.Close());DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);header.Children.Add(new TextBlock{Text=UiLanguage.Get("기록 목록"),VerticalAlignment=VerticalAlignment.Center,FontWeight=FontWeights.Bold});
         header.MouseLeftButtonDown+=(_,_)=>dialog.DragMove();DockPanel.SetDock(header,Dock.Top);container.Children.Add(header);container.Children.Add(grid);
         dialog.Content=new Border{CornerRadius=new CornerRadius(18),BorderBrush=Brush("#D9FFFFFF"),BorderThickness=new Thickness(1),Background=Brush("#EDF2F7F9"),Child=container};
         dialog.PreviewKeyDown+=(_,e)=>{if(e.Key==System.Windows.Input.Key.Escape)dialog.Close();};dialog.Closed+=(_,_)=>generation++;picker.SelectedIndex=0;dialog.ShowDialog();
