@@ -28,7 +28,8 @@
 
 ## 아키텍처
 
-![CERBERUS 아키텍처](docs/architecture/Cerberus-architecture.png)
+![CERBERUS 아키텍처](docs/architecture/daft-architecture.png)
+
 
 ## 실행 화면
 
