@@ -1,6 +1,6 @@
-# DAFT (Drone Analysis & Forensic Tool)
-
 **한국어** | [English](README.en.md)
+
+# DAFT (Drone Analysis & Forensic Tool)
 
 ![logo](docs/logo/DAFT-final-transparent.svg)
 
@@ -30,7 +30,7 @@
 
 ## 아키텍처
 
-![CERBERUS 아키텍처](docs/architecture/daft-architecture.png)
+![CERBERUS 아키텍처](docs/architecture/daft-architecture-kor.png)
 
 
 ## 실행 화면

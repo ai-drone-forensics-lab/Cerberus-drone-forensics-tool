@@ -1,8 +1,10 @@
-# DAFT (Drone Analysis & Forensic Tool)
-
 [한국어](README.md) | **English**
 
-A drone forensics tool that analyzes artifacts from drone aircraft and mobile apps, and lets you review flight paths and the flow of events together with the original evidence.
+# DAFT (Drone Analysis & Forensic Tool)
+
+![logo](docs/logo/DAFT-final-transparent.svg)
+
+DAFT is a drone forensics tool that analyzes artifacts from drone aircraft and mobile apps, and lets you review flight paths and the flow of events together with the original aircraft.
 
 ## Supported Aircraft
 
@@ -28,7 +30,7 @@ A drone forensics tool that analyzes artifacts from drone aircraft and mobile ap
 
 ## Architecture
 
-![CERBERUS architecture](docs/architecture/Cerberus-architecture.png)
+![CERBERUS architecture](docs/architecture/daft-architecture-eng.png)
 
 ## Screenshots
 
