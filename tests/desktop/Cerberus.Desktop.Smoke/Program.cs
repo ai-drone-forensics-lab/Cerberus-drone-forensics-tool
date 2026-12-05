@@ -57,6 +57,7 @@ internal static partial class Program
         if (args.Length == 2 && args[0] == "--verify-narrative") { VerifyNarrative(args[1]); return; }
         if (args.Length == 2 && args[0] == "--verify-connections") { VerifyConnections(args[1]); return; }
         if (args.Length == 2 && args[0] == "--verify-track-ui") { VerifyTrackHost(args[1]); return; }
+        if (args.Length == 2 && args[0] == "--verify-track-gestures") { VerifyTrackHost(args[1], true); return; }
         if (args.Length == 2 && args[0] == "--verify-tracks") { VerifyTracks(args[1]); return; }
         if (args.Length == 2 && args[0] == "--verify-live-ui") { VerifyAcceptedTime(args[1], true); return; }
         if (args.Length == 2 && args[0] == "--verify-accepted-time") { VerifyAcceptedTime(args[1]); return; }
@@ -332,7 +333,7 @@ internal static partial class Program
         host.Show(); app.Run();
     }
 
-    private static void VerifyTrackHost(string manifest)
+    private static void VerifyTrackHost(string manifest, bool gesturesOnly = false)
     {
         var app = new Cerberus.Desktop.App(); app.InitializeComponent(); app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var opened = ExternalAnalysisReader.Open(manifest); var data = new CasePresentation(opened.Result); data.LoadFlights();
@@ -379,10 +380,19 @@ internal static partial class Program
                         try{for(const [type,x,y] of [['pointerdown',300,300],['pointermove',360,340],['pointerup',360,340]])canvas.dispatchEvent(new PointerEvent(type,{button:0,pointerId:901,clientX:x,clientY:y,bubbles:true}));return moved;}
                         finally{canvas.setPointerCapture=original;maplibregl.Map.prototype.panBy=pan;}})()
                         """) == "true", $"Live WPF S{id}: left drag moves the map without rotating it");
+                    Check(await browser.CoreWebView2.ExecuteScriptAsync("""
+                        (()=>{const canvas=document.querySelector('.maplibregl-canvas'),capture=canvas.setPointerCapture,jump=maplibregl.Map.prototype.jumpTo,overlay=document.querySelector('.fm-nav-overlay');
+                        const counts=[overlay.dataset.pointCount,overlay.dataset.heightCount,overlay.dataset.segmentCount,overlay.dataset.gapCount].join('/');let rotated=false;
+                        canvas.setPointerCapture=()=>{};maplibregl.Map.prototype.jumpTo=function(options){const b=this.getBearing(),p=this.getPitch(),c=this.getCenter();const value=jump.call(this,options);rotated=this.getBearing()!==b&&this.getPitch()!==p&&this.getCenter().distanceTo(c)<.01;return value;};
+                        try{for(const [type,x,y] of [['pointerdown',300,300],['pointermove',370,250],['pointerup',370,250]])canvas.dispatchEvent(new PointerEvent(type,{button:0,shiftKey:true,pointerId:902,clientX:x,clientY:y,bubbles:true,cancelable:true}));
+                        const shiftRotated=rotated;rotated=false;for(const [type,x,y] of [['pointerdown',300,300],['pointermove',370,250],['pointerup',370,250]])canvas.dispatchEvent(new PointerEvent(type,{button:2,pointerId:903,clientX:x,clientY:y,bubbles:true,cancelable:true}));canvas.focus();const hint=document.querySelector('.fm-camera-hint').getBoundingClientRect(),compass=document.querySelector('.fm-compass').getBoundingClientRect();const separated=hint.left>=compass.right||hint.right<=compass.left||hint.top>=compass.bottom||hint.bottom<=compass.top;return shiftRotated&&!rotated&&separated&&getComputedStyle(canvas).outlineStyle==='none'&&counts===[overlay.dataset.pointCount,overlay.dataset.heightCount,overlay.dataset.segmentCount,overlay.dataset.gapCount].join('/')&&!document.querySelector('.fm-camera-hint').textContent.includes('오른쪽');}
+                        finally{canvas.setPointerCapture=capture;maplibregl.Map.prototype.jumpTo=jump;}})()
+                        """) == "true", $"Live WPF S{id}: only Shift-left drag rotates; right drag is ignored, mouse focus has no outline, and hint clears the compass");
                     await browser.CoreWebView2.ExecuteScriptAsync("window.playbackCheckStart=Number(document.querySelector('input[type=range]').value);document.querySelector('[data-play]').click()");
                     await Task.Delay(350);
                     Check(await browser.CoreWebView2.ExecuteScriptAsync("(()=>{document.querySelector('[data-play]').click();return Number(document.querySelector('input[type=range]').value)>window.playbackCheckStart})()") == "true", $"Live WPF S{id}: playback advances between one-second ticks");
                 }
+                if(gesturesOnly){Console.WriteLine("PASS: Actual HOVER WebView camera gestures verified.");return;}
                 Check(await browser.CoreWebView2.ExecuteScriptAsync("!document.body.innerText.includes('NaN')&&!document.body.innerText.includes('undefined')") == "true", "Live WPF detail clocks and height fields are valid");
                 var workspace = new EvidenceWorkspace(); workspace.Configure(false); workspace.Presentation = data;
                 var timeline = new RecordsView(workspace, false); timeline.SelectSession(8);

@@ -699,3 +699,8 @@ body > .entry-demo-arrow svg{width:22px;height:22px;stroke-width:1.8}
 .fm-inspect-readout{position:absolute;top:16px;left:16px;z-index:4;pointer-events:none;padding:9px 12px;border:1px solid #b6c8d5;border-radius:8px;background:#f5f9fbef;color:#354f70;font:12px/1.5 "Segoe UI",sans-serif;box-shadow:0 3px 12px #233c5318}.fm-inspect-readout[hidden]{display:none}
 
 .flight-workbench[data-map-tone=white-glass] .flight-event-list button>span{white-space:normal;overflow-wrap:break-word;text-overflow:clip}
+.fm-camera-hint{display:flex;flex-wrap:wrap;column-gap:20px;row-gap:4px;position:absolute;bottom:76px;left:70px;z-index:3;max-width:calc(100% - 86px);padding:6px 10px;border:1px solid #ffffffa0;border-radius:7px;background:#f5f9fbde;color:#607787;font:11px/1.5 var(--sans);pointer-events:none}
+
+.fm-navigation .maplibregl-canvas:focus-visible{outline:2px solid #9ab1c5;outline-offset:-2px}.fm-navigation .maplibregl-canvas[data-pointer-focus=true]:focus{outline:none}
+
+.fm-camera-hint>span{white-space:nowrap}
