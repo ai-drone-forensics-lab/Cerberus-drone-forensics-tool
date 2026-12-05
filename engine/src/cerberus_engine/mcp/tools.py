@@ -36,16 +36,19 @@ class Tool:
     description: str
     schema: dict
     handler: Callable[["Workspace", dict], object]
+    output_schema: dict | None = None     # a tool with one also answers its value as structuredContent
 
 
 TOOLS: dict[str, Tool] = {}
 
 
-def tool(name: str, title: str, description: str, properties: dict | None = None, required: tuple = ()):
+def tool(name: str, title: str, description: str, properties: dict | None = None, required: tuple = (),
+         output_schema: dict | None = None):
+    """Register a tool. Every schema keeps one type per value: union types are not read alike by every client."""
     def register(handler: Callable[["Workspace", dict], object]) -> Callable[["Workspace", dict], object]:
         TOOLS[name] = Tool(name, title, description,
                            {"type": "object", "properties": properties or {}, "required": list(required),
-                            "additionalProperties": False}, handler)
+                            "additionalProperties": False}, handler, output_schema)
         return handler
     return register
 
@@ -442,8 +445,8 @@ def get_session(workspace: Workspace, arguments: dict) -> dict:
                                                   "internal_reason"]},
        "source_type": {"type": "string", "enum": SOURCES}, "action_id": {"type": "integer"},
        "text": {"type": "string", "description": "기능명·값·상태 항목에 이 글자가 들어 있는 기록만."},
-       "from_utc": {"type": ["string", "number"], "description": "이 UTC 시각 이후(ISO 8601, Z 또는 오프셋 필수)."},
-       "to_utc": {"type": ["string", "number"], "description": "이 UTC 시각 이전."},
+       "from_utc": {"type": "string", "description": "이 UTC 시각 이후. ISO 8601에 Z나 오프셋을 붙이거나 UTC 초."},
+       "to_utc": {"type": "string", "description": "이 UTC 시각 이전. 형식은 from_utc와 같다."},
        "full_value": {"type": "boolean", "description": f"참이면 값을 자르지 않는다(기본은 {TEXT_CHARS}자)."}, **PAGE})
 def query_events(workspace: Workspace, arguments: dict) -> dict:
     case = workspace.case(arguments)
@@ -734,7 +737,8 @@ def describe_schema(workspace: Workspace, arguments: dict) -> dict:
       "열린다. 30초를 넘기면 중단한다. 다른 도구로 안 되는 집계에 쓰고, 시각 열(utc_s 등)은 UTC 초다. "
       "?에 넣을 값은 parameters로 준다.",
       {**CASE, "db": DATABASES, "evidence_input": EVIDENCE_INPUT, "sql": {"type": "string"},
-       "parameters": {"type": "array", "items": {"type": ["string", "number", "integer", "null"]}},
+       "parameters": {"type": "array", "items": {"type": "string"},
+                      "description": "?에 차례로 넣을 값. 글자로 주며, 정수·실수 열과 비교하면 SQLite가 숫자로 바꿔 비교한다."},
        "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "최대 행 수(기본 200)."}},
       ("sql",))
 def run_sql(workspace: Workspace, arguments: dict) -> dict:

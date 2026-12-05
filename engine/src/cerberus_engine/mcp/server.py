@@ -23,18 +23,9 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "cerberus-forensics", "title": "Cerberus 드론 포렌식 분석 결과", "version": "0.1.0"}
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR = -32700, -32600, -32601, -32602, -32603
 
-INSTRUCTIONS = """Cerberus 드론 포렌식 도구의 분석 결과(Analysis DB)와 그 근거(Common DB, Evidence DB)를 읽기 전용으로 조회한다.
-사용 순서: list_cases(없으면 open_case) → case_overview → list_sessions / get_session → query_events, list_actions / get_action,
-get_track, list_identities, list_assessments → 근거가 필요하면 trace_record. 다른 도구로 안 되는 집계는 describe_schema 후 run_sql.
-결과를 해석할 때 지킬 것:
-- 절대 시각은 모두 UTC(ISO 8601, Z)다. utc가 null인 기록은 rel_s(초)와 rel_clock(시계 이름)만 있고 UTC로 바꿀 수 없다. 서로 다른 rel_clock의 초를 빼서 선후나 간격을 말하지 않는다.
-- 회차(flight_session)는 원천(aircraft, android, ios)마다 따로 나뉜다. 같은 비행이 기체 회차와 단말 회차로 둘 다 있을 수 있으므로 회차 수를 비행 횟수로 더하지 않는다. 같은 비행인지는 session_link의 state=linked로만 말한다.
-- 판정(request_verdict, execute_verdict)과 평가(assessment.status)는 엔진 저장값이다. undetermined와 insufficient는 근거가 부족하다는 뜻이지 그 일이 없었다는 뜻이 아니다. missing_links, missing_requirements, limits를 함께 적는다.
-- 사건 기록 건수는 기록 수이지 실제로 일어난 횟수가 아니다.
-- 궤적의 첫 점과 끝 점은 이륙·착륙 지점이 아니다. takeoff_record_id, landing_record_id, boundary의 takeoff/landing이 있을 때만 이륙·착륙 기록이다. break_before가 있는 곳에서 궤적은 끊긴다.
-- 식별값은 가린 값과 해시뿐이다. 실제 사람이나 소유자로 단정하지 않는다.
-- null은 미확인이다. 0이나 거짓으로 읽지 않는다.
-- 결론에는 근거 record_id(또는 event_id, action_id)를 붙이고, 원본 파일과 위치가 필요하면 trace_record로 확인한다."""
+INSTRUCTIONS = """Cerberus 드론 포렌식 분석 결과를 읽기만 하는 서버다. 해석 규칙: 시각은 모두 UTC다. utc가 null인 기록은 rel_s·rel_clock(상대 시계)만 있으며 UTC로 바꾸거나 다른 시계와 빼지 않는다. 회차는 원천(aircraft·android·ios)마다 따로라 비행 횟수로 더하지 않고, 같은 비행인지는 session_link state=linked로만 말한다. undetermined·insufficient는 근거 부족이지 없었다는 뜻이 아니다. 궤적 첫·끝 점은 이륙·착륙 지점이 아니다. 식별값은 가린 값이라 사람으로 단정하지 않는다. null은 미확인이다. 결론에는 record_id 등 근거 번호를 붙인다.
+순서: list_cases(없으면 open_case) → case_overview → list_sessions·get_session → query_events, list_actions·get_action, get_track, list_identities, list_assessments → 원본 파일과 위치는 trace_record. 다른 도구로 안 되는 집계는 describe_schema 뒤 run_sql. search·fetch는 모든 사건에서 글자로 찾고 결과 하나를 읽는다.
+사건 기록 건수는 기록 수이지 실제로 일어난 횟수가 아니다. 이륙·착륙은 takeoff_record_id, landing_record_id, boundary의 takeoff/landing이 있을 때만 말한다. break_before가 있는 곳에서 궤적은 끊긴다. 판정과 함께 missing_links, missing_requirements, limits를 적는다."""
 
 
 class Server:
@@ -84,11 +75,15 @@ class Server:
                 "serverInfo": SERVER_INFO, "instructions": INSTRUCTIONS}
 
     def _tools_list(self, _params: dict) -> dict:
-        return {"tools": [{"name": item.name, "title": item.title, "description": item.description,
-                           "inputSchema": item.schema,
-                           "annotations": {"title": item.title, "readOnlyHint": True, "destructiveHint": False,
-                                           "idempotentHint": True, "openWorldHint": False}}
-                          for item in TOOLS.values()]}
+        tools = []
+        for item in TOOLS.values():
+            found = {"name": item.name, "title": item.title, "description": item.description, "inputSchema": item.schema,
+                     "annotations": {"title": item.title, "readOnlyHint": True, "destructiveHint": False,
+                                     "idempotentHint": True, "openWorldHint": False}}
+            if item.output_schema is not None:
+                found["outputSchema"] = item.output_schema
+            tools.append(found)
+        return {"tools": tools}
 
     def _tools_call(self, params: dict) -> dict:
         name, arguments = params.get("name"), params.get("arguments") or {}
@@ -112,7 +107,10 @@ class Server:
         if len(text) > self.workspace.max_chars:
             text = (text[:self.workspace.max_chars] + f"\n…응답이 {len(text):,}자라 {self.workspace.max_chars:,}자에서 "
                     "잘렸습니다. limit·max_points를 줄이거나 조건을 좁혀 다시 부르세요.")
-        return {"content": [{"type": "text", "text": text}], "isError": False}
+        answer = {"content": [{"type": "text", "text": text}], "isError": False}
+        if TOOLS[name].output_schema is not None:      # the same value, for clients that read structured results
+            answer["structuredContent"] = value
+        return answer
 
     def serve(self, reader: BinaryIO, writer: BinaryIO) -> None:
         for raw in reader:

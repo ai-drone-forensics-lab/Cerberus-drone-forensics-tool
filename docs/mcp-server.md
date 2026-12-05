@@ -1,32 +1,52 @@
 # MCP 서버
 
 분석이 끝난 사건의 Analysis DB와 그 근거인 Common DB, Evidence DB를 MCP 도구로 제공한다.
-Claude Desktop, Claude Code 같은 MCP 클라이언트가 서버 프로세스를 띄우고 stdio로 주고받는다.
+Claude(Claude Code, Claude Desktop), Codex, ChatGPT와 OpenAI API에서 쓸 수 있다.
 모든 DB는 읽기 전용으로 열며, 도구 중 DB에 쓰는 것은 없다. 표준 라이브러리만 쓰므로 엔진 의존성은 바뀌지 않는다.
+
+| 클라이언트 | 전송 | 연결 방법 |
+| --- | --- | --- |
+| Claude Code, Claude Desktop | stdio (HTTP도 가능) | 클라이언트가 서버 프로세스를 띄운다 |
+| Codex CLI | stdio 또는 Streamable HTTP | `~/.codex/config.toml`의 `[mcp_servers.<이름>]` |
+| ChatGPT (개발자 모드 커넥터) | Streamable HTTP | 공개 HTTPS 주소(터널) + 토큰 경로 |
+| OpenAI Responses API | Streamable HTTP | `tools`의 `type: "mcp"` |
 
 코드는 `engine/src/cerberus_engine/mcp/`에 있다.
 
 | 파일 | 내용 |
 | --- | --- |
-| `server.py` | JSON-RPC 2.0 처리, MCP 메서드(initialize, tools/list, tools/call), stdio 입출력, 인자 검사 |
-| `tools.py` | 도구 14개와 사건 목록(Workspace) |
+| `server.py` | JSON-RPC 2.0 처리, MCP 메서드(initialize, tools/list, tools/call), stdio 입출력, 인자 검사, 안내문 |
+| `http_transport.py` | Streamable HTTP 전송, 토큰 인증, 세션, Origin 검사 |
+| `tools.py` | 조회 도구 14개와 사건 목록(Workspace) |
+| `search.py` | OpenAI 형식의 `search`·`fetch` 도구 |
 | `cases.py` | 사건 폴더 해석, 읽기 전용 연결, 읽기 전용 SQL 실행 |
 | `__main__.py` | 명령행 진입점 |
 
 ## 실행
 
-엔진 환경(명세 2.3.1, `uv sync --frozen --project engine`)의 Python으로 실행한다.
+엔진 환경(명세 2.3.1, `uv sync --frozen --project engine`)의 Python으로 실행한다. Windows에서는 클라이언트 설정에도
+`python` 대신 이 Python의 절대 경로를 쓴다.
 
 ```powershell
+# stdio
 engine/.venv/Scripts/python.exe -m cerberus_engine.mcp --case "D:/cases/CERBERUS_20261201_183801_84262fc5"
+
+# Streamable HTTP (http://127.0.0.1:8722/mcp)
+$env:CERBERUS_MCP_TOKEN = "<임의의 긴 문자열>"
+engine/.venv/Scripts/python.exe -m cerberus_engine.mcp --transport http --case "D:/cases/CERBERUS_20261201_183801_84262fc5"
 ```
 
 | 옵션 | 기본값 | 내용 |
 | --- | --- | --- |
 | `--case` | 없음 | 시작할 때 등록할 사건. 여러 번 줄 수 있다 |
 | `--cases-root` | 없음 | 이 폴더 아래의 사건을 시작할 때 모두 등록한다(깊이 4). 지정하면 `open_case`는 이 폴더 아래 경로만 받는다 |
+| `--transport` | `stdio` | `stdio` 또는 `http` |
+| `--host`, `--port` | `127.0.0.1`, `8722` | HTTP로 받을 주소와 포트 |
+| `--token` | `CERBERUS_MCP_TOKEN` | HTTP 토큰. 둘 다 없으면 실행마다 새 토큰을 만들어 stderr에 출력한다 |
+| `--no-auth` | 꺼짐 | HTTP를 토큰 없이 받는다. 루프백 주소에서만 허용한다 |
+| `--allow-origin` | 없음 | 브라우저 Origin 중 루프백·ChatGPT 외에 받을 것 |
 | `--max-result-chars` | 40000 | 도구 응답 한 번의 최대 글자 수. 넘으면 자르고 조건을 좁히라는 안내를 붙인다 |
-| `--log-level` | WARNING | 로그는 stderr로만 나간다. stdout은 프로토콜 전용이다 |
+| `--log-level` | WARNING | 로그는 stderr로만 나간다. stdio에서 stdout은 프로토콜 전용이다 |
 
 사건으로 받는 경로는 데스크톱 앱이 결과를 여는 방식과 같다.
 
@@ -41,17 +61,37 @@ engine/.venv/Scripts/python.exe -m cerberus_engine.mcp --case "D:/cases/CERBERUS
 사건 폴더를 다른 위치로 옮겨도 열린다. Common DB가 없으면 원본 추적(`trace_record`)만 쓸 수 없다.
 지원하는 스키마는 Analysis 2~8, Evidence 1이며 `analysis/trace.py`의 목록을 그대로 쓴다.
 
+## Streamable HTTP
+
+| 요청 | 응답 |
+| --- | --- |
+| `POST /mcp` | JSON-RPC 요청에는 JSON으로 답한다. 클라이언트가 `text/event-stream`만 받으면 SSE 이벤트 하나로 답한다. 알림만 있으면 202 |
+| `GET /mcp` | 405. 서버가 먼저 여는 스트림은 없다 |
+| `DELETE /mcp` | `Mcp-Session-Id`의 세션을 끝낸다 |
+| `GET /health` | 200(인증 없음) |
+| 토큰 없음·틀림 | 401 |
+| 모르는 `Mcp-Session-Id` | 404. 클라이언트가 initialize부터 다시 한다 |
+| 지원하지 않는 `MCP-Protocol-Version` | 400 |
+| 허용하지 않은 브라우저 Origin | 403 |
+
+인증은 `Authorization: Bearer <토큰>` 헤더나 `/mcp/<토큰>` 경로 중 하나로 한다. 경로 방식은 헤더를 보낼 수 없는
+클라이언트(OAuth 없이 붙이는 ChatGPT 커넥터)를 위한 것이다. 경로에 든 토큰은 중계 서버 로그에 남을 수 있으므로
+헤더를 보낼 수 있는 클라이언트는 헤더를 쓴다. OAuth는 구현하지 않았다.
+
 ## 클라이언트 연결
 
-Windows에서는 `python` 대신 엔진 환경 Python의 절대 경로를 쓴다.
-
-Claude Code:
+### Claude Code
 
 ```powershell
-claude mcp add cerberus -- "C:/<저장소>/engine/.venv/Scripts/python.exe" -m cerberus_engine.mcp --cases-root "D:/cases"
+claude mcp add cerberus --scope user -- "C:/<저장소>/engine/.venv/Scripts/python.exe" -m cerberus_engine.mcp --cases-root "D:/cases"
 ```
 
-Claude Desktop(`claude_desktop_config.json`), 저장소에 둘 때는 `.mcp.json`도 같은 형식이다.
+HTTP로 붙일 때는 `claude mcp add --transport http cerberus http://127.0.0.1:8722/mcp --header "Authorization: Bearer <토큰>"`.
+연결 상태는 Claude Code에서 `/mcp`로 본다.
+
+### Claude Desktop
+
+`%APPDATA%\Claude\claude_desktop_config.json`(저장소에 둘 때는 `.mcp.json`도 같은 형식):
 
 ```json
 {
@@ -63,6 +103,55 @@ Claude Desktop(`claude_desktop_config.json`), 저장소에 둘 때는 `.mcp.json
   }
 }
 ```
+
+### Codex CLI
+
+`~/.codex/config.toml`(신뢰한 프로젝트라면 `.codex/config.toml`):
+
+```toml
+[mcp_servers.cerberus]
+command = "C:/<저장소>/engine/.venv/Scripts/python.exe"
+args = ["-m", "cerberus_engine.mcp", "--cases-root", "D:/cases"]
+startup_timeout_sec = 30
+tool_timeout_sec = 120
+```
+
+HTTP 서버에 붙일 때:
+
+```toml
+[mcp_servers.cerberus]
+url = "http://127.0.0.1:8722/mcp"
+bearer_token_env_var = "CERBERUS_MCP_TOKEN"
+```
+
+Codex는 initialize의 `instructions`에서 앞 512자를 읽는다. 결과 해석 규칙은 첫 문단(356자)에 모아 두었다.
+`--cases-root`로 큰 폴더를 훑으면 시작이 기본 10초를 넘을 수 있어 `startup_timeout_sec`를 늘려 둔다.
+
+### ChatGPT
+
+ChatGPT 커넥터는 공개 HTTPS 주소의 Streamable HTTP 서버만 받는다. 로컬에서는 HTTP 서버를 띄우고 HTTPS 터널로 내보낸다.
+
+1. 토큰을 정하고 HTTP 서버를 띄운다(위 실행 예).
+2. 터널을 연다. 예: `cloudflared tunnel --url http://127.0.0.1:8722` 또는 `ngrok http 8722`.
+3. ChatGPT 설정에서 개발자 모드를 켜고 사용자 지정 MCP 서버(커넥터)를 추가한다. URL은
+   `https://<터널 주소>/mcp/<토큰>`, 인증은 없음으로 둔다.
+4. 대화에서 커넥터를 켜고 사건을 묻는다.
+
+`search`·`fetch`는 OpenAI가 딥 리서치와 회사 지식 기능에 요구하는 형식(입력 `query`/`id`, 결과 `results[{id,title,url}]`/
+`{id,title,text,url,metadata}`, `structuredContent`와 같은 JSON 글)을 따른다. id는 `<사건>/<종류>/<번호>`이고 url은
+`cerberus://<id>`다.
+
+터널을 여는 동안에는 그 주소와 토큰을 아는 누구나 사건 결과를 읽을 수 있다. 분석 결과(가린 식별값, 원본 경로 포함)는
+OpenAI 쪽으로 전달된다. 사건 반출 기준에 맞는지 확인한 뒤 쓰고, 끝나면 터널과 서버를 닫는다.
+
+### OpenAI Responses API
+
+```json
+{"type": "mcp", "server_label": "cerberus", "server_url": "https://<터널 주소>/mcp",
+ "authorization": "<토큰>", "require_approval": "never"}
+```
+
+`authorization` 값은 `Authorization: Bearer` 헤더로 서버에 전달된다.
 
 ## 도구
 
@@ -82,8 +171,12 @@ Claude Desktop(`claude_desktop_config.json`), 저장소에 둘 때는 `.mcp.json
 | `trace_record` | 분석 결과 행 하나를 Common source_record와 Evidence 파일(원본 경로, 논리 경로, SHA-256, 파일 안 위치, 파서 실행)까지 추적. `analysis/trace.py`의 Tracer를 쓴다 |
 | `describe_schema` | DB의 테이블·열 |
 | `run_sql` | SELECT 한 문장. 쓰기·ATTACH·값을 바꾸는 PRAGMA는 SQLite authorizer가 거부, 30초·1000행 제한 |
+| `search` | 모든 사건에서 글자·번호로 찾음(사건 기록, 동작, 회차, 식별값, 평가, 개요) |
+| `fetch` | `search` 결과 하나의 내용 |
 
 조회 도구는 기본 50행, 최대 500행을 돌려주고 조건에 맞는 전체 건수를 `total`로 따로 준다.
+입력 스키마는 값마다 형식 하나만 쓴다(`["string", "number"]` 같은 다중 형식 없음). 시각 인자는 글자로 받고,
+`run_sql`의 `parameters`도 글자로 받는다. 정수·실수 열과 비교하면 SQLite가 숫자로 바꿔 비교한다.
 
 ## 값 표시
 
@@ -91,11 +184,11 @@ Claude Desktop(`claude_desktop_config.json`), 저장소에 둘 때는 `.mcp.json
   다른 시간대는 적용하지 않는다. `run_sql`은 DB 값을 그대로 돌려준다.
 - UTC가 없는 기록은 `rel_s`와 `rel_clock`만 준다. 기간 조건(`from_utc`, `to_utc`)을 주면 이 기록은 빠진다.
 - 구간 값(`from_at`, `to_at`)은 `timeline`이 `utc`일 때만 UTC로 바꾸고, 아니면 시계 이름과 초로 준다.
-- 시간대 없는 시각 인자(`2026-10-14 04:50:00`)는 거부한다.
+- 시간대 없는 시각 인자(`2026-10-14 04:50:00`)와 `nan`·`inf`는 거부한다.
 - JSON 값의 긴 목록은 앞 20개와 전체 개수만, 긴 글자는 앞 400자만 보여 준다.
 - Evidence의 `file:` 원본 URI에는 디코딩한 경로를 `original_path`로 덧붙인다.
 
-`initialize` 응답의 `instructions`에 결과 해석 기준을 넣어 두었다. 회차를 비행 횟수로 더하지 않을 것,
+`initialize` 응답의 `instructions` 첫 문단에 결과 해석 규칙을 넣어 두었다. 회차를 비행 횟수로 더하지 않을 것,
 `undetermined`와 `insufficient`를 일이 없었다는 뜻으로 읽지 않을 것, 궤적 끝점을 이륙·착륙으로 보지 않을 것,
 식별값을 사람으로 단정하지 않을 것, 결론에 근거 기록 번호를 붙일 것 등이다.
 
@@ -103,7 +196,7 @@ Claude Desktop(`claude_desktop_config.json`), 저장소에 둘 때는 `.mcp.json
 
 - 새 증거의 등록·파싱·적재·분석 실행은 하지 않는다. 완료된 사건만 읽는다.
 - 보고서(DOCX·CSV 패키지) 저장은 데스크톱 앱 기능이며 MCP 도구로 두지 않았다.
-- 전송은 stdio만 있다.
+- HTTP 인증은 토큰만 있다. OAuth와 서버가 먼저 여는 SSE 스트림, 예전 HTTP+SSE 전송(`/sse`)은 없다.
 
 ## 확인
 
@@ -111,6 +204,9 @@ Claude Desktop(`claude_desktop_config.json`), 저장소에 둘 때는 `.mcp.json
 engine/.venv/Scripts/python.exe -m unittest engine/tests/unit/test_mcp_server.py -v
 ```
 
-Atom2 사건(분석 실행 1, 엔진 0.10.0, 기록 60,570개, 회차 26개)에서 도구 14개를 모두 호출했다.
-`trace_record` 첫 호출은 Common DB(430MB) 해시 계산으로 0.56초, 이후 호출은 0.01초였다.
-호출 전후 Analysis DB의 SHA-256은 같았다.
+12-01 Atom2 사건(분석 실행 1, 엔진 0.10.0, 기록 60,570개, 회차 26개)으로 확인한 것:
+
+- 공식 MCP Python SDK 2.3.0 클라이언트로 stdio와 Streamable HTTP 각각 initialize(2025-11-25 협상), 도구 16개 목록,
+  도구 호출 10종, `search`→`fetch`의 `structuredContent` 출력 스키마 검사, 오류 응답, 세션 종료(DELETE)
+- Claude Code에서 stdio와 HTTP 각각 실제 질문으로 도구 호출, 답이 DB 값과 같음
+- `trace_record` 첫 호출은 Common DB(430MB) 해시 계산으로 0.56초, 이후 0.01초. 호출 전후 Analysis DB의 SHA-256 같음

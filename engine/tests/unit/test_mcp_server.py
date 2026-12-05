@@ -10,7 +10,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -18,6 +21,7 @@ sys.path.insert(0, str(REPO / "engine" / "src"))
 
 from cerberus_engine.mcp import Server, Workspace  # noqa: E402
 from cerberus_engine.mcp.cases import resolve  # noqa: E402
+from cerberus_engine.mcp.http_transport import HttpTransport  # noqa: E402
 
 T0 = 1791953290.5     # 2026-10-14T04:48:10.500Z
 
@@ -122,7 +126,7 @@ class McpServerTest(unittest.TestCase):
 
     def test_sql_only_reads(self) -> None:
         before = hashlib.sha256(self.analysis.read_bytes()).hexdigest()
-        failed, rows = self.call("run_sql", sql="SELECT count(*) FROM norm_record WHERE session_id = ?", parameters=[1])
+        failed, rows = self.call("run_sql", sql="SELECT count(*) FROM norm_record WHERE session_id = ?", parameters=["1"])
         self.assertEqual((failed, rows["rows"]), (False, [[3]]))
         for sql in ("DELETE FROM event", "SELECT 1; DROP TABLE event", "PRAGMA user_version = 1",
                     "ATTACH DATABASE 'other.db' AS other", "CREATE TABLE x (y)"):
@@ -141,6 +145,69 @@ class McpServerTest(unittest.TestCase):
         failed, _ = self.call("trace_record", row_id=1)     # no COMMON DB in this case
         self.assertTrue(failed)
         self.assertEqual(self.server.handle({"jsonrpc": "2.0", "id": 4, "method": "nope"})["error"]["code"], -32601)
+
+    def test_search_and_fetch(self) -> None:
+        answer = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "search", "arguments": {"query": "촬영"}}})["result"]
+        results = answer["structuredContent"]["results"]
+        self.assertEqual(json.loads(answer["content"][0]["text"])["results"], results)
+        self.assertIn("moved/event/1", [item["id"] for item in results])
+        self.assertIn("moved/action/1", [item["id"] for item in self.call("search", query="take_photo")[1]["results"]])
+        self.assertEqual([item["id"] for item in self.call("search", query="회차 2")[1]["results"]][:1], ["moved/session/2"])
+        failed, found = self.call("fetch", id="moved/event/1")
+        self.assertFalse(failed)
+        self.assertEqual((found["url"], found["metadata"]["kind"]), ("cerberus://moved/event/1", "event"))
+        self.assertEqual(json.loads(found["text"])["event"]["utc"], "2026-10-14T04:48:12.500Z")
+        self.assertIn("take_photo", json.loads(self.call("fetch", id="moved/action/1")[1]["text"])["action"]["function_name"])
+        self.assertTrue(self.call("fetch", id="other/event/1")[0])
+        tools = self.server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+        schemas = {item["name"]: item for item in tools}
+        self.assertEqual(schemas["search"]["inputSchema"]["required"], ["query"])
+        self.assertIn("outputSchema", schemas["fetch"])
+        self.assertNotIn("outputSchema", schemas["list_cases"])
+
+    def test_streamable_http(self) -> None:
+        transport = HttpTransport(self.server, port=0, token="secret-token")
+        threading.Thread(target=transport.serve_forever, daemon=True).start()
+        self.addCleanup(transport.close)
+        base = f"http://127.0.0.1:{transport.port}"
+
+        def post(body: object, path: str = "/mcp", accept: str = "application/json, text/event-stream",
+                 **headers: str) -> tuple[int, dict, bytes]:
+            request = urllib.request.Request(base + path, json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": "application/json", "Accept": accept, **headers})
+            try:
+                with urllib.request.urlopen(request, timeout=30) as answer:
+                    return answer.status, dict(answer.headers), answer.read()
+            except urllib.error.HTTPError as error:
+                return error.code, dict(error.headers), error.read()
+
+        bearer = {"Authorization": "Bearer secret-token"}
+        initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
+        self.assertEqual(post(initialize)[0], 401)
+        self.assertEqual(post(initialize, "/mcp/wrong")[0], 404)
+        self.assertEqual(post(initialize, Origin="https://evil.example", **bearer)[0], 403)
+        status, headers, body = post(initialize, **bearer)
+        self.assertEqual((status, json.loads(body)["result"]["protocolVersion"]), (200, "2025-06-18"))
+        session = {"Mcp-Session-Id": headers["Mcp-Session-Id"], "MCP-Protocol-Version": "2025-06-18", **bearer}
+        self.assertEqual(post({"jsonrpc": "2.0", "method": "notifications/initialized"}, **session)[:1], (202,))
+        call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "query_events", "arguments": {"event_type": "warning"}}}
+        status, _, body = post(call, **session)
+        self.assertIn("배터리 부족", json.loads(body)["result"]["content"][0]["text"])
+        status, headers, body = post(call, "/mcp/secret-token", accept="text/event-stream", Origin="https://chatgpt.com")
+        self.assertEqual((status, headers["Content-Type"]), (200, "text/event-stream"))
+        self.assertTrue(body.decode().startswith("event: message\ndata: {"))
+        self.assertEqual(post(call, **{**bearer, "Mcp-Session-Id": "unknown"})[0], 404)
+        self.assertEqual(post(call, **{**bearer, "MCP-Protocol-Version": "1999-01-01"})[0], 400)
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(urllib.request.Request(base + "/mcp", headers=bearer), timeout=30)
+        self.assertEqual(refused.exception.code, 405)
+        ended = urllib.request.Request(base + "/mcp", method="DELETE", headers=session)
+        self.assertEqual(urllib.request.urlopen(ended, timeout=30).status, 200)
+        self.assertEqual(post(call, **session)[0], 404)
+        with urllib.request.urlopen(base + "/health", timeout=30) as health:
+            self.assertEqual(health.read(), b"ok")
 
     def test_stdio(self) -> None:
         messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},

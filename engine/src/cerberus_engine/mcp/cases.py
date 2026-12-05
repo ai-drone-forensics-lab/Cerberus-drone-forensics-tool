@@ -12,6 +12,7 @@ was moved (SavedCaseReader). Every database is opened read-only and with query_o
 """
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -69,9 +70,15 @@ def iso(utc_s: object) -> str | None:
 def utc_seconds(value: object, name: str) -> float:
     """A time argument: UTC seconds, or an ISO 8601 time with Z or an offset. A time without a zone is refused
     rather than read in some zone."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
         return float(value)
     if isinstance(value, str):
+        try:
+            seconds = float(value)
+        except ValueError:
+            seconds = None
+        if seconds is not None and math.isfinite(seconds):
+            return seconds
         text = value.strip().replace("z", "Z")
         try:
             stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
