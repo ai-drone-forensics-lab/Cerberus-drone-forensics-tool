@@ -17,11 +17,11 @@ internal static partial class Program
             var analysis=Path.Combine(folder,"analysis.sqlite3");var common=Path.Combine(folder,"common.sqlite3");var evidence=Path.Combine(folder,"evidence.sqlite3");
             static void Sql(string path,string text){using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());db.Open();using var q=db.CreateCommand();q.CommandText=text;q.ExecuteNonQuery();}
             static string Hash(string path)=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
-            var input="11111111111111111111111111111111";var file="22222222222222222222222222222222";var stored=new string('a',64);
+            var input="11111111111111111111111111111111";var file="22222222222222222222222222222222";var stored=new string('a',64);var inputHash=new string('b',64);
             Sql(evidence,$$"""
                 CREATE TABLE input_source(input_source_id BLOB,original_uri TEXT,acquired_at TEXT,source_sha256 TEXT,source_metadata TEXT);
                 CREATE TABLE file_entry(file_entry_id BLOB,input_source_id BLOB,logical_path TEXT,sha256 TEXT,hash_status TEXT,entry_type TEXT,access_state TEXT);
-                INSERT INTO input_source VALUES(X'{{input}}','file:///original/acquisition.zip','2026-12-01T12:00:00+09:00','{{stored}}','{}');
+                INSERT INTO input_source VALUES(X'{{input}}','file:///original/acquisition.zip','2026-12-01T12:00:00+09:00','{{inputHash}}','{"display_name":"Android acquisition","input_format":"zip","aircraft_model":"Test drone"}');
                 INSERT INTO file_entry VALUES(X'{{file}}',X'{{input}}','original/flight.log','{{stored}}','COMPUTED','file','READY');
                 """);
             Sql(common,$"CREATE TABLE source_record(source_record_id TEXT,source_input_ref BLOB,source_file_ref BLOB,record_locator TEXT,common_run_id TEXT);INSERT INTO source_record VALUES('source-1',X'{input}',X'{file}','{{\"line\":7}}','common-test');");
@@ -54,9 +54,53 @@ internal static partial class Program
                 INSERT INTO "../../unexpected" VALUES(7,'not a supported Analysis table');
                 """);
             Sql(analysis,$"INSERT INTO analysis_run VALUES(7,'done','test-engine','{Hash(common)}',1796079600,1796079601,'{{}}'),(8,'done','test-engine','{Hash(common)}',1796079602,1796079603,'{{}}');");
+            var extraInputs = new List<ExternalEvidenceLink>();
+            for (var i = 3; i <= 7; i++)
+            {
+                var id = i.ToString("x32");
+                Sql(evidence, $$"""
+                    INSERT INTO input_source VALUES(X'{{id}}','file:///original/input-{{i}}',NULL,NULL,'{"display_name":"Input {{i}}","input_format":"fs","aircraft_model":"Test drone"}');
+                    """);
+                extraInputs.Add(new(id, evidence, i % 2 == 0 ? "ios" : "aircraft"));
+            }
+            for (var id = 3; id <= 16; id++)
+                Sql(analysis, $"INSERT INTO flight_session VALUES({id},7,'{(id is 4 or 5 ? "ios" : "aircraft")}','Test drone',1796079600,1796079601,NULL,NULL,NULL,1,'gnss','{{}}');");
+            // The confirmed link deliberately follows more than ten unresolved candidates.
+            for (var id = 1; id <= 11; id++)
+                Sql(analysis, $"INSERT INTO session_link VALUES({id},3,5,'pending',NULL,NULL,'{{}}','{{}}');");
+            Sql(analysis, """
+                INSERT INTO session_link VALUES(12,3,4,'linked',NULL,NULL,'{"serial":"same aircraft"}','{}');
+                INSERT INTO session_link VALUES(13,16,1,'linked',NULL,NULL,'{"serial":"linked after preview limit"}','{}');
+                INSERT INTO norm_record(record_id,analysis_run_id,source_record_id,source_type,session_id,utc_s,source_order,segment_no,pos_kind,pos_status,lon,lat)
+                    VALUES(3,7,'source-3','aircraft',3,1796079600,1,1,'gnss','valid',127.001,37.001),
+                          (4,7,'source-4','ios',4,1796079600,1,1,'gnss','valid',127.002,37.002);
+                INSERT INTO event(event_id,record_id,event_type,state_item,value) VALUES(3,3,'state','tracking_state','1');
+                CREATE TABLE time_basis(basis_id INTEGER,analysis_run_id INTEGER,basis_kind TEXT,method TEXT,source_type TEXT,ref_raw TEXT,ref_utc_s REAL,offset_s REAL,basis_records TEXT);
+                """);
+            for (var id = 1; id <= 12; id++)
+                Sql(analysis, $"INSERT INTO time_basis VALUES({id},7,'clock_align','basis-{id}','aircraft','123',1796079600,2,'[3]');");
             var before=new[]{Hash(analysis),Hash(common),Hash(evidence)};
-            var result=new DesktopRunResult("test",folder,common,analysis,7,"test-engine",1,1,1,1,1796079600,1796079601,[],false,before[0],before[1]);
-            var data=new CasePresentation(result);data.ConfigureOrigins(new Dictionary<string,string>(),[new(input,evidence,"android","original/")]);data.LoadFlights();
+            var result=new DesktopRunResult("test",folder,common,analysis,7,"test-engine",3,15,2,1,1796079600,1796079601,[],false,before[0],before[1]);
+            var data=new CasePresentation(result);data.ConfigureOrigins(new Dictionary<string,string>(),[new(input,evidence,"android","original/"), ..extraInputs]);data.LoadFlights();
+            var app = new Cerberus.Desktop.App(); app.InitializeComponent(); app.ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+            var owner = new System.Windows.Window { Width = 100, Height = 100, ShowInTaskbar = false }; owner.Show();
+            var dialog = new Cerberus.Desktop.Views.ReportExportDialog(owner, data, "사건 이름");
+            dialog.ContentRendered += (_, _) =>
+            {
+                var panel = (System.Windows.Controls.StackPanel)dialog.Content;
+                var field = panel.Children.OfType<System.Windows.Controls.Grid>().Single();
+                var name = field.Children.OfType<System.Windows.Controls.TextBox>().Single();
+                var hint = field.Children.OfType<System.Windows.Controls.TextBlock>().Single();
+                Check(name.Text.Length == 0 && hint.Visibility == System.Windows.Visibility.Visible, "Case-name example is a watermark, not submitted text");
+                name.Focus();
+                Check(hint.Visibility == System.Windows.Visibility.Collapsed, "Case-name watermark disappears on focus before typing");
+                name.Text = "사건 입력"; panel.Focus();
+                Check(hint.Visibility == System.Windows.Visibility.Collapsed, "Entered case name never overlaps the watermark");
+                name.Text = "";
+                Check(hint.Visibility == System.Windows.Visibility.Visible, "Watermark returns for an empty unfocused field");
+                dialog.DialogResult = false;
+            };
+            dialog.ShowDialog(); owner.Close();
             var found=ReportEvidence.Find(data,"android/flight.log");
             Check(found?.Sha256==stored&&found.OriginalUri=="file:///original/acquisition.zip","Evidence paths and registered SHA-256 resolve without source files");
             var target=Path.Combine(folder,"report.zip");var exported=ForensicReportExporter.Export(data,new("보고서 검증","분석자","실험실"),target);
@@ -78,9 +122,22 @@ internal static partial class Program
                 var cover=xml.Root!.Element(w+"body")!.Elements(w+"tbl").First();
                 var coverLabels=cover.Elements(w+"tr").Select(r=>string.Concat(r.Elements(w+"tc").First().Descendants(w+"t").Select(t=>t.Value))).ToArray();
                 Check(coverLabels.SequenceEqual(new[]{"사건명","보고서 번호","생성 일시","작성자","소속"}),"Report cover excludes analysis execution and tool rows while retaining author fields");
-                Check(xml.Descendants(w+"tbl").Count()==25,"DOCX retains template sections and removes the unused second evidence input");
+                var inventory = xml.Descendants(w+"tbl").Single(t => string.Concat(t.Elements(w+"tr").First().Descendants(w+"t").Select(t => t.Value)) == "입력명자료 형식대상 기기명원본 경로SHA-256");
+                Check(inventory.Elements(w+"tr").Count() == 7 && text.Contains("Input 7"), "DOCX includes all six inputs, including inputs without file entries");
+                Check(!string.Concat(inventory.Descendants(w+"t").Select(t => t.Value)).Contains("MD5") && string.Concat(inventory.Descendants(w+"t").Select(t => t.Value)).Contains(inputHash), "Evidence inventory uses registered input SHA-256 and omits acquisition and user-choice fields");
+                var sessionTable = xml.Descendants(w+"tbl").Single(t => string.Concat(t.Elements(w+"tr").First().Descendants(w+"t").Select(t => t.Value)) == "세션기기일치 근거 / 상태시작 (UTC)종료 (UTC)");
+                var sessionRows = sessionTable.Elements(w+"tr").Skip(1).Select(r => r.Elements(w+"tc").Select(c => string.Concat(c.Descendants(w+"t").Select(t => t.Value))).ToArray()).ToArray();
+                Check(sessionRows.Length == 15 && sessionRows.Count(r => r[0] == "") == 2 && sessionRows[0][0] == "1" && sessionRows.Last()[0] == "15", "Sessions are sorted, fully listed, and grouped only by confirmed links beyond the preview limit");
+                Check(sessionRows.Single(r => r[1].Contains("(#5)"))[0] == "5", "Equal UTC times and pending links never merge independent sessions");
+                Check(text.Contains("basis-12") && text.Contains("power_on") && text.Contains("clock_align"), "Time-basis table includes every reference and explains its purpose and units");
+                var summary = xml.Descendants(w+"tbl").Single(t => string.Concat(t.Elements(w+"tr").First().Elements(w+"tc").First().Descendants(w+"t").Select(t => t.Value)) == "비행 세션");
+                Check(!string.Concat(summary.Descendants(w+"t").Select(t => t.Value)).Contains("사용자 요청") && text.Contains("tracking_state=1"), "Summary removes user-request row and reports tracking observations without inventing AI execution");
+                Check(zip.GetEntry("readme.txt") is not null && zip.GetEntry("읽어주세요.txt") is null, "Report package uses readme.txt");
+                Check(xml.Descendants(w+"r").Where(r => r.Ancestors(w+"tc").Any()).All(r => (string?)r.Element(w+"rPr")?.Element(w+"sz")?.Attribute(w+"val") == "18"), "Every table run uses 9pt, including inherited template text");
                 Check(doc.GetEntry("word/styles.xml") is not null&&doc.GetEntry("word/header1.xml") is not null,"DOCX retains template styles and headers");
-                Check(doc.GetEntry("word/media/cerberus-track.png") is {Length:>0},"DOCX embeds a rendered GNSS figure without requiring a running WPF application");
+                Check(doc.Entries.Count(e => e.FullName.StartsWith("word/media/cerberus-track-")) == 3, "DOCX embeds every available GNSS session, including mobile tracks");
+                var retain = Environment.GetEnvironmentVariable("CERBERUS_REPORT_REVIEW_DIR");
+                if (!string.IsNullOrWhiteSpace(retain)) { Directory.CreateDirectory(retain); File.Copy(target, Path.Combine(retain, "report-review.zip"), true); }
             }
             var previous=Hash(target);using(var canceled=new CancellationTokenSource()){canceled.Cancel();try{ForensicReportExporter.Export(data,new("취소","",""),target,canceled.Token);throw new Exception("Expected cancellation");}catch(OperationCanceledException){}}
             Check(Hash(target)==previous&&!Directory.EnumerateFiles(folder,"*.tmp").Any(),"Cancelled export preserves an existing package and removes temporary output");
