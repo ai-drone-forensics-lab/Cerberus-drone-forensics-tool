@@ -25,7 +25,8 @@ class DetectionMetadataTests(unittest.TestCase):
                     "SELECT common_run_id, source_manifest_json FROM common_run").fetchone()
                 manifest = json.loads(raw)
                 detection = manifest.pop("detected_aircraft")
-                self.assertEqual(detection["model"], "X8 SE 2022 V2")
+                self.assertEqual(detection["manufacturer"], "XIAOMI")
+                self.assertEqual(detection["model"], "FIMI X8 SE 2022 V2")
                 self.assertEqual(detection["basis"], "parser_execution_profile")
                 tables = ("source_record", "aircraft", "time_position", "control")
                 before = {table: db.execute(f"SELECT * FROM {table}").fetchall() for table in tables}
@@ -59,8 +60,9 @@ class DetectionMetadataTests(unittest.TestCase):
         manifest = _run_manifest({"mapping_run_id": "mapped"}, Path("normalized.jsonl"),
                                  {"sha256": "b" * 64, "record_count": 1}, span, source, evidence, row)
         self.assertEqual(manifest["detected_aircraft"], {
-            "manufacturer": "FIMI", "model": "X8 SE 2022 V2",
+            "manufacturer": "XIAOMI", "model": "FIMI X8 SE 2022 V2",
             "basis": "parser_execution_profile", "profile_id": span.profile,
+            "parser_identity": {"manufacturer": "FIMI", "model": "X8 SE 2022 V2"},
         })
         self.assertNotIn("aircraft", manifest)
 

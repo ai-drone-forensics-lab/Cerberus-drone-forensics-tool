@@ -21,8 +21,9 @@ def _run_manifest(manifest, path, artifact, span, input_id, evidence, row):
     normalization = row["normalization"]
     return {
         "detected_aircraft": {
-            "manufacturer": row["manufacturer"], "model": row["model"],
+            "manufacturer": "XIAOMI", "model": "FIMI X8 SE 2022 V2",
             "basis": "parser_execution_profile", "profile_id": row["profile_id"],
+            "parser_identity": {"manufacturer": row["manufacturer"], "model": row["model"]},
         },
         "inputs": {str(source_id): describe(source_id) for source_id in {input_id, span.input_id}},
         "files": {},
