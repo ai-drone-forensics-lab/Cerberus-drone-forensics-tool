@@ -49,6 +49,7 @@ class _CommonRun:
     manifest: dict
     replay: bool
     enrich_timing: bool = False
+    enrich_detection: bool = False
     attempted_records: int = 0
     source_records: int = 0
     result_rows: int = 0
