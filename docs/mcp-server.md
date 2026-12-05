@@ -89,8 +89,15 @@ ChatGPT는 먼저 `server/discover`를 `MCP-Protocol-Version: 2026-07-28`로 보
 claude mcp add cerberus --scope user -- "C:/<저장소>/engine/.venv/Scripts/python.exe" -m cerberus_engine.mcp --cases-root "D:/cases"
 ```
 
-HTTP로 붙일 때는 `claude mcp add --transport http cerberus http://127.0.0.1:8722/mcp --header "Authorization: Bearer <토큰>"`.
-연결 상태는 Claude Code에서 `/mcp`로 본다.
+HTTP 서버에 붙일 때:
+
+```powershell
+claude mcp add --scope user --transport http cerberus-http http://127.0.0.1:8722/mcp --header "Authorization: Bearer <토큰>"
+```
+
+`--scope user`를 빼면 명령을 실행한 폴더에서만 쓰는 local 범위로 등록된다. 연결 상태는 Claude Code 안에서 `/mcp`로 본다.
+`claude mcp list`는 신뢰한 폴더(Claude Code를 한 번 열어 신뢰를 승인한 폴더)에서만 연결을 확인하고, 그 밖에서는
+"Not checked (folder not trusted)"로 표시한다.
 
 ### Claude Desktop
 
@@ -109,7 +116,16 @@ HTTP로 붙일 때는 `claude mcp add --transport http cerberus http://127.0.0.1
 
 ### Codex CLI
 
-`~/.codex/config.toml`(신뢰한 프로젝트라면 `.codex/config.toml`):
+명령으로 등록한다(`~/.codex/config.toml`에 아래 표가 써진다).
+
+```powershell
+codex login
+codex mcp add cerberus -- "C:/<저장소>/engine/.venv/Scripts/python.exe" -m cerberus_engine.mcp --cases-root "D:/cases"
+codex mcp add cerberus-http --url http://127.0.0.1:8722/mcp --bearer-token-env-var CERBERUS_MCP_TOKEN
+codex mcp list
+```
+
+설정 파일로 직접 쓸 때는 `~/.codex/config.toml`(신뢰한 프로젝트라면 `.codex/config.toml`):
 
 ```toml
 [mcp_servers.cerberus]
