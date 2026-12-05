@@ -140,8 +140,11 @@ def _handler(transport: HttpTransport) -> type[BaseHTTPRequestHandler]:
                               ensure_ascii=False).encode("utf-8")
             self._send(status, body, "application/json")
 
-        def _gate(self) -> bool:
-            """The checks every endpoint request passes; False when an answer was already sent."""
+        def _gate(self, initialize: bool = False) -> bool:
+            """The checks every endpoint request passes; False when an answer was already sent. An initialize
+            request is not held to the protocol version or the session in its headers: it negotiates the one in
+            its body and opens a new session (a client may send the newest version it knows, or a session of a
+            server that has since restarted)."""
             path = urlsplit(self.path).path
             allowed = transport.authorized(path, self.headers.get("Authorization"))
             if allowed is None:
@@ -153,12 +156,17 @@ def _handler(transport: HttpTransport) -> type[BaseHTTPRequestHandler]:
             if not allowed:
                 self._send(401, b"unauthorized", "text/plain", {"WWW-Authenticate": 'Bearer realm="cerberus-mcp"'})
                 return False
+            if initialize:
+                LOG.info("initialize, MCP-Protocol-Version header %s", self.headers.get("MCP-Protocol-Version"))
+                return True
             version = self.headers.get("MCP-Protocol-Version")
             if version is not None and version not in PROTOCOL_VERSIONS:
+                LOG.info("400: MCP-Protocol-Version %s is not supported (%s)", version, getattr(self, "method", None))
                 self._json_error(400, -32600, f"지원하지 않는 MCP-Protocol-Version입니다: {version}")
                 return False
             session = self.headers.get("Mcp-Session-Id")
             if session is not None and not transport.sessions.known(session):
+                LOG.info("404: unknown session")
                 self._json_error(404, -32001, "세션이 없거나 끝났습니다. initialize부터 다시 하세요.")
                 return False
             return True
@@ -190,12 +198,16 @@ def _handler(transport: HttpTransport) -> type[BaseHTTPRequestHandler]:
                 self._send(413, b"message too large", "text/plain")
                 return
             body = self.rfile.read(int(length))     # read before any answer, so a kept connection stays in step
-            if not self._gate():
-                return
             try:
-                message = json.loads(body.decode("utf-8"))
+                message, problem = json.loads(body.decode("utf-8")), None
             except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                self._json_error(400, -32700, f"JSON을 읽을 수 없습니다: {error}")
+                message, problem = None, error
+            self.method = message.get("method") if isinstance(message, dict) else None
+            if not self._gate(initialize=self.method == "initialize"):
+                return
+            if problem is not None:
+                LOG.info("400: unreadable JSON: %s", problem)
+                self._json_error(400, -32700, f"JSON을 읽을 수 없습니다: {problem}")
                 return
             answer = transport.handle(message)
             if answer is None:

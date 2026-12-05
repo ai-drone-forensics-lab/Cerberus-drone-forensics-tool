@@ -187,6 +187,9 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(post(initialize)[0], 401)
         self.assertEqual(post(initialize, "/mcp/wrong")[0], 404)
         self.assertEqual(post(initialize, Origin="https://evil.example", **bearer)[0], 403)
+        newer = {**initialize, "params": {"protocolVersion": "2099-01-01"}}   # a client newer than the server
+        status, _, body = post(newer, **{**bearer, "MCP-Protocol-Version": "2099-01-01", "Mcp-Session-Id": "old"})
+        self.assertEqual((status, json.loads(body)["result"]["protocolVersion"]), (200, "2025-11-25"))
         status, headers, body = post(initialize, **bearer)
         self.assertEqual((status, json.loads(body)["result"]["protocolVersion"]), (200, "2025-06-18"))
         session = {"Mcp-Session-Id": headers["Mcp-Session-Id"], "MCP-Protocol-Version": "2025-06-18", **bearer}

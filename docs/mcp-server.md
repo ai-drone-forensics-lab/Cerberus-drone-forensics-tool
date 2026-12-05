@@ -71,8 +71,11 @@ engine/.venv/Scripts/python.exe -m cerberus_engine.mcp --transport http --case "
 | `GET /health` | 200(인증 없음) |
 | 토큰 없음·틀림 | 401 |
 | 모르는 `Mcp-Session-Id` | 404. 클라이언트가 initialize부터 다시 한다 |
-| 지원하지 않는 `MCP-Protocol-Version` | 400 |
+| 지원하지 않는 `MCP-Protocol-Version` | 400. initialize 요청은 헤더와 세션을 검사하지 않고 본문의 버전으로 협상한다 |
 | 허용하지 않은 브라우저 Origin | 403 |
+
+ChatGPT는 먼저 `server/discover`를 `MCP-Protocol-Version: 2026-07-28`로 보낸다. 서버가 그 버전을 지원하지 않아 400으로
+답하면 ChatGPT는 initialize로 내려와 2025-11-25로 연결한다(2026-12-05 확인). 서버 기록에 남는 이 400 한 건은 정상이다.
 
 인증은 `Authorization: Bearer <토큰>` 헤더나 `/mcp/<토큰>` 경로 중 하나로 한다. 경로 방식은 헤더를 보낼 수 없는
 클라이언트(OAuth 없이 붙이는 ChatGPT 커넥터)를 위한 것이다. 경로에 든 토큰은 중계 서버 로그에 남을 수 있으므로
@@ -133,9 +136,10 @@ ChatGPT 커넥터는 공개 HTTPS 주소의 Streamable HTTP 서버만 받는다.
 
 1. 토큰을 정하고 HTTP 서버를 띄운다(위 실행 예).
 2. 터널을 연다. 예: `cloudflared tunnel --url http://127.0.0.1:8722` 또는 `ngrok http 8722`.
-3. ChatGPT 설정에서 개발자 모드를 켜고 사용자 지정 MCP 서버(커넥터)를 추가한다. URL은
-   `https://<터널 주소>/mcp/<토큰>`, 인증은 없음으로 둔다.
-4. 대화에서 커넥터를 켜고 사건을 묻는다.
+3. ChatGPT의 플러그인 화면에서 추가 → 사용자 지정 MCP 서버 추가를 연다. 연결은 서버 URL
+   `https://<터널 주소>/mcp/<토큰>`, 인증은 인증 없음으로 두고, 위험 안내에 동의한 뒤 플러그인으로 생성한다.
+4. 새 채팅의 + 메뉴에서 커넥터를 고르고 사건을 묻는다. 처음 쓸 때 연결 권한을 한 번 묻는다.
+5. 서버 코드를 바꾸면 플러그인 설정의 도구 새로 고침으로 도구 목록을 다시 받는다.
 
 `search`·`fetch`는 OpenAI가 딥 리서치와 회사 지식 기능에 요구하는 형식(입력 `query`/`id`, 결과 `results[{id,title,url}]`/
 `{id,title,text,url,metadata}`, `structuredContent`와 같은 JSON 글)을 따른다. id는 `<사건>/<종류>/<번호>`이고 url은
@@ -209,4 +213,10 @@ engine/.venv/Scripts/python.exe -m unittest engine/tests/unit/test_mcp_server.py
 - 공식 MCP Python SDK 2.3.0 클라이언트로 stdio와 Streamable HTTP 각각 initialize(2025-11-25 협상), 도구 16개 목록,
   도구 호출 10종, `search`→`fetch`의 `structuredContent` 출력 스키마 검사, 오류 응답, 세션 종료(DELETE)
 - Claude Code에서 stdio와 HTTP 각각 실제 질문으로 도구 호출, 답이 DB 값과 같음
+- Codex CLI 0.174.0(`codex exec`, 설정은 `-c mcp_servers.…`로만 줌)에서 stdio(`list_cases`·`case_overview`·`list_actions`)와
+  HTTP(`url` + `bearer_token_env_var`, `search`→`fetch`) 모두 답이 DB 값과 같음. 읽기 전용 도구라 승인 없이 실행됨
+- ChatGPT(무료 계정, 사용자 지정 MCP 서버 추가)에서 cloudflared 임시 터널과 토큰 경로로 연결. 사건 개요 질문(원천별 회차
+  15·7·4, undetermined 15건)과 `search`→`fetch` 질문(동작 3: user_request/undetermined, 근거 43760·43764)의 답이 DB 값과 같고,
+  회차 합계를 비행 횟수로 보지 않는 등 안내문의 해석 규칙을 따름. 서버를 다시 띄운 뒤에도 세션 없이 호출되어 그대로 처리됨
+- 터널 너머에서 토큰 없음 401, 틀린 경로 404, 토큰 경로 initialize 200
 - `trace_record` 첫 호출은 Common DB(430MB) 해시 계산으로 0.56초, 이후 0.01초. 호출 전후 Analysis DB의 SHA-256 같음
