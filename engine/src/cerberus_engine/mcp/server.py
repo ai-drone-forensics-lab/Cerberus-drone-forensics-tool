@@ -118,7 +118,7 @@ class Server:
             if not line:
                 continue
             try:
-                message = json.loads(line.decode("utf-8"))
+                message = json.loads(line.decode("utf-8-sig"))      # Windows PowerShell 5.1 puts a BOM before piped text
             except (UnicodeDecodeError, json.JSONDecodeError) as error:
                 answer: dict | list | None = _error(None, PARSE_ERROR, f"JSON을 읽을 수 없습니다: {error}")
             else:

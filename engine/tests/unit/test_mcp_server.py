@@ -218,8 +218,9 @@ class McpServerTest(unittest.TestCase):
                     {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                      "params": {"name": "query_events", "arguments": {"event_type": "warning"}}}]
         environment = {**os.environ, "PYTHONPATH": str(REPO / "engine" / "src")}
+        piped = "﻿" + "\n".join(json.dumps(m, ensure_ascii=False) for m in messages)   # Windows PowerShell 5.1 adds the BOM
         done = subprocess.run([sys.executable, "-m", "cerberus_engine.mcp", "--case", str(self.case)],
-                              input="\n".join(json.dumps(m, ensure_ascii=False) for m in messages).encode("utf-8") + b"\nnot json\n",
+                              input=piped.encode("utf-8") + b"\nnot json\n",
                               capture_output=True, env=environment, timeout=60, check=True)
         answers = [json.loads(line) for line in done.stdout.decode("utf-8").splitlines()]
         self.assertEqual([a.get("id") for a in answers], [1, 2, None])

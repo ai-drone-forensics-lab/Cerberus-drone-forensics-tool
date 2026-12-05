@@ -199,7 +199,7 @@ def _handler(transport: HttpTransport) -> type[BaseHTTPRequestHandler]:
                 return
             body = self.rfile.read(int(length))     # read before any answer, so a kept connection stays in step
             try:
-                message, problem = json.loads(body.decode("utf-8")), None
+                message, problem = json.loads(body.decode("utf-8-sig")), None
             except (UnicodeDecodeError, json.JSONDecodeError) as error:
                 message, problem = None, error
             self.method = message.get("method") if isinstance(message, dict) else None
