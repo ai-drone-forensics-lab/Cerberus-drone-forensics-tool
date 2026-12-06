@@ -47,3 +47,15 @@ PROFILE_BINDINGS = {"hover.x1_pro." + name: bindings for name, bindings in _BIND
 LEGACY_PROFILE_IDS = frozenset("hover.x1_pro.aircraft." + name for name in (
     "package_info", "ffc_sensor_gps", "ffc_drone_fusion", "ffc_fusion_gps", "ffc_sensor_motor",
     "ffc_control_captain", "captain_rc_recv_info", "captain_tracker_frame", "captain_tracker_fusion_info"))
+
+
+def get_detection_profiles():
+    """Expose profile identities before their parser implementations are installed."""
+    from cerberus_engine.detection.models import CompanionRule, ParserProfile
+    return tuple(ParserProfile(
+        identity, PROFILE_REVISION, binding.artifact_key, binding.format_version,
+        binding.aircraft_model, binding.manufacturer,
+        tuple(CompanionRule(item.suffix, item.role, item.required, item.relation_type,
+            item.require_adjacent_name, item.block_if_registered, item.verified_file_key) for item in binding.companions),
+        binding.data_format, binding.format_variant)
+        for identity, bindings in PROFILE_BINDINGS.items() for binding in bindings)

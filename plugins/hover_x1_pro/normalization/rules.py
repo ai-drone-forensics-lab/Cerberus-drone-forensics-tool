@@ -13,10 +13,11 @@ from ..parsing.ios import _MESSAGE_FIELDS as _IOS_MESSAGE_FIELDS, _RPC_MESSAGES 
 from ..mapping.aircraft import (ACQUIRED_RULES, COMMON_FIELDS, FOLLOW_SETTING, MEDIA_RULES, MESSAGE_RULES,
                                SIDECAR_RULES, TRAJECTORY_RULES, ULOG_RULES, WAYPOINT_RULES)
 from ..mapping.mobile import (_DIRECT_ANDROID, _DIRECT_IOS, _PROFILE_NAMES, _RECORDING_PARENTS, _SAMPLE,
-                             _STATE_PARENTS)
+                             _STATE_PARENTS, STATE_CLOCK_MESSAGES)
+from ..sessions import HoverSessionResolver
 
 
-NORMALIZATION_VERSION = "hover-normalization-v11"
+NORMALIZATION_VERSION = "hover-normalization-v25"
 
 _DESTINATIONS = {
     "aircraft_sn": ("aircraft", "serial_number", "text"), "device_model": ("device", "model", "text"),
@@ -188,6 +189,9 @@ def _rpc(row, observation, platform):
             payloads = tuple(item for item in fields if item.get("field_path") == base + ".payload")
             if len(payloads) != 1 or not _within(source, payloads[0]):
                 return None
+            if source['field_path'] == base + '.payload':
+                return {"group": "rpc." + flow + "." + index, "event_role": flow,
+                        "rpc_message": name, "rpc_index": int(index)}
             path = _canonical(source["field_path"])
             if platform == "aircraft":
                 selected = {"set_time_utc_request": {"time_utc", "time_zone", "time_zone_str"},
@@ -257,7 +261,18 @@ def _state(row, observation, platform):
         return False
     fields = _fields(row)
     parent = _value(fields, match["base"] + ".parent_path")
-    valid = {"Report captain info("} if platform == "aircraft" else _STATE_PARENTS[platform]
+    from ..mapping.aircraft import AIRCRAFT_STATE_PARENTS
+    valid = AIRCRAFT_STATE_PARENTS if platform == "aircraft" else _STATE_PARENTS[platform]
+    if platform == "aircraft":
+        structure = row["record_ref"].get("structure", {})
+        expected = {"Report captain info": "Report captain info(",
+            "get_flight_status_response": "get_flight_status_response",
+            "heartbeat_info_response": "heartbeat_info_response.captain_info",
+            "CaptainRequestAck": "CaptainRequestAck.info"}.get(structure.get("message_kind"))
+        if parent != expected or parent != "Report captain info(" and structure.get("wrapper") not in {"[rpc]", "CaptainRequestAck"}:
+            return False
+        if parent == "CaptainRequestAck.info" and _value(fields, "is_ok") is not True:
+            return False
     return parent in valid and _value(fields, match["base"] + ".selection") == "single"
 
 
@@ -318,8 +333,15 @@ def _aircraft(row, observation, profile, kind):
             "media_db": "media_metadata", "trajectory": "aircraft_sample", "serial": "serial_metadata"}.get(profile)
         return {"group": role, "source_role": "recorded_navigation_sample" if confirmed_waypoint else role,
                 **({"event_role": None, "capability_scope": "stored_setting"} if key == "manual_control_enabled" else {})}
+    if profile == "app_log" and kind == "trajectory_log_sample" and structure.get("message_kind") == "TrajectoryData":
+        from ..mapping.aircraft import LOG_TRAJECTORY_RULES
+        if (path, key) in LOG_TRAJECTORY_RULES and _value(_fields(row), "source") == "TRAJECTORY_DATA_DRONE":
+            return {"group": "trajectory_log_sample", "source_dataset": "trajectory_log", "source_subject": "aircraft"}
+        return None
     if profile != "app_log" or kind != "aircraft_message":
         return None
+    if path == "__parsed.log.elapsed_token" and key == "raw_boot_elapsed":
+        return {"group": "log_written_time", "source_role": "log_written_time"}
     message = structure.get("message_kind")
     if key in {"request_command", "request_parameters", "request_result"}:
         return _rpc(row, observation, "aircraft")
@@ -333,13 +355,34 @@ def _aircraft(row, observation, profile, kind):
             return _heartbeat_capability(row, observation, "aircraft") or {
                 "group": "runtime_capability", "event_role": None, "capability_scope": "runtime_capability"}
         return {"group": "message"}
-    if key == "flight_state" and message == "Report captain info" and _state(row, observation, "aircraft"):
+    if message == "Fc Info":
+        from ..mapping.aircraft import FC_INFO_RULES
+        if (path, key) in FC_INFO_RULES or (key == "motor_rpm" and re.fullmatch(r"navigation_info\.drone_motor_rpm\[[0-9]+\]", path)):
+            return {"group": "fc_navigation" + (".motor." + path if key == "motor_rpm" else
+                                                ".height." + path if key == "raw_altitude" else ""),
+                    "source_dataset": "fc_info", "measurement_time_unconfirmed": True}
+    if key == "flight_state" and _state(row, observation, "aircraft"):
         return {"group": "captain_state"}
-    if (path, key, message) in {("state", "motor_state", "fc_state_changed"), ("mission", "flight_action", "mission_enter"),
+    if (path, key, message) == ("state", "flight_state", "fc_state_changed"):
+        return {"group": "fc_state", "source_dataset": "fc_state_changed", "state_kind": "flight_controller_state"}
+    if (path, key, message) in {("mission", "flight_action", "mission_enter"),
                               ("mission", "flight_action", "mission_exit"), ("status", "command_state", "mission_exit")}:
-        return {"group": "mission" if key != "motor_state" else "fc_state",
-                **({"event_role": "command_state" if key == "command_state" else "action"} if key != "motor_state" else {})}
+        return {"group": "mission", "event_role": "command_state" if key == "command_state" else "action"}
     event = re.fullmatch(r"events\.events\[(?P<index>[0-9]+)\]\.id", path)
+    exception = re.fullmatch(r'__parsed\.exception_events\[(\d+)\]', path)
+    if key == 'warning_event' and message == 'PublishToModules' and exception:
+        code = _value(_fields(row), f'exceptions.exceptions[{exception[1]}].error_code')
+        try:
+            value = decode(source['value_encoding'], source['value'], value_type=source['value_type'])
+            if isinstance(value, OrderedObject):
+                if len({k for k,_ in value.members}) != len(value.members):
+                    return None
+                value = dict(value.members)
+            if type(code) is int and isinstance(value, Mapping) and value.get('code') == code:
+                return {'group':'published_exception.'+exception[1], 'source_role':'published_exception', 'exception_code':code}
+        except (ValueError,TypeError,KeyError):
+            pass
+        return None
     if key == "warning_event" and message == "PublishToModules" and event:
         classes = tuple(item for item in observation.get("context_refs", ()) if item.get("field_path") == "__parsed.warning_class"
                         and item.get("occurrence", 0) == int(event["index"]) and item.get("value") == "warning")
@@ -349,6 +392,13 @@ def _aircraft(row, observation, profile, kind):
 
 
 def _mobile(row, observation, platform, profile, kind):
+    if (profile == "app_log" and observation["common_field"] in {"raw_sample_time", "raw_log_elapsed"}
+            and observation["source_fields"][0]["field_path"] == "__parsed.log.clock"
+            and row['record_ref'].get('structure',{}).get('message_kind') in {
+                'RpcRequest','RpcResponse','H130PBRpcRequest','H130PBRpcResponse','FlightUseCases', *STATE_CLOCK_MESSAGES}):
+        state = row['record_ref']['structure']['message_kind'] in STATE_CLOCK_MESSAGES
+        role = 'app_state_log_written_time' if state else 'rpc_log_written_time'
+        return {"group":role,"source_clock":"LOG_WALL_CLOCK", "source_role":role}
     key, source = observation["common_field"], observation["source_fields"][0]
     path, fields = source["field_path"], _fields(row)
     structure = row["record_ref"].get("structure", {})
@@ -356,6 +406,15 @@ def _mobile(row, observation, platform, profile, kind):
     if profile not in _PROFILE_NAMES[platform]:
         return None
     if profile == "app_log":
+        if platform == 'android' and kind == 'android_message' and structure.get('message_kind') == 'FlightUseCases':
+            name = _value(fields,'__parsed.app_command.name')
+            result = _value(fields,'__parsed.app_command.result')
+            if name in {'takeOff','land'}:
+                if key == 'request_command' and path == '__parsed.app_command.name' and structure.get('phase') == 'request' and result is None:
+                    return {'group':'app_command','event_role':'request','source_role':'app_command_request','result_scope':'app_use_case'}
+                if key in {'request_result','command_state'} and path == '__parsed.app_command.result' and result == 'success' and structure.get('phase') == 'result':
+                    return {'group':'app_command','event_role':'command_state','source_role':'app_command_result','result_scope':'app_use_case','app_command_name':name}
+            return None
         wrapper = "FlightRealtimeLog" if platform == "android" else "H130PBFlightRealtimeLog"
         sample = re.fullmatch(re.escape(wrapper) + r"\.realtime_info\[(?P<index>[0-9]+)\]\.(?P<tail>.+)", path)
         if kind == "realtime_sample" and sample and structure.get("message_kind") == wrapper:
@@ -430,6 +489,8 @@ def _mobile(row, observation, platform, profile, kind):
             return {"group": "input_metadata"}
         if profile == "analytics" and kind == "analytics_row":
             row_type = _value(fields, "ZZDataCache.type")
+            if key == "raw_sample_time" and path == "ZZDataCache.timeStamp" and type(row_type) is int and row_type in {0, 1}:
+                return {"group": "app_event", "record_role": "app_event", "analytics_type": row_type}
             rules = {0: {"attributes.sn": "aircraft_sn", "properties.app_version": "app_version"},
                      1: {"params.extra.sn": "aircraft_sn", "params.extra.email": "account_email",
                          "params.extra.latitude": "raw_latitude", "params.extra.longitude": "raw_longitude"}}
@@ -476,6 +537,10 @@ def rules_for(row: dict, observation: dict) -> tuple[NormalizationRule, ...]:
     table, column, operation = _DESTINATIONS[key]
     semantics = {**source.get("source_semantics", {}), **observation.get("source_semantics", {})}
     parameters = {name: value for name, value in semantics.items() if name in _PARAMETERS}
+    if context.get('source_role') in {'rpc_log_written_time','app_state_log_written_time'}:
+        parameters.update(source_unit='calendar')
+        if key == 'raw_log_elapsed':
+            parameters.update(origin='log')
     if platform in {"android", "ios"} and profile == "app_log" and kind == "realtime_sample":
         if key == "raw_sample_time":
             parameters.update(source_unit="ms", epoch="unix")
@@ -486,11 +551,29 @@ def rules_for(row: dict, observation: dict) -> tuple[NormalizationRule, ...]:
         elif key in {"horizontal_speed", "vertical_speed", "velocity_x", "velocity_y", "velocity_z"}:
             parameters.update(source_unit="m_s", frame="FFC_LOCAL",
                               direction="down" if key in {"vertical_speed", "velocity_z"} else "up")
+    if platform=='aircraft' and profile=='video_sidecar' and key=='media_endtime':
+        if _value(_fields(row),'__parsed.Duration.unit')!='ms':
+            return ()
+        operation='media_end'
+        parameters.update(source_unit='ms',start_calendar=_value(_fields(row),'StartSystime'))
+        context.update(source_role='recorded_media_duration',end_semantics='start_plus_recorded_duration')
     if platform in {"android", "ios"} and key == "raw_boot_elapsed" and source["field_path"].endswith(".boot_timestamp"):
         parameters.update(source_unit="ms", origin="boot")
-    if (platform == "android" and key == "raw_boot_elapsed" and context.get("recording_parent")
+    if (platform in {"android", "ios"} and key == "raw_boot_elapsed" and context.get("recording_parent")
             and source["field_path"].endswith(".system_boot_time_ms")):
-        parameters.update(source_unit="ms", origin="boot")
+        # The label does not establish the producer's clock or zero-sentinel
+        # semantics. A verified scoped override may supply that definition.
+        parameters.pop("source_unit", None)
+        parameters.pop("origin", None)
+        context["source_clock_definition_required"] = True
+    if context.get("source_dataset") == "fusion_gps" and key in {"raw_latitude", "raw_longitude"}:
+        valid = _value(_fields(row), "filter_gps_valid")
+        context.update(gps_fix_valid=type(valid) is int and valid == 1,
+                       gps_fix_source="filter_gps_valid", gps_fix_status=valid)
+    if context.get("source_dataset") == "trajectory_log" and key in {"raw_latitude", "raw_longitude", "raw_altitude"}:
+        valid = _value(_fields(row), "gps_status")
+        context.update(gps_fix_valid=valid in {"FC_GPS_GOOD", "FC_GPS_EXCELLENT"},
+                       gps_fix_source="gps_status", gps_fix_status=valid)
     if platform == "aircraft" and profile == "gps_ubx":
         fix, flags, flags3 = (_value(_fields(row), name) for name in ("fixType", "flags", "flags3"))
         gps_valid = (type(fix) is int and type(flags) is int and bool(flags & 1)
@@ -553,7 +636,17 @@ def rules_for(row: dict, observation: dict) -> tuple[NormalizationRule, ...]:
         else:
             operation = "compound_result_text"
             parameters = {"representation": RESULT_FORMAT}
-    if key == "raw_boot_elapsed":
+    ffc_clock = (platform == "aircraft" and key == "raw_boot_elapsed"
+                 and context.get("source_dataset") in {"sensor_gps", "drone_fusion", "fusion_gps", "sensor_motor", "control_captain"})
+    if ffc_clock:
+        # The unit is known; only a scoped, verified synchronization override may
+        # assert that this DSP/command clock belongs to the AP boot interval.
+        parameters.update(source_unit="us", origin=None)
+        context.update(clock_kind="AP_BOOTTIME", clock_sync_required=True)
+    elif platform == "aircraft" and profile == "app_log" and key == "raw_boot_elapsed" and source["field_path"] == "__parsed.log.elapsed_token":
+        parameters.update(source_unit="ms", origin="boot", allow_numeric_string=True)
+        context.update(clock_kind="CLOCK_BOOTTIME", source_role="log_written_time")
+    elif key == "raw_boot_elapsed" and not context.get("source_clock_definition_required"):
         parameters["origin"] = "boot"
     if platform == "aircraft" and context.get("source_dataset") == "RCRecvInfo" and key == "raw_boot_elapsed":
         parameters.update(source_unit="us", origin="boot")
@@ -564,6 +657,18 @@ def rules_for(row: dict, observation: dict) -> tuple[NormalizationRule, ...]:
         parameters["allow_ascii_padding"] = True
     if key == "raw_satellite_count":
         parameters.update(source_unit="count", minimum=0)
+    if context.get("source_dataset") == "fc_info":
+        # Explicitly named units are usable; position/velocity units and body
+        # clocks remain unavailable until a producer definition is verified.
+        if key == "heading":
+            parameters.update(source_unit="deg", axis_definition="FCNavigationInfo.drone_geo_yaw_deg; source axes retained")
+        elif key == "motor_rpm":
+            parameters.update(source_unit="rpm", structure_confirmed=True)
+            context["source_channel"] = source["field_path"]
+        elif key in {"raw_latitude", "raw_longitude", "raw_altitude", "raw_position_x", "raw_position_y", "raw_position_z",
+                     "velocity_x", "velocity_y", "velocity_z"}:
+            parameters = {}
+            context["hold_reason"] = "FC_INFO_PRODUCER_DEFINITION_UNCONFIRMED"
     if platform == "aircraft" and context.get("source_dataset") == "sensor_motor" and key == "motor_rpm":
         parameters.update(source_unit="rpm", structure_confirmed=True)
         context["source_channel"] = source["field_path"]
@@ -574,14 +679,29 @@ def rules_for(row: dict, observation: dict) -> tuple[NormalizationRule, ...]:
     if key == "app_version" and context.get("group") == "stored_app_build_code":
         operation = "identifier"
     context = {**semantics, **context, "source_path": source["field_path"]}
+    if key == "aircraft_sn":
+        context["execution_aircraft_identity"] = True
     group = context.pop("group")
     rules = (NormalizationRule(table, column, operation, parameters=parameters, group=group, context=context),)
-    if key == "flight_state" and observation.get("presence") == "present":
+    message = row.get("record_ref", {}).get("structure", {}).get("message_kind")
+    # Response snapshots do not establish ground contact at log reception time.
+    current_state_message = message in {
+        "Report captain info", "fc_state_changed", "Fc Info", "CaptainInfo",
+        "HeartBeatInfo", "FlightRealtimeLog", "H130PBCaptainInfo",
+        "H130PBEventPb", "H130PBFlightRealtimeLog",
+    }
+    if key == "flight_state" and observation.get("presence") == "present" and current_state_message:
         states = {"idle": 1, "pre_takeoff": 1, "flying_manual": 0,
                   "flying_traj": 0, "flying": 0, "fly_back": 0}
+        if context.get("source_dataset") in {"fc_info", "fc_state_changed"}:
+            # ARM, TAKEING_OFF and LANDING do not establish ground contact.
+            states = {"FLIGHT_CONTROL_STATE_FLYING": 0}
         if (observation.get("raw_value_encoding") == "native"
                 and isinstance(observation.get("raw_value"), str) and observation["raw_value"] in states):
             rules += (NormalizationRule("behavior", "on_ground", "state_boolean",
                 parameters={"states": states}, group=group,
-                context={**context, "project_rule": "hover.flight_state.on_ground.v1"}),)
+                context={**context, "project_rule": "hover.flight_state.on_ground.v2"}),)
     return rules
+
+
+rules_for.session_resolver = HoverSessionResolver

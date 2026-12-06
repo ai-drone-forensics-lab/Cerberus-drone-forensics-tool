@@ -14,6 +14,24 @@ from .naming import valid_profile_id, valid_profile_revision, valid_record_kind
 class PluginRegistry:
     def __init__(self):
         self._plugins = {}
+        self._pipelines = {}
+
+    def register_pipeline(self, plugin_id, pipeline):
+        """Register an optional prepared-input workflow without changing parser DTOs."""
+        if (not callable(pipeline)
+                or not any(item.plugin_id == plugin_id for item in self._plugins.values())):
+            raise fail("PLUGIN_INVALID_CONTRACT", "A workflow needs a registered plugin and callable entry point.",
+                       "plugin_runtime")
+        if plugin_id in self._pipelines and self._pipelines[plugin_id] is not pipeline:
+            raise fail("PLUGIN_CONFLICT", "More than one workflow matches the plugin.", "plugin_runtime")
+        self._pipelines[plugin_id] = pipeline
+
+    def pipeline_for(self, plugin_id):
+        try:
+            return self._pipelines[plugin_id]
+        except KeyError:
+            raise fail("PLUGIN_PIPELINE_UNAVAILABLE", "The selected plugin has no complete workflow.",
+                       "plugin_runtime", details={"plugin_id": plugin_id}) from None
 
     def register(self, plugin: PluginSpec):
         if not isinstance(plugin, PluginSpec) or not plugin.extractions:
@@ -87,11 +105,21 @@ class PluginRegistry:
             if not plugins:
                 raise fail("PLUGIN_INVALID_CONTRACT", "Plugin package exports no profiles.", "plugin_runtime")
             previous = self._plugins.copy()
+            previous_pipelines = self._pipelines.copy()
             try:
                 for plugin in plugins:
                     self.register(plugin)
+                factory = getattr(module, "get_pipeline", None)
+                if factory is not None:
+                    if not callable(factory):
+                        raise fail("PLUGIN_INVALID_CONTRACT", "The workflow factory must be callable.",
+                                   "plugin_runtime")
+                    pipeline = factory()
+                    for plugin_id in {plugin.plugin_id for plugin in plugins}:
+                        self.register_pipeline(plugin_id, pipeline)
             except Exception:
                 self._plugins = previous
+                self._pipelines = previous_pipelines
                 raise
             return plugins
         except Exception as error:
@@ -120,12 +148,14 @@ class PluginRegistry:
                             entries.append(entry)
                             break
         previous = self._plugins.copy()
+        previous_pipelines = self._pipelines.copy()
         loaded = []
         try:
             for entry in entries:
                 loaded.extend(self.load_path(entry))
         except Exception:
             self._plugins = previous
+            self._pipelines = previous_pipelines
             raise
         return tuple(loaded)
 

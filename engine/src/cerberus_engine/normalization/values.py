@@ -51,6 +51,11 @@ def project_value(processor, row, observation, rule, source, entries):
         context["handling"] = "normalized"
         return None, quality, bases
     context["handling"] = "direct" if op in {"text", "code", "identifier", "boolean", "json", "integer", "native_control", "scalar_result_text", "compound_result_text"} else "normalized"
+    if (rule.table == 'control' and context.get('event_role') in {'request','response'}
+            and params.get('rpc_link_key') is not None):
+        if not override or not isinstance(params['rpc_link_key'],str) or not params['rpc_link_key']:
+            raise _problem('NORMALIZATION_RULE_MISSING','An RPC link needs a verified scoped definition.')
+        context['rpc_link_key']=params['rpc_link_key']
     if op in {"text", "identifier", "code"}:
         if isinstance(value, str):
             result = value
@@ -159,11 +164,21 @@ def project_value(processor, row, observation, rule, source, entries):
     elif op == "elapsed":
         if params.get("origin") not in {"boot", "flight", "log", "media"}:
             raise _problem("NORMALIZATION_TIME_BASIS_UNCONFIRMED", "The elapsed clock origin is not confirmed.")
-        result = elapsed_seconds(value, unit=params.get("source_unit"))
+        if params.get('source_unit') == 'calendar':
+            from .conversions import calendar_elapsed_seconds
+            result=calendar_elapsed_seconds(value,params.get('calendar_origin'))
+        else:
+            result = elapsed_seconds(value, unit=params.get("source_unit"),
+                                     allow_numeric_string=params.get("allow_numeric_string") is True)
         quality.update(unit="s", time_basis="relative")
         bases = [processor._basis(row, source, rule, params, override, kind="time", unit="s", time_basis="relative")]
-    elif op in {"time", "gnss_utc"}:
-        if op == "gnss_utc":
+    elif op in {"time", "gnss_utc", "media_end"}:
+        if op=='media_end':
+            lexical=params.get('start_calendar')
+            if isinstance(lexical,str):lexical=lexical.strip(' \t')
+            start=calendar_utc_seconds(lexical,timezone_name=params.get('timezone'))
+            result=start+elapsed_seconds(value,unit=params.get('source_unit'))
+        elif op == "gnss_utc":
             value = _json_value(value)
             if not isinstance(value, dict) or any(type(value.get(name)) is not int for name in
                     ("year", "month", "day", "hour", "minute", "second", "valid", "nano")):
@@ -187,7 +202,18 @@ def project_value(processor, row, observation, rule, source, entries):
         else:
             raise _problem("NORMALIZATION_TIME_BASIS_UNCONFIRMED", "The source epoch and clock relationship are not confirmed.")
         quality.update(unit="s", time_basis="UTC")
-        bases = [processor._basis(row, source, rule, params, override, kind="time", unit="s", time_basis="UTC")]
+        if op=='media_end':
+            start_entry=next((entry for entry in entries if entry['rule'].group==rule.group
+                              and entry['rule'].column=='media_start_utc_s'),None)
+            if start_entry is None:
+                raise _problem('NORMALIZATION_TIME_BASIS_UNCONFIRMED','A duration needs its own recording start clock.')
+            start_rule=start_entry['rule'];start_params=native(start_rule.parameters)
+            start_override=processor.context.select(row,start_entry['observation'],source)
+            basis_override=start_override or override
+            if basis_override:start_params.update(deepcopy(basis_override['parameters']))
+            bases=[processor._basis(row,source,start_rule,start_params,basis_override,kind='time',unit='s',time_basis='UTC')]
+        else:
+            bases = [processor._basis(row, source, rule, params, override, kind="time", unit="s", time_basis="UTC")]
     elif op == "coordinate":
         if context.get("gps_fix_valid") is False:
             raise _problem("NORMALIZATION_POSITION_UNAVAILABLE", "The source marks its GNSS coordinates as invalid.")

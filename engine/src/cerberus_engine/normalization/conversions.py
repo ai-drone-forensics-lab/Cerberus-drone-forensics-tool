@@ -31,6 +31,24 @@ _TIME_DIVISORS = {"s": Decimal(1), "ms": Decimal(1000), "us": Decimal(1000000), 
 _LENGTH_FACTORS = {"m": Decimal(1), "mm": Decimal("0.001"), "cm": Decimal("0.01"),
                    "dm": Decimal("0.1"), "ft": Decimal("0.3048")}
 _UTC = timezone.utc
+
+
+def calendar_elapsed_seconds(value, origin):
+    """Elapsed wall-clock seconds; never infer a timezone or a boot origin."""
+    if not isinstance(value,str) or not isinstance(origin,str):
+        raise ConversionError(_TIME,'A source-scoped log clock origin is required.')
+    def parse(token):
+        match=_CALENDAR.fullmatch(token)
+        if match is None or match['zone'] is not None:
+            raise ConversionError(_TIME,'A complete unzoned source clock is required.')
+        try:
+            return datetime.fromisoformat(token if match['date'] else '2000-01-01T'+token)
+        except ValueError:
+            raise ConversionError(_INVALID,'Invalid calendar clock.') from None
+    seconds=(parse(value)-parse(origin)).total_seconds()
+    if seconds<0:
+        raise ConversionError(_TIME,'A reverse clock must start another source segment.')
+    return seconds
 _UNIX = datetime(1970, 1, 1, tzinfo=_UTC)
 _PRECISION_TOLERANCE = Decimal("0.000001")
 
@@ -111,9 +129,9 @@ def epoch_seconds(raw, *, unit, epoch, gps_utc_offset=None):
         return _float(value / divisor + offset)
 
 
-def elapsed_seconds(raw, *, unit):
+def elapsed_seconds(raw, *, unit, allow_numeric_string=False):
     divisor = _time_unit(unit)
-    value = _decimal(raw)
+    value = _decimal(raw, allow_numeric_string=allow_numeric_string)
     if value < 0:
         raise ConversionError(_RANGE, "An elapsed duration cannot be negative.")
     with localcontext() as context:

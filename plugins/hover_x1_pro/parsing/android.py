@@ -153,9 +153,9 @@ SCHEMAS = {'FlightRealtimeLog': {'allterrain_effective_state': 'bool',
 
 STATE_PARENTS = {
     "CaptainInfo": (("", ("idle", "pre_takeoff", "taking_off", "flying_manual", "landing", "flying_traj", "fly_back")),),
-    "FlightRealtimeLog": (("captain_info", ("idle", "pre_takeoff", "flying_manual", "landing", "flying_traj", "fly_back")),),
-    "HeartBeatInfo": (("captain_info", ("idle", "flying_traj")),),
-    "RpcResponse": (("get_flight_status_response", ("idle", "pre_takeoff", "flying_traj")),),
+    "FlightRealtimeLog": (("captain_info", ("idle", "pre_takeoff", "taking_off", "flying_manual", "landing", "flying_traj", "fly_back")),),
+    "HeartBeatInfo": (("captain_info", ("idle", "pre_takeoff", "taking_off", "flying_manual", "landing", "flying_traj", "fly_back")),),
+    "RpcResponse": (("get_flight_status_response", ("idle", "pre_takeoff", "taking_off", "flying_manual", "landing", "flying_traj", "fly_back")),),
 }
 SUPPORTED_RPC = {
     "RpcRequest": {"set_time_utc_request", "start_recording_sync_request"},
@@ -382,6 +382,14 @@ def _warning_fields(fields, locator):
 
 def decode_log(record, context):
     text = _source_text(record)
+    from ..app_commands import app_command
+    app = app_command(text, record, _range)
+    if app is not None:
+        fields, structure = app
+        yield ReadRecord(tuple(fields), record.locator, record.source_sequence,
+                         record_kind='android_message', record_key=f'android-app-command-{record.source_sequence}',
+                         context={'structure':structure, 'record_role':'app_command'})
+        return
     clock = re.match(CLOCK, text)
     clock_field = () if clock is None else (_aux("__parsed.log.clock", clock.group(),
                                                _range(text, record.locator, clock.start(), clock.end())),)

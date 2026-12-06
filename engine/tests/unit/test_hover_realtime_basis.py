@@ -26,7 +26,7 @@ def producer(sample=False):
         return (prepare_realtime_sample if sample else prepare_realtime_clock)(blob, registered_sha256=digest)
 
 
-def mapped_rows(version="ZZ_IMG_H141A_V8.4.15", *, platform="ios", sample_count=1, positions=False):
+def mapped_rows(version="ZZ_IMG_H141A_V8.4.15", *, platform="ios", sample_count=1, positions=False, packet_timestamp=None):
     mapper = RecordMapper(map_record, run_id=uuid4(), mapping_version="hover-common-v2", parser_version="test")
     input_id, file_id = uuid4(), uuid4()
     execution = ParseExecution("hover.x1_pro." + platform + ".app_log", "1", "hover_x1_pro", "0.2.2", "hover-raw-v3",
@@ -51,7 +51,8 @@ def mapped_rows(version="ZZ_IMG_H141A_V8.4.15", *, platform="ios", sample_count=
     version_row = mapped("ios_message", "H130PBRpcResponse",
         (("H130PBRpcResponse.get_activate_state_response.sw_version", version),), 1)
     packet = mapped("realtime_packet", "H130PBFlightRealtimeLog",
-        (("H130PBFlightRealtimeLog.boot_timestamp", 165394),), 2)
+        (("H130PBFlightRealtimeLog.boot_timestamp", 165394),) +
+        ((("H130PBFlightRealtimeLog.timestamp", packet_timestamp),) if packet_timestamp is not None else ()), 2)
     samples = [mapped("realtime_sample", "H130PBFlightRealtimeLog", tuple(
         ("H130PBFlightRealtimeLog.realtime_info[0]." + key, value) for key, value in
         (("timestamp", 1791959235714), ("roll", 0.1), ("pitch", -0.2), ("yaw", 0.3), ("heading", 170.0),
@@ -64,6 +65,26 @@ def mapped_rows(version="ZZ_IMG_H141A_V8.4.15", *, platform="ios", sample_count=
 
 
 class HoverRealtimeBasisTests(unittest.TestCase):
+    def test_packet_wall_clock_is_bound_without_replacing_sample_time(self):
+        pairs = mapped_rows(packet_timestamp=1791959236999)
+        config = build_realtime_config(pairs, packet_definition=producer(), sample_definition=producer(True))
+        normalizer = Normalizer(rules_for, run_id=uuid4(), version="test", config=config)
+        for row, source in pairs:
+            normalizer.register_evidence(row, source)
+        normalizer.seal_evidence()
+        result = normalizer.normalize(pairs[1][0], source_ref=pairs[1][1])
+        utc = [r["values"]["sample_time_utc_s"] for r in result["normalization"]["records"] if "sample_time_utc_s" in r["values"]]
+        self.assertEqual(utc, [1791959236.999])
+        packet_bases = result["normalization"]["bases"]
+        boot_basis, = [b for b in packet_bases if b["time_basis"] == "relative"]
+        self.assertTrue(boot_basis["uncertainty"]["clock"]["id"].startswith("hover.packet-monotonic:"))
+        self.assertEqual(boot_basis["definition"]["source_definition"]["clock_scope"]["kind"], "observed_boot_interval")
+        wall_basis, = [b for b in packet_bases if b["time_basis"] == "UTC"]
+        self.assertIn("clock_scope", wall_basis["definition"]["source_definition"])
+        self.assertEqual(wall_basis["uncertainty"]["source_boot_interval"]["clock_id"], boot_basis["uncertainty"]["clock"]["id"])
+        sample = normalizer.normalize(pairs[2][0], source_ref=pairs[2][1])
+        self.assertEqual([r["values"]["sample_time_utc_s"] for r in sample["normalization"]["records"] if "sample_time_utc_s" in r["values"]], [1791959235.714])
+
     def test_gps_and_source_local_values_are_kept_in_separate_compatible_rows(self):
         from cerberus_engine.normalization.routing import CommonRecordRouter
         from plugins.hover_x1_pro.normalization.project_basis import build_hover_normalization_config

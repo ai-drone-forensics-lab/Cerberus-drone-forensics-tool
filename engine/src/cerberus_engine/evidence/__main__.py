@@ -10,6 +10,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from ..cases.session import CaseSession
+from ..detection.cli_profiles import add_profile_arguments, load_cli_profiles
 from .errors import error_detail
 from .intake import INPUT_KINDS, SOURCE_PLATFORMS, EvidenceInput, open_inputs, preflight_inputs, restore_input
 from .limits import ResourceLimitError
@@ -84,6 +85,8 @@ def main() -> int:
         parser.error("Provide source paths or an existing input ID with --restore or --recover.")
     if args.preflight and existing_input_id:
         parser.error("Preflight requires new source paths.")
+    if (args.available_profile or args.plugin or args.plugin_dir) and not args.detect:
+        parser.error("Parser profile options require --detect.")
 
     if args.prefix_budget_mib is not None:
         if not args.detect:

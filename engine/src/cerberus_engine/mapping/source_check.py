@@ -66,7 +66,7 @@ def verify_parsed_snapshot(row: dict, record: ParsedRecord, *, codec_limits=None
             try:
                 codec_used |= source.context.get("component") is not None
                 expected["value_encoding"], expected["value"] = encoded(source.value,
-                    value_type=source.data_type, source_field_ref=field_ref, locator=plain(source.locator),
+                    value_type=source.data_type, source_field_ref=field_ref, locator=expected["locator"],
                     component=source.context.get("component"), limits=limits, errors=native_errors)
                 codec_used |= expected["value_encoding"] == "component_object"
                 expected["presence"] = "explicit_null" if source.value_state == "null" else "present"

@@ -647,12 +647,13 @@ def load_ready_targets(path: Path, case_id: UUID, input_id: UUID) -> list[tuple[
                 **{name: detail[name] for name in ("decision_source", "decision_basis") if name in detail},
             }
             files = []
+            # A case timeline scan here repeats the whole audit history for every member.
             for member in db.execute(
                 """SELECT m.target_file_id, m.file_role, m.is_required, m.content_hash_snapshot,
                           f.file_entry_id, f.input_source_id, f.parent_file_id, f.entry_type, f.logical_path,
                           f.vfs_path_spec, f.access_state, f.hash_status, f.sha256, f.size_bytes,
                           (
-                              SELECT a.event_detail FROM audit_event AS a
+                              SELECT a.event_detail FROM audit_event AS a INDEXED BY ix_audit_event_file
                               WHERE a.file_entry_id = f.file_entry_id AND a.case_id = ?
                                 AND a.event_type = 'file_format_checked'
                                 AND json_extract(a.event_detail, '$.target_sha256') = f.sha256

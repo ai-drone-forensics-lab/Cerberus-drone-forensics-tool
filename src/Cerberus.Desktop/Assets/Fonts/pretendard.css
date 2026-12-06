@@ -1,0 +1,4 @@
+@font-face{font-family:Pretendard;src:url('../Fonts/Pretendard-Regular.otf') format('opentype');font-weight:400;font-display:swap}
+@font-face{font-family:Pretendard;src:url('../Fonts/Pretendard-Bold.otf') format('opentype');font-weight:700;font-display:swap}
+:root,body{--sans:Pretendard,sans-serif;--display:Pretendard,sans-serif;--mono:Pretendard,sans-serif}
+html body,body *{font-family:Pretendard,sans-serif!important}

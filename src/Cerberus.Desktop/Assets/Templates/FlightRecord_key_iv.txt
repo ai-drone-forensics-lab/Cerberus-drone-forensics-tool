@@ -1,0 +1,39 @@
+DJI FlightRecord 키/IV 입력 양식 (Android 또는 iOS별로 별도 작성)
+파일 이름을 원본 FlightRecord의 실제 파일 이름으로 바꾸세요. 파일 이름 뒤에는 설명을 붙이지 마세요.
+Key (hex): 뒤에는 64자리 16진수, Initial IV (hex): 뒤에는 32자리 16진수를 입력하세요.
+파일마다 필요한 기능 그룹의 키/IV를 입력하고, 사용하지 않는 그룹은 해당 블록 전체를 삭제하세요.
+여러 로그를 처리하려면 구분선 아래에 실제 파일 이름과 그룹 블록을 반복하세요.
+작성한 TXT를 해당 플랫폼의 키/IV 메모 선택 버튼으로 등록하세요.
+이 양식에는 실제 키나 IV가 들어 있지 않습니다.
+
+FlightRecord_YYYY-MM-DD_EXAMPLE.txt
+
+[BASE]
+Key (hex):
+Initial IV (hex):
+
+[BATTERY]
+Key (hex):
+Initial IV (hex):
+
+[DJI_FLY_CUSTOM]
+Key (hex):
+Initial IV (hex):
+
+[CAMERA]
+Key (hex):
+Initial IV (hex):
+
+[GIMBAL]
+Key (hex):
+Initial IV (hex):
+
+[RC]
+Key (hex):
+Initial IV (hex):
+
+[AIR_LINK]
+Key (hex):
+Initial IV (hex):
+
+========================================

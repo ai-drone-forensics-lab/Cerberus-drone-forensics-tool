@@ -1,0 +1,40 @@
+<UserControl x:Class="Cerberus.Desktop.Controls.TimelineTimePicker"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ x:Name="Picker" FontFamily="{StaticResource BodyFont}" Foreground="#405866">
+ <UserControl.Resources>
+  <Style x:Key="PickerAction" TargetType="Button" BasedOn="{StaticResource GlassAction}">
+   <Setter Property="FontSize" Value="11"/><Setter Property="Padding" Value="9,6"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="Surface" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+    <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".8"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#8BA6B9"/></Trigger></ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="TimePart" TargetType="ComboBox" BasedOn="{StaticResource GlassSelect}">
+   <Setter Property="FontSize" Value="13"/><Setter Property="Height" Value="32"/><Setter Property="MinWidth" Value="58"/><Setter Property="Padding" Value="7,4"/><Setter Property="MaxDropDownHeight" Value="180"/>
+   <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ComboBoxItem" BasedOn="{StaticResource GlassOption}"><Setter Property="FontSize" Value="12"/></Style></Setter.Value></Setter>
+  </Style>
+ </UserControl.Resources>
+ <Grid>
+  <Button x:Name="Launch" Style="{StaticResource PickerAction}" Click="OpenPicker" Height="34" Padding="10,6" Background="#60FFFFFF" BorderBrush="#6FBDCAD4" AutomationProperties.Name="{Binding PickerTitle, ElementName=Picker}">
+   <Grid MinWidth="88"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/></Grid.ColumnDefinitions>
+    <TextBlock x:Name="Display" VerticalAlignment="Center" FontSize="11"/>
+    <Viewbox Grid.Column="1" Width="14" Height="14"><Canvas Width="20" Height="20"><Ellipse Width="17" Height="17" Canvas.Left="1.5" Canvas.Top="1.5" Stroke="#8094A3" StrokeThickness="1.5"/><Path Data="M10 5V10L13 12" Stroke="#8094A3" StrokeThickness="1.5" StrokeLineJoin="Round"/></Canvas></Viewbox>
+   </Grid>
+  </Button>
+  <Popup x:Name="TimePopup" Placement="Bottom" PlacementTarget="{Binding ElementName=Launch}" VerticalOffset="7" AllowsTransparency="True" StaysOpen="False" Opened="PopupOpened">
+   <Border Width="230" CornerRadius="12" BorderBrush="#EEFFFFFF" BorderThickness="1" Padding="12" PreviewKeyDown="PopupKeyDown" KeyboardNavigation.TabNavigation="Cycle">
+    <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#FAF8FBFD"/><GradientStop Color="#F8ECF2F6" Offset="1"/></LinearGradientBrush></Border.Background>
+    <StackPanel>
+     <DockPanel Margin="0,0,0,10"><TextBlock DockPanel.Dock="Right" Text="{DynamicResource Ui.e24f69b9d8c571057d63b52de5956ec32369407c0923176fa1ed5df65cbed854}" FontSize="10" Foreground="#8293A1" VerticalAlignment="Center"/><TextBlock Text="{Binding PickerTitle, ElementName=Picker}" FontWeight="SemiBold" FontSize="12"/></DockPanel>
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="7"/><ColumnDefinition/><ColumnDefinition Width="7"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <StackPanel><TextBlock Text="{DynamicResource Ui.bfa42cf6a12e912330383a28e28d31dbf769281307df1f2ea3b22541c5c71697}" HorizontalAlignment="Center" Foreground="#8293A1" FontSize="10" Margin="0,0,0,5"/><ComboBox x:Name="Hour" Style="{StaticResource TimePart}" AutomationProperties.Name="{DynamicResource Ui.bc0d7176475d1c66e76dab9c172d830b559652729104afe8a15bcba3adb7134d}"/></StackPanel>
+      <StackPanel Grid.Column="2"><TextBlock Text="{DynamicResource Ui.ca4a187881dbf529d05eb168ececcc3eaea6a98a08fa96011760842aea4c04d3}" HorizontalAlignment="Center" Foreground="#8293A1" FontSize="10" Margin="0,0,0,5"/><ComboBox x:Name="Minute" Style="{StaticResource TimePart}" AutomationProperties.Name="{DynamicResource Ui.65128cd8572e80567762d4351392db482318dcf8fc45e66374e3ab9cd2db14a7}"/></StackPanel>
+      <StackPanel Grid.Column="4"><TextBlock Text="{DynamicResource Ui.1fd639e1ec96a7eafc7f497ce250b3f07469307c74d3ec8633a7363681df4937}" HorizontalAlignment="Center" Foreground="#8293A1" FontSize="10" Margin="0,0,0,5"/><ComboBox x:Name="Second" Style="{StaticResource TimePart}" AutomationProperties.Name="{DynamicResource Ui.e5f4919b7df5dfb6d0387a1cad96b84f38da8cab84c1ac8b885f69dd9e220201}"/></StackPanel>
+     </Grid>
+     <Border Height="1" Background="#236D8494" Margin="0,11,0,8"/>
+     <DockPanel><Button x:Name="Confirm" DockPanel.Dock="Right" Style="{StaticResource PickerAction}" Content="{DynamicResource Ui.965f75152f95ee6b0726528a60553e4a1aa152330e8f0cbe811911b486d04dff}" Click="ConfirmSelection" Background="#435968" Foreground="#FAFCFD" BorderBrush="#435968"/><Button x:Name="Cancel" Style="{StaticResource PickerAction}" Content="{DynamicResource Ui.be876433993ab7ba221512b5703b32060626f390aa50d7ed464a847a34539a6c}" Click="CancelSelection" Background="Transparent" BorderBrush="Transparent" HorizontalAlignment="Left"/></DockPanel>
+    </StackPanel>
+   </Border>
+  </Popup>
+ </Grid>
+</UserControl>

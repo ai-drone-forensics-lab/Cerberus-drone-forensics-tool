@@ -1,0 +1,52 @@
+@font-face{font-family:Body;src:url('../Fonts/KimjungchulMyungjo-Regular.otf')}@font-face{font-family:Body;src:url('../Fonts/KimjungchulMyungjo-Bold.otf');font-weight:700}*{box-sizing:border-box}html,body{margin:0;background:transparent;color:#455362;font:12px Body;--sans:Body;overflow:hidden}button{font:inherit;cursor:pointer}button:focus-visible{outline:2px solid #586f7f;outline-offset:2px}.overview-section-head{display:none!important}dl,dd{margin:0}.record-gallery{margin:0!important}.record-map .maplibregl-ctrl-attrib{font:9px Arial;background:#ffffffb0}dialog{width:min(780px,95vw);height:465px;border:1px solid #fff;border-radius:20px;padding:0;background:#e4eef2;color:#405866;overflow:hidden}dialog::backdrop{background:#273c4840;backdrop-filter:blur(8px)}.detail-map{position:absolute;inset:0}.detail-summary{position:absolute;bottom:0;left:0;right:0;padding:20px;background:#e7f0f2dd;backdrop-filter:blur(16px)}.detail-close{position:absolute;right:15px;top:15px;z-index:3;border:1px solid #fff;border-radius:50%;background:#ffffffc0;width:30px;height:30px}.detail-title{position:absolute;left:20px;top:18px;background:#ffffffbd;border-radius:20px;padding:7px 12px}.detail-note{font-size:10px;color:#60757e}/* Map-backed cards share one coordinate space with their flight paths. */
+.record-gallery{margin-top:2px;min-width:0}
+.record-gallery>.overview-section-head{padding:2px 2px 0;align-items:center}
+.record-wheel-hint{font-size:12px!important;color:#87949e!important}
+.record-carousel{height:458px;position:relative;perspective:1100px;overflow:hidden;isolation:isolate;outline-offset:-4px;touch-action:pan-y;cursor:grab;user-select:none}
+.record-carousel:active{cursor:grabbing}
+.record-carousel::before{content:'';position:absolute;inset:65% 17% 0;background:radial-gradient(ellipse,#8babb52b,transparent 68%);filter:blur(18px);pointer-events:none}
+.flight-record-card{position:absolute;left:50%;top:25px;width:280px;height:400px;isolation:isolate;border-radius:23px;overflow:hidden;clip-path:inset(0 round 23px);border:1px solid #ffffffbd;background:#dbe7e9;box-shadow:0 20px 30px -22px #314a6366,0 2px 8px #2c465315;transform:translateX(calc(-50% + var(--card-x,0px))) translateY(var(--card-y,0px)) rotateY(var(--card-turn,0deg)) scale(var(--card-scale,1));transform-origin:center;transition:transform .52s cubic-bezier(.22,.8,.2,1),opacity .35s,box-shadow .35s;will-change:transform;opacity:.96}
+.flight-record-card[data-active=true]{opacity:1;box-shadow:0 24px 42px -22px #314a636b,0 2px 8px #2c46531a}
+.flight-record-card[data-visible=false]{opacity:0;pointer-events:none}
+.record-map{position:absolute;inset:0;z-index:-2;pointer-events:none}
+.record-map canvas,.record-detail-map canvas{outline:none}
+.record-map-status{position:absolute;left:0;right:0;top:29%;z-index:2;text-align:center;font-size:12px;color:#69818a}
+.record-image-heading{position:absolute;top:15px;left:16px;right:16px;display:flex;align-items:center;justify-content:space-between;gap:8px;z-index:2;color:#4b626b}
+.record-image-heading time{font-size:12px;background:#ffffff7a;padding:5px 9px;border:1px solid #ffffff9c;border-radius:20px;backdrop-filter:blur(8px);font-variant-numeric:tabular-nums}
+.record-image-heading>span{font:400 11px var(--sans);letter-spacing:.06em;color:#6f858e;padding-right:3px}
+.record-visual-open{position:absolute;inset:46px 0 150px;width:100%;padding:0;border:0;background:transparent!important;cursor:zoom-in}
+.record-expand{position:absolute;top:6px;right:17px;display:grid;place-items:center;width:25px;height:25px;border-radius:50%;background:#ffffff70;border:1px solid #ffffff9c;color:#516871;opacity:0;transition:opacity .2s;backdrop-filter:blur(8px)}
+.record-visual-open:hover .record-expand,.record-visual-open:focus-visible .record-expand{opacity:1}
+.record-card-glass{position:absolute;left:0;right:0;bottom:0;padding:34px 20px 17px;isolation:isolate;color:#263f4a;border-radius:0 0 23px 23px}
+.record-card-glass::before,.record-detail-glass::before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(180deg,#eaf2f300 0%,#e7f0f278 24%,#e4eef2ce 67%,#e3eff1ed 100%);backdrop-filter:blur(16px) saturate(1.08);-webkit-backdrop-filter:blur(16px) saturate(1.08);mask-image:linear-gradient(180deg,transparent,#000 31%);-webkit-mask-image:linear-gradient(180deg,transparent,#000 31%)}
+.record-card-glass h3{font:700 17px/1.4 var(--sans);color:#2b414d;margin:0 0 4px;letter-spacing:-.02em}
+.record-time-range{font:400 12px/1.5 var(--sans);font-variant-numeric:tabular-nums;color:#60757e;display:block;margin-bottom:15px}
+.record-card-metrics{display:grid;grid-template-columns:1.22fr 1fr 1fr;gap:8px;margin:0 0 15px}
+.record-card-metrics>div{display:grid;gap:5px}
+.record-card-metrics dt{font-size:11px;color:#758992;white-space:nowrap}
+.record-card-metrics dd{margin:0;font:700 12px/1.4 var(--sans);color:#3b5360;white-space:nowrap;font-variant-numeric:tabular-nums}
+.record-card-open{width:100%;height:31px;border:1px solid #ffffffc9;border-radius:20px;background:#ffffffb3;color:#3e5662!important;font-size:11px!important;font-weight:700;transition:background .2s}
+.record-card-open:hover{background:#fff}
+.record-card-select{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;background:transparent!important;cursor:pointer;z-index:5;border-radius:23px}
+.flight-record-card[data-active=true]>.record-card-select{display:none}
+.record-carousel-footer{min-height:34px;display:flex;justify-content:center;align-items:center;padding:0 8px 2px;margin-top:-2px;gap:12px}
+.record-carousel-controls{width:280px;display:grid;grid-template-columns:29px 1fr 29px;align-items:center;justify-items:center;gap:0}
+.record-carousel-controls>button{display:grid;place-items:center;width:29px;height:29px;border:1px solid #fff;border-radius:50%;background:#ffffff82;color:#647783;box-shadow:0 2px 7px #344c6110;padding:0}
+.record-carousel-controls>button:first-child svg{transform:rotate(180deg)}
+.record-carousel-controls>button:hover:not(:disabled){background:#fff;color:#243f50}
+.record-carousel-controls>button:disabled{opacity:.35;cursor:default}
+.record-carousel-dots{display:flex;align-items:center;justify-content:center;gap:2px}
+.record-carousel-dots>button{width:18px;height:24px;min-width:18px;padding:0;border:0;background:transparent;position:relative}
+.record-carousel-dots>button::after{content:'';position:absolute;left:50%;top:50%;width:5px;height:5px;border-radius:8px;background:#bcc9d0;transform:translate(-50%,-50%);transition:width .2s,background .2s}
+.record-carousel-dots>button[aria-current=true]::after{width:18px;background:#586f7f}
+.record-carousel-position{font:400 12px var(--sans);font-variant-numeric:tabular-nums;letter-spacing:.06em;color:#8797a3;justify-self:end}
+.gallery-attribution{position:absolute;right:8px;bottom:8px;z-index:10;font:11px Pretendard,Arial,sans-serif;color:#607b8c;max-width:calc(100% - 16px)}
+.gallery-attribution summary{display:grid;place-items:center;list-style:none;width:26px;height:26px;margin-left:auto;border:1px solid #ffffffd0;border-radius:50%;background:#f6fafbd9;cursor:pointer;font:700 13px Georgia,serif}
+.gallery-attribution summary::-webkit-details-marker{display:none}
+.gallery-attribution[open]{background:#f7fafbf0;border:1px solid white;border-radius:10px;padding:12px 46px 12px 14px;box-shadow:0 4px 18px #415b6c0c}
+.gallery-attribution[open] summary{position:absolute;right:6px;bottom:6px}
+.gallery-attribution div{line-height:1.8}
+.gallery-attribution a{color:inherit;text-underline-offset:2px}
+.gallery-attribution summary:focus-visible{outline:2px solid #58768c;outline-offset:2px}
+
+.record-gallery{visibility:hidden}
