@@ -45,21 +45,26 @@ reading says what the item rests on, as event.meaning does:
 
 Linked pairs. A linked pair with a clock offset (step 3) puts the UTC items of the device session into the flow of
 the aircraft session as well, at their time plus the offset: placed_by link_offset, link_id the link, shift_s the
-offset. The offset is a median of boundary differences or the best shift of two tracks, and its error is not
-measured, so time_error_s is NULL for such an item and an order between it and an item of the aircraft that the
-error could turn is not established. An item on its own clock has shift_s 0 and time_error_s 0. A pair without an
-offset, a pending pair and an unlinked one share no flow, and the device session's own flow holds its own items only.
+offset. The offset is a median of boundary differences or the best shift of two tracks. time_error_s of such an item
+is the error of the measured relation of the two clocks (links.ClockRelation, issue #196) where that relation is
+measured, its shift is the offset, the item lies on the device clock it holds for and no further than STATE_GAP_S
+outside the times it was measured over; else it is NULL. An order between a placed item and an item of the aircraft
+is established only where the two lie further apart than time_error_s, and not at all where it is NULL. An item on
+its own clock has shift_s 0 and time_error_s 0. A pair without an offset, a pending pair and an unlinked one share no
+flow, and the device session's own flow holds its own items only.
 """
 
 from dataclasses import dataclass
 
-from .events import CAPTURE, CONFIRMED, INPUT, STATE, UNKNOWN, WARNING, Event, WarningInterval
-from .links import LINKED, Link, distance_m
-from .records import UTC, Rec, order_key
+from .events import CAPTURE, CONFIRMED, INPUT, STATE, STATE_GAP_S, UNKNOWN, WARNING, Event, WarningInterval
+from .links import LINKED, MEASURED, Link, distance_m
+from .records import UTC, Rec, line_key, order_key
 from .sessions import Session
 from .track import Track, height_origin
 
-RULE_VERSION = "0.2.0"       # 0.2.0: detail of a state and of a control input stretch (#171)
+# 0.3.0: time_error_s of an item placed by a link, from the measured clock relation (#196); 0.2.0: detail of a
+# state and of a control input stretch (#171)
+RULE_VERSION = "0.3.0"
 EVENT, WARNING_INTERVAL, TRACK_SEGMENT, BOUNDARY = "event", "warning_interval", "track_segment", "boundary"
 KIND_ORDER = (BOUNDARY, TRACK_SEGMENT, EVENT, WARNING_INTERVAL)     # the order of items that start at one time
 REFERENCE = "reference"
@@ -90,7 +95,18 @@ class FlowItem:
 
     @property
     def time_error_s(self) -> float | None:
-        return 0.0 if self.link is None else None
+        """The error of the item's time on the timeline of the flow: none on its own clock; for an item placed by a
+        link, that of the measured clock relation where it holds for the item (see Linked pairs above)."""
+        if self.link is None:
+            return 0.0
+        relation = self.link.relation
+        if (relation is None or relation.status != MEASURED or relation.shift_s != self.shift_s
+                or line_key(self.rec) != relation.device):
+            return None
+        low, high = relation.device_span
+        if self.from_at - self.shift_s < low - STATE_GAP_S or self.to_at - self.shift_s > high + STATE_GAP_S:
+            return None
+        return relation.error_s
 
     @property
     def clock(self) -> str | None:

@@ -24,8 +24,8 @@ from .errors import AnalysisError
 from .position import NOT_OWN_POSITION
 
 # 3: relative clock columns, 4: code meanings and warning intervals, 5: conditions, 6: state intervals and flows,
-# 7: common observations, 8: assessments
-ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5, 6, 7, 8)
+# 7: common observations, 8: assessments, 9: clock relations and evidence of a linked session
+ANALYSIS_SCHEMA_VERSIONS = (2, 3, 4, 5, 6, 7, 8, 9)
 EVIDENCE_SCHEMA_VERSIONS = (1,)
 ROW_KEYS = {"norm_record": "record_id", "identity": "identity_id", "event": "event_id", "action": "action_id",
             "flight_session": "session_id", "session_link": "link_id", "time_basis": "basis_id",
@@ -113,6 +113,10 @@ class Tracer:
         for side in ("aircraft", "device"):
             roles += [(f"{side}_clock_sample", record_id)
                       for record_id in (relation.get(side) or {}).get("records") or []]
+        # the record pairs the measured relation of the two clocks rests on (issue #196)
+        measured = _json(found.get("clock_relation")) or {}
+        roles += [(f"clock_{role}", record_id) for pair in measured.get("records") or []
+                  for role, record_id in zip(("aircraft", "device"), pair)]
         missing = []
         matched = _json(found["matched"]) or {}
         position = matched.get("position") or (_json(found["mismatched"]) or {}).get("position")
