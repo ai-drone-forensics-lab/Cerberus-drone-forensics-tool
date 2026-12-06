@@ -51,8 +51,12 @@ DAFT는 드론 기체와 모바일 앱의 아티팩트를 분석하고, 비행 �
 
 ### 2. 설치 파일 실행
 
-1. Installer를 다운로드하여 실행한다.
+1. 릴리스의 **Assets**에서 `DAFT-<버전>-windows-x64-setup.exe`를 다운로드하여 실행한다. `Source code` ZIP은 실행용 설치 파일이 아니다.
 2. 안내에 따라 설치를 완료한 뒤 **DAFT**를 실행한다.
+
+Windows 10 2004 이상(x64)을 지원한다. 설치 파일에는 .NET과 Python 분석 환경이 포함되며, WebView2가 없으면 함께 설치한다. 사용자가 .NET SDK나 Python을 별도로 설치할 필요는 없다. 설치 파일이 첨부된 릴리스부터 이 방식으로 사용할 수 있다.
+
+개발자의 설치 파일 빌드·검증·릴리스 절차는 [Windows installer](docs/windows-installer.md)를 참조한다.
 
 ### 3. 증거 등록 및 분석
 
