@@ -51,8 +51,15 @@ DAFT is a drone forensics tool that analyzes artifacts from drone aircraft and m
 
 ### 2. Run the installer
 
-1. Download and run the installer.
-2. Follow the prompts to complete the installation, then launch **CERBERUS**.
+1. Download `DAFT-<version>-windows-x64-setup.exe` from the release **Assets** and run it. The source ZIP is not an installer.
+2. Follow the prompts to complete the installation, then launch **DAFT**.
+
+Requires Windows 10 version 2004 or later on x64 hardware. The installer includes
+.NET and the Python analysis environment and installs WebView2 if absent. No
+separate .NET SDK or Python installation is required. This applies to releases
+that have an attached setup EXE.
+
+See [Windows installer](docs/windows-installer.md) for build, validation and release instructions.
 
 ### 3. Register evidence and run the analysis
 

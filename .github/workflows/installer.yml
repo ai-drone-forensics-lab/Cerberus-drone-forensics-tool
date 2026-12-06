@@ -1,0 +1,52 @@
+name: Windows installer
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Installer version (for example 0.1.0)'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.32'
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --version=6.7.4 --yes --no-progress
+      - name: Build and test desktop
+        shell: pwsh
+        run: |
+          dotnet build Cerberus.slnx -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/desktop/Cerberus.Desktop.Smoke -c Release --no-build -- --verify-report-export
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build installer
+        shell: pwsh
+        env:
+          INSTALLER_VERSION: ${{ inputs.version }}
+        run: ./eng/build-installer.ps1 -Version $env:INSTALLER_VERSION -Iscc 'C:/Program Files (x86)/Inno Setup 6/ISCC.exe'
+      - name: Test installed package
+        shell: pwsh
+        run: |
+          $setups = @(Get-ChildItem .local/installer -Recurse -Filter '*-setup.exe')
+          if ($setups.Count -ne 1) { throw 'Expected one installer.' }
+          $setup = $setups[0].FullName
+          ./eng/installer/test-install.ps1 -Installer $setup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DAFT-${{ inputs.version }}-windows-x64-installer
+          path: |
+            .local/installer/**/output/*-setup.exe
+            .local/installer/**/output/SHA256SUMS.txt
+          if-no-files-found: error
