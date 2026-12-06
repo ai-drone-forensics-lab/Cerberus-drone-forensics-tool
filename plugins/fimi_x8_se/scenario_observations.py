@@ -11,7 +11,7 @@ from .loading.reviewed_semantics import source_interpretation
 from .loading.semantics import reference_interpretation
 
 
-VERSION = "fimi.scenario-observations.v2"
+VERSION = "fimi.scenario-observations.v4"
 _PROFILES = frozenset(
     f"fimi.x8_se_2022_v2.{platform}.{profile}"
     for platform in ("android", "ios")
@@ -197,10 +197,17 @@ def summarize_recording(recording):
 def collect_observations(rows, *, box_clocks=None):
     """Keep each original file separately so duplicate acquisitions cannot inflate counts."""
     from .scenario_box import PROFILE, finish_box, observe_box
+    from .loading.settings_metadata import settings_snapshot
     recordings = {}
     aircraft = {}
     excluded = []
+    settings = []
     for row in rows:
+        if row.get('profile_revision') == '1' and row['parsed_snapshot'].get('parse_status') in ('ok', 'partial'):
+            snapshot = settings_snapshot(row)
+            if snapshot is not None:
+                settings.append({**snapshot, 'ref': _ref(row), 'source': row['record_ref']['source'],
+                                 'parse_status': row['parsed_snapshot']['parse_status']})
         if row.get("profile_id") not in _PROFILES | {PROFILE} or row.get("profile_revision") != "1":
             continue
         if row["parsed_snapshot"].get("parse_status") != "ok":
@@ -263,7 +270,8 @@ def collect_observations(rows, *, box_clocks=None):
         if kind:
             recording["_samples"].setdefault(kind, []).append(sample)
     return {"schema_version": VERSION, "recordings": [summarize_recording(r) for r in recordings.values()],
-            "aircraft_recordings": [finish_box(r) for r in aircraft.values()], "excluded_records": excluded}
+            "aircraft_recordings": [finish_box(r) for r in aircraft.values()], "excluded_records": excluded,
+            "settings_snapshots": settings}
 
 
 def write_observations(normalized_path, destination, *, expected_sha256=None, common_database=None):

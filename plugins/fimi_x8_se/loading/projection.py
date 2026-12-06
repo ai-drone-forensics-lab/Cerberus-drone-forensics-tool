@@ -38,6 +38,9 @@ _DIRECT = {
     "aircraft_sn": ("aircraft", "serial_number"),
     "app_id": ("app_info", "app_id"),
     "account_email": ("app_info", "account_email"),
+    "app_version": ("app_info", "app_version"),
+    "device_model": ("device", "model"),
+    "device_platform": ("device", "platform"),
     "raw_position_status": ("time_position", "position_status"),
     "raw_satellite_count": ("time_position", "satellite_count"),
 }

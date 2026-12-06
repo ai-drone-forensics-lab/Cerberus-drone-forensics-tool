@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 
 from .scenario_observations import _fields, _intervals, _meaning, _number, _ref, summarize_recording
+from .loading.raw_observations import AXES, KEY as RAW_KEY, box_raw_observation
 
 
 PROFILE = "fimi.x8_se_2022_v2.aircraft.blackbox"
@@ -81,6 +82,7 @@ def observe_box(recordings, row, clocks):
         "recording_label": None, "clock_details": proofs, "_samples": {}, "metrics": {},
         "clock_status_counts": Counter(),
         "imu": {"samples": 0, "complete_dual_samples": 0, "dual_norm_over_5g_samples": 0},
+        "raw_control_samples": [],
     })
     layout = ref["structure"].get("record_structure")
     recording["record_counts"][layout] += 1
@@ -93,12 +95,16 @@ def observe_box(recordings, row, clocks):
     recording["clock_status_counts"][clock_status] += 1
     sample = {"elapsed_s": boot, "utc_s": utc, "clock_basis": clock,
               "clock_status": clock_status, "ref": _ref(row), "values": {}}
+    raw = box_raw_observation(row, lambda f: {**_ref(row), "field_path": f["field_path"],
+                                             "field_locator": f["locator"]})
     if layout == NAV:
         sample["values"] = {"latitude": fields.get("lat"), "longitude": fields.get("lon"),
                             "homeDistance": fields.get("home_dist"), "mode": fields.get("task_mode"),
                             "phase": fields.get("flight_phase"), "ai_vision_on": fields.get("ai_vision_on"),
                             "trk_status": fields.get("trk_status"), "in_air": fields.get("in_air"),
                             "numsv": fields.get("numsv"), "batt_pct": fields.get("batt_pct")}
+        if raw is not None:
+            sample[RAW_KEY] = raw
         for field, common in (("mode", "flight_mode"), ("phase", "flight_state")):
             meaning = _meaning(row, common)
             sample[field+"_label"] = meaning.get("label") if meaning else None
@@ -107,6 +113,11 @@ def observe_box(recordings, row, clocks):
         for name in ("home_dist", "batt_pct", "numsv"):
             _range(recording["metrics"], name, sample, fields.get(name))
     elif layout == ATTITUDE:
+        if raw is not None:
+            recording["raw_control_samples"].append({
+                **{k: sample[k] for k in ("elapsed_s", "utc_s", "clock_basis", "clock_status", "ref")},
+                RAW_KEY: raw,
+            })
         for name in ("roll", "pitch", "rel_alt", "rc_signal"):
             _range(recording["metrics"], name, sample, fields.get(name))
     elif layout == IMU:
@@ -132,6 +143,15 @@ def finish_box(recording):
          "ai_vision_on": s["values"].get("ai_vision_on"), "trk_status": s["values"].get("trk_status")}
         for s in nav
     ]
+    for tracking, sample in zip(recording["tracking_samples"], nav):
+        if RAW_KEY in sample:
+            tracking[RAW_KEY] = sample.pop(RAW_KEY)
+    recording["raw_control_summary"] = {
+        "scope": "file", "classification": "exact_numeric_zero_only", "calibration_status": "unconfirmed",
+        "axes": {axis: dict(Counter(s[RAW_KEY]["axes"][axis]["numeric_state"]
+                                    for s in recording["raw_control_samples"])) for axis in AXES},
+        "limit": "No NAV/RC nearest-time join, hardware neutral band, physical direction or actor inference.",
+    }
     recording["raw_tracking_intervals"] = {
         field: _intervals(nav, field) for field in ("ai_vision_on", "trk_status", "in_air")
     }

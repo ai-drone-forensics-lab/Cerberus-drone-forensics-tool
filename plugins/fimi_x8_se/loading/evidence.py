@@ -176,7 +176,8 @@ def _apply_session_link(row, evidence, input_id, file_id):
     excluded = proof.get("excluded_leading_cache_count")
     scope = ref["structure"].get("app_evidence_scope")
     if (str(session_uuid) != session_id.lower() or platform not in ("android", "ios")
-            or kind not in ("fc", "relay", "setting") or not isinstance(scope, str) or not scope.strip()
+            or kind not in (("fc", "relay", "setting", "ar1002") if platform == "ios" else ("fc", "relay", "setting"))
+            or not isinstance(scope, str) or not scope.strip()
             or proof.get("rule") != "fimi.playback_relay_ordered_0E05"
             or proof.get("source_input_ref") != str(input_id)
             or "native_session_id" not in proof or proof["native_session_id"] != ref["session_id"]

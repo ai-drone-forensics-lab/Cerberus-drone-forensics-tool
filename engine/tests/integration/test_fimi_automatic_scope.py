@@ -155,7 +155,8 @@ class AutomaticScopeTests(unittest.TestCase):
                 self.assertEqual(len(axes['definitions']), 4)
                 for definition in axes['definitions'].values():
                     self.assertEqual(definition['unit'], 'raw')
-                    self.assertIsNone(definition['neutral_band'])
+                    self.assertEqual(definition['neutral_band'], [512, 512])
+                    self.assertEqual((definition['minimum'], definition['maximum']), (0, 1023))
                     self.assertIsNone(definition['direction'])
                 mode_quality, = db.execute('SELECT quality_json FROM behavior WHERE flight_mode IS NOT NULL').fetchone()
                 meaning = json.loads(mode_quality)['flight_mode']['context']['code_meaning']

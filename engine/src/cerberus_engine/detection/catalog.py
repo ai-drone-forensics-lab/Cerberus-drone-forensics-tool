@@ -79,7 +79,7 @@ _PLATFORM_HINTS = {
                      "NEO01 NEO02 NEO03 NEO04 MAV01 MAV02 MAV03 MAV04 MAV05 FIM01 FIM08"),
         ("android", "HOV07 HOV08 HOV13 POT03 POT04 POT05 POT06 POT07 POT09 FLY02 FLY04 FLY05 FLY06 FLY09 FLY10 "
                     "FIM02 FIM04 FIM06 FIM09 FIM19"),
-        ("ios", "HOV09 HOV10 HOV11 POT08 POT10 POT11 POT12 POT13 POT14 FLY03 FLY07 FIM03 FIM05 FIM07 FIM10 FIM11"),
+        ("ios", "HOV09 HOV10 HOV11 POT08 POT10 POT11 POT12 POT13 POT14 FLY03 FLY07 FIM03 FIM05 FIM07 FIM10 FIM11 FIM20"),
     )
     for key in keys.split()
 }
@@ -3954,6 +3954,18 @@ def probe_account(stream: BinaryIO, _path: Path) -> FormatProbe:
     entries = [entry for entry in root if entry.tag == "string" and entry.get("name") and entry.text]
     if root.tag != "map" or not entries:
         return FormatProbe(None, None, "unknown", "No named Android preference strings were found.")
+    try:
+        from plugins.fimi_x8_se.parsing.account_crypto import inspect_accounts, FORMAT
+        verified = inspect_accounts(root)
+    except ImportError:
+        pass
+    except (ValueError, UnicodeError, RecursionError):
+        pass
+    else:
+        return FormatProbe("xml", FORMAT, "identified", "Known account key hashes and all value HMACs verify.",
+                           details={"representation": "secure_preferences", "condition_structure_match": True,
+                                    "verified_entries": verified['verified_entries'],
+                                    "integrity_scope": verified['integrity_scope']})
     return FormatProbe("xml", None, "pending", "Named preferences were found. Account entry mapping is unverified.",
                        details={"named_string_entries": len(entries), "representation": "preferences_xml",
                                 "condition_structure_match": True})
@@ -3989,6 +4001,18 @@ def probe_account_plist(stream: BinaryIO, _path: Path) -> FormatProbe:
     if not matched:
         return FormatProbe("plist", None, "unknown", "No expected property list key has a supported type.", details=details)
     return FormatProbe("plist", None, "identified", "An expected property list key and value type match.", details=details)
+
+
+def probe_fimi_backup_info(stream: BinaryIO, _path: Path) -> FormatProbe:
+    try:
+        from plugins.fimi_x8_se.parsing.app_metadata import backup_fields, BACKUP_FORMAT, MAX_METADATA_BYTES
+        values = backup_fields(stream.read(MAX_METADATA_BYTES + 1))
+    except ImportError:
+        return FormatProbe('plist', None, 'pending', 'The FIMI backup metadata decoder is unavailable.')
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return FormatProbe(None, None, 'unknown', 'No supported FIMI backup metadata was found.')
+    return FormatProbe('plist', BACKUP_FORMAT, 'identified', 'Backup device and FIMI app metadata match.',
+                       details={'condition_structure_match': True, 'app_id': values['app_id']})
 
 
 def probe_additional_log(stream: BinaryIO, _path: Path) -> FormatProbe:
@@ -4072,6 +4096,24 @@ def _app_scope(
                        details=details)
 
     return check
+
+
+def _fimi_account_context(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
+    if probe.version != 'secure-preferences-aes128-hmac256-v1':
+        return probe
+    if (context.input_source_metadata.get('input_role') != 'android'
+            or context.inventory.processing.get('external_processing') or context.original_links):
+        return replace(probe, status='pending', basis='Verified account parsing requires the registered Android original.',
+                       details={**probe.details, 'hold_kind': 'missing_acquisition_context'})
+    return _app_scope('android', 'shared_prefs/spstoremanager.xml', structure_requires_package=True)(context, probe)
+
+
+def _fimi_backup_context(context: DetectionContext, probe: FormatProbe) -> FormatProbe:
+    if (context.input_source_metadata.get('input_role') != 'ios'
+            or context.inventory.processing.get('external_processing') or context.original_links):
+        return replace(probe, status='pending', basis='Backup metadata requires a registered iOS original.',
+                       details={**probe.details, 'hold_kind': 'missing_acquisition_context'})
+    return replace(probe, confirmed_platform='ios')
 
 
 _FIMI_CACHE_SCOPE = _app_scope("android", _FIMI_INSTALL_CACHE, structure_requires_package=True)
@@ -4261,6 +4303,8 @@ def _fimi_probe_payload(kind: str, payload: bytes) -> bool:
         return isinstance(value, dict)
     if kind == "fc":
         return _FIMI_PROBE_FC_LENGTHS.get(payload[:2]) == len(payload)
+    if kind == "ar1002":
+        return payload[:2] == b"\xff\x5a" and len(payload) == 52
     return payload[:2] == b"\x0e\x05" and len(payload) == 19
 
 
@@ -4321,7 +4365,7 @@ def _fimi_protected_records(sample: _FimiSampleReader, kind: str):
 def _fimi_protected_log_probe(platform: str, kind: str) -> Callable[[BinaryIO, Path], FormatProbe]:
     """Verify the wire format; the catalog checks the acquisition independently."""
     version = _FIMI_PROTECTED_VERSIONS[platform]
-    if kind not in {"playback", "relay", "fc", "setting"}:
+    if kind not in {"playback", "relay", "fc", "setting", "ar1002"} or (kind == "ar1002" and platform != "ios"):
         raise ValueError(f"Unsupported protected FIMI log probe: {kind}")
     check_settings = settings_probe(*_FIMI_SETTINGS_KEYS[platform]) if kind == "setting" else None
 
@@ -4377,7 +4421,8 @@ def _fimi_protected_log_probe(platform: str, kind: str) -> Callable[[BinaryIO, P
 
 
 def _fimi_protected_additional_probe(platform: str) -> Callable[[BinaryIO, Path], FormatProbe]:
-    probes = {f".{kind}": _fimi_protected_log_probe(platform, kind) for kind in ("fc", "relay")}
+    kinds = ("fc", "relay", "ar1002") if platform == "ios" else ("fc", "relay")
+    probes = {f".{kind}": _fimi_protected_log_probe(platform, kind) for kind in kinds}
 
     def probe(stream: BinaryIO, path: Path) -> FormatProbe:
         check = probes.get(path.suffix.casefold())
@@ -4454,11 +4499,13 @@ def _fimi_protected_artifacts() -> tuple[Artifact, ...]:
         ("FIM15", "android", "additional", (_FIMI_ANDROID_SDK_LOG + ".relay", _FIMI_ANDROID_SDK_LOG + ".fc"), ("*.relay", "*.fc")),
         ("FIM16", "ios", "playback", (_IOS_PLAYBACK,), ("*.playback",)),
         ("FIM17", "ios", "setting", (_IOS_SETTINGS,), ("*.setting",)),
-        ("FIM18", "ios", "additional", (_FIMI_IOS_SDK_LOG + ".relay", _FIMI_IOS_SDK_LOG + ".fc"), ("*.relay", "*.fc")),
+        ("FIM18", "ios", "additional", tuple(_FIMI_IOS_SDK_LOG + suffix for suffix in (".relay", ".fc", ".ar1002")), ("*.relay", "*.fc", "*.ar1002")),
     )
     return tuple(
         Artifact(
             artifact, paths=paths, names=names, kind="binary", formats=(),
+            version="2" if artifact == "FIM18" else "1",
+            redetect_versions=("1",) if artifact == "FIM18" else (),
             check=_fimi_protected_additional_probe(platform) if kind == "additional" else _fimi_protected_log_probe(platform, kind),
             signature=partial(_fimi_protected_signature, kind),
             context_check=_fimi_protected_scope(platform, paths), platform_hints=(platform,),
@@ -4526,9 +4573,10 @@ _FIMI_ARTIFACTS = (
         names=("spstoremanager.xml",), kind="xml",
         check=probe_account,
         signature=has_account_signature,
-        note="A file-level original link does not establish the corresponding account entry.",
-        version="2",
-        profiles=(_fimi_profile("android.account"),),
+        note="External entries need original links; native SecurePreferences require verified HMACs and known logical-key hashes.",
+        version="3", redetect_versions=("1", "2"), context_check=_fimi_account_context,
+        profiles=(_fimi_profile("android.account"),
+                  _fimi_profile("android.account_secure", "secure-preferences-aes128-hmac256-v1")),
     ),
     Artifact(
         "FIM07", paths=_IOS_PREFERENCES, names=("setting.plist", "userinfo.plist"), kind="plist",
@@ -4566,6 +4614,11 @@ _FIMI_ARTIFACTS = (
         "FIM19", paths=(f"{_ANDROID_PACKAGE}/{_FIMI_INSTALL_CACHE}",), names=("dso_deps",), kind="binary",
         signature=_fimi_cache_signature, check=_fimi_cache_probe, context_check=_fimi_cache_context,
         extended_signature=True, profiles=(_fimi_profile("android.installation_cache", "parcel-v2"),),
+    ),
+    Artifact(
+        "FIM20", names=("info.plist",), kind="plist", check=probe_fimi_backup_info,
+        context_check=_fimi_backup_context,
+        profiles=(_fimi_profile('ios.backup_info', 'itunes-fimi-backup-info-v1'),),
     ),
 )
 
