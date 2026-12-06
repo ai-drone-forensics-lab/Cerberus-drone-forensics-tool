@@ -5,8 +5,8 @@ from .aircraft import map_aircraft
 from .mobile import map_mobile
 
 
-MAPPING_VERSION = "hover-common-v2"
-PARSER_BUNDLE_VERSION = "cerberus-hover-parser-0.2.6"
+MAPPING_VERSION = "hover-common-v8"
+PARSER_BUNDLE_VERSION = "cerberus-hover-parser-0.2.10"
 
 
 def map_record(record):

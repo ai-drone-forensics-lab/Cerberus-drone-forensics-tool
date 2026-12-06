@@ -1,5 +1,7 @@
 """Bounded pyulog adapter with dataset-based source locators."""
 
+from collections.abc import Mapping
+
 from cerberus_engine.parsing.errors import ParserError, fail
 from cerberus_engine.parsing.models import ParsedField, ReadRecord
 
@@ -62,6 +64,13 @@ class ULogReader:
         selected = options.get("fields")
         if isinstance(selected, str):
             raise fail("READER_INVALID_OPTIONS", "ULog fields must be a sequence of names.", "parser.readers.ulog")
+        schemas = options.get("field_schemas")
+        if schemas is not None and (selected is not None or not isinstance(schemas, Mapping)
+                or any(not isinstance(name, str) or not isinstance(schema, Mapping) or not schema
+                       or any(not isinstance(field, str) or not field or not isinstance(dtype, str) or not dtype
+                              for field, dtype in schema.items()) for name, schema in schemas.items())):
+            raise fail("READER_INVALID_OPTIONS", "ULog field schemas require named field types without a fields selector.",
+                       "parser.readers.ulog")
         for dataset in log.data_list:
             source.check_cancel()
             if options.get("multi_id") is not None and dataset.multi_id != options["multi_id"]:
@@ -70,22 +79,75 @@ class ULogReader:
             if len(lengths) > 1:
                 raise fail("PARSE_INVALID_RECORD", "ULog field arrays have inconsistent lengths.", "parser.readers.ulog")
             count = next(iter(lengths), 0)
+            names = selected
+            if schemas is not None and dataset.name in schemas:
+                names = _schema_fields(dataset.data, schemas[dataset.name])
+            columns = _numeric_columns(dataset.data, names)
+            block_start, block_end, block = 0, 0, {}
+            block_size = min(128, max(1, 4096 // len(columns))) if columns else 1
             for index in range(count):
                 source.check_cancel()
+                if columns and index >= block_end:
+                    block_start, block_end = index, min(count, index + block_size)
+                    block = {name: values[block_start:block_end].tolist()
+                             for name, (values, _, _) in columns.items()}
                 locator = {"kind": "ulog", "dataset": dataset.name,
                            "multi_id": int(dataset.multi_id), "row_index": index}
                 fields = []
-                for name in selected if selected is not None else dataset.data:
+                for name in names if names is not None else dataset.data:
                     field_locator = {**locator, "field": name}
                     if name not in dataset.data:
                         fields.append(ParsedField(name, value_state="absent", locator=field_locator))
                         continue
                     values = dataset.data[name]
-                    value = values[index]
-                    value = value.item() if hasattr(value, "item") else value
-                    if hasattr(value, "tolist"):
-                        value = value.tolist()
-                    fields.append(ParsedField(name, value, data_type=str(values.dtype), locator=field_locator,
-                                              context={"source_dtype": values.dtype.str}))
+                    if columns and name in columns:
+                        value = block[name][index - block_start]
+                        _, data_type, source_dtype = columns[name]
+                    else:
+                        value = values[index]
+                        value = value.item() if hasattr(value, "item") else value
+                        if hasattr(value, "tolist"):
+                            value = value.tolist()
+                        data_type, source_dtype = str(values.dtype), values.dtype.str
+                    fields.append(ParsedField(name, value, data_type=data_type, locator=field_locator,
+                                              context={"source_dtype": source_dtype}))
                 yield ReadRecord(tuple(fields), locator, sequence, "ulog-dataset-v1")
                 sequence += 1
+
+
+def _schema_fields(data, expected):
+    """Project verified schemas early; retain every raw field for unknown layouts."""
+    import numpy as np
+
+    # Unknown extra columns must retain their original conversion/error behavior.
+    for name, values in data.items():
+        if (type(name) is not str or type(values) is not np.ndarray or values.ndim != 1
+                or values.dtype.kind not in "biuf" or values.dtype.itemsize > 8):
+            return None
+    for name, dtype in expected.items():
+        values = data.get(name)
+        if type(values) is not np.ndarray or values.ndim != 1 or str(values.dtype) != dtype:
+            return None
+    return tuple(expected)
+
+
+def _numeric_columns(data, selected):
+    """Convert bounded scalar blocks while retaining source dtype metadata."""
+    import numpy as np
+
+    # Mutable or one-shot selectors keep their original per-row iteration behavior.
+    if selected is not None and type(selected) is not tuple:
+        return None
+    names = data if selected is None else selected
+    columns = {}
+    for name in names:
+        if type(name) is not str:
+            return None
+        if name not in data:
+            continue
+        values = data[name]
+        if (type(values) is not np.ndarray or values.ndim != 1
+                or values.dtype.kind not in "biuf" or values.dtype.itemsize > 8):
+            return None
+        columns[name] = (values, str(values.dtype), values.dtype.str)
+    return columns

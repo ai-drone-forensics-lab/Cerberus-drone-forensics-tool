@@ -26,6 +26,7 @@ from struct import Struct
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
+import re
 
 import yaml
 from yaml import events
@@ -70,6 +71,7 @@ USER_RULES = [
 
 
 _CONTAINER_SUFFIXES = (".zip", ".tar", ".tar.gz", ".tgz", ".img", ".cpio")
+_HOVER_ROTATED_TRACKER = re.compile(r"track_manager\.[0-9]+\.log\Z")
 _PLATFORM_HINTS = {
     key: (platform,)
     for platform, keys in (
@@ -113,6 +115,7 @@ def _path_variants(original: str, parents: tuple[str, ...]) -> tuple[tuple[str, 
 def _path_matcher(artifact: Artifact) -> Callable[[str, tuple[str, ...]], tuple[MatchStage, ...]]:
     paths = tuple(_parts(path) for path in artifact.paths)
     names = tuple(name.casefold() for name in artifact.names)
+    hover_rotations = artifact.id == "HOV03"
 
     def match(original: str, parents: tuple[str, ...]) -> tuple[MatchStage, ...]:
         if not (paths or names):
@@ -120,11 +123,14 @@ def _path_matcher(artifact: Artifact) -> Callable[[str, tuple[str, ...]], tuple[
         variants = _path_variants(original, tuple(parents))
         if not variants:
             return ()
-        stages: list[MatchStage] = []
-        if paths and any(_matches_suffix(candidate, suffix) for candidate in variants for suffix in paths):
-            stages.append("S1")
         basename = variants[0][-1]
-        if any(fnmatchcase(basename, name) for name in names):
+        rotated_tracker = hover_rotations and _HOVER_ROTATED_TRACKER.fullmatch(basename) is not None
+        stages: list[MatchStage] = []
+        if (paths and any(_matches_suffix(candidate, suffix) for candidate in variants for suffix in paths)
+                or rotated_tracker and any(len(candidate) > 1 and candidate[-2] == "track_manager_log"
+                                           for candidate in variants)):
+            stages.append("S1")
+        if rotated_tracker or any(fnmatchcase(basename, name) for name in names):
             stages.append("S2")
         return tuple(stages)
 
@@ -194,6 +200,7 @@ def _compile(artifact: Artifact) -> DetectionRule:
             key=profile.key, version=profile.version, artifact_key=artifact.id, format_version=profile.format_version,
             aircraft_model=profile.aircraft_model, manufacturer=profile.manufacturer, data_format=profile.data_format,
             format_variant=profile.format_variant, companions=profile.companions,
+            content_copy_safe=profile.content_copy_safe,
         ) for profile in artifact.profiles),
     )
 
@@ -1792,15 +1799,18 @@ _MOBILE_ARTIFACTS = (
             "control_engine_log/control_engine.log", "control_engine_log/control_engine.log.zip/control_engine.log",
             "captain_log/captain.log", "captain_log/captain.log.zip/captain.log",
             "track_manager_log/track_manager.log", "track_manager_log/track_manager.log.zip/track_manager.log",
+            "obstacle_avoidance_log/obstacle_avoidance.log",
+            "obstacle_avoidance_log/obstacle_avoidance.log.zip/obstacle_avoidance.log",
             "exception_manager_log/exception_manager.log",
             "exception_manager_log/exception_manager.log.zip/exception_manager.log",
             "camera_service_log/camera_service.log", "camera_service_log/camera_service.log.zip/camera_service.log",
         ),
-        names=("control_engine.log", "captain.log", "track_manager.log", "exception_manager.log", "camera_service.log"),
+        names=("control_engine.log", "captain.log", "track_manager.log", "exception_manager.log", "camera_service.log",
+               "obstacle_avoidance.log"),
         kind="text",
         signature=lambda prefix: b"[" in prefix and b"] [" in prefix and b"]:" in prefix,
         check=hover_aircraft_log_check,
-        version="2",
+        version="3",
     ),
     Artifact(
         "HOV04",
@@ -4445,6 +4455,10 @@ def _fimi_protected_scope(platform: str, paths: tuple[str, ...]):
 def _fimi_profile(name: str, format_version: str | None = None) -> CatalogProfile:
     return CatalogProfile(
         f"fimi.x8_se_2022_v2.{name}", "1", format_version, aircraft_model="X8 SE 2022 V2", manufacturer="FIMI",
+        content_copy_safe=name.split('.')[-1] in {
+            'playback', 'playback_encrypted', 'additional_log', 'additional_log_encrypted',
+            'setting', 'setting_json', 'setting_encrypted',
+        },
     )
 
 

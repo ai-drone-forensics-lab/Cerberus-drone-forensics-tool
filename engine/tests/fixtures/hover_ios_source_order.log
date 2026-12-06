@@ -1,0 +1,4 @@
+设备型号: synthetic-device
+12:00:00.100 INFO ble <H130PBFlightRealtimeLog 0xa>: {realtime_info {timestamp:1000 position_e {x:37.5 y:127.5}} realtime_info {timestamp:1001 position_e {x:37.5001 y:127.5001}}}
+12:00:00.200 INFO ble <H130PBFlightRealtimeLog 0xb>: {realtime_info {timestamp:1002 position_e {x:37.5002 y:127.5002}}}
+12:00:00.300 INFO ble <H130PBCaptainInfo 0xc>: {idle {}}

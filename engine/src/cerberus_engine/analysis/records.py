@@ -81,6 +81,12 @@ def utc_clock(rec: Rec) -> str | None:
     return rec.clock_root if rec.clock_root is not None else rec.clock
 
 
+def line_key(rec: Rec) -> tuple:
+    """Where the times of two records compare: on UTC the clock that gives the time (utc_clock), else the relative
+    clock stretch."""
+    return (UTC, utc_clock(rec)) if rec.line == UTC else (rec.line,)
+
+
 def source_key(rec: Rec) -> tuple[str, str | None, str]:
     """The source of a record: one analysis group, the plugin of its COMMON run, of one Evidence input and platform.
     One extraction may give an input the records of two plugins (a flight log plugin and an app media plugin, say);

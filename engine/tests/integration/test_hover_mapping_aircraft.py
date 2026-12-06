@@ -63,10 +63,11 @@ class HoverAircraftMappingTests(unittest.TestCase):
                         profile="ffc_sensor_gps", locator={"dataset": "sensor_gps", "multi_id": 3, "row_index": 9})
         result = mapped(source)
         self.assertEqual([(item["common_field"], item["raw_value"], item["raw_type"]) for item in result["observations"]],
-                         [("raw_latitude", 37.123456789, "float64"), ("raw_longitude", 127.0, "float64"),
+                     [("raw_boot_elapsed", 100, "uint64"),
+                      ("raw_latitude", 37.123456789, "float64"), ("raw_longitude", 127.0, "float64"),
                           ("raw_altitude", -3.5, "float32"), ("raw_position_status", 0, "uint8"),
                           ("raw_satellite_count", 0, "uint8"), ("vertical_speed", 2.5, "float32")])
-        self.assertEqual(values(result, "raw_boot_elapsed"), [])
+        self.assertEqual(values(result, "raw_boot_elapsed"), [100])
         self.assertEqual(result["record_ref"]["locator"]["multi_id"], 3)
         self.assertIsNone(result["normalization"])
 
@@ -213,7 +214,8 @@ class HoverAircraftMappingTests(unittest.TestCase):
         self.assertEqual(values(result, "aircraft_sn"), ["SN0"])
         fc = mapped(record("aircraft_message", (raw("state", "FLIGHT_CONTROL_STATE_TAKEING_OFF"),),
                            structure={"message_kind": "fc_state_changed"}))
-        self.assertEqual(values(fc, "motor_state"), ["FLIGHT_CONTROL_STATE_TAKEING_OFF"])
+        self.assertEqual(values(fc, "flight_state"), ["FLIGHT_CONTROL_STATE_TAKEING_OFF"])
+        self.assertEqual(values(fc, "motor_state"), [])
         mission = mapped(record("aircraft_message", (raw("mission", "LandMission"), raw("status", "canceled")),
                                 structure={"message_kind": "mission_exit"}))
         self.assertEqual(values(mission, "flight_action"), ["LandMission"])
@@ -303,19 +305,22 @@ class HoverAircraftMappingTests(unittest.TestCase):
             parsed = ParserRunner(registry).run(target)
         self.assertEqual(parsed.status, "SUCCEEDED")
         results = [mapped(item) for item in parsed.records]
-        self.assertEqual(values(results[0], "request_parameters"), [0, -1, ""])
-        self.assertEqual([item["source_fields"][0]["field_path"] for item in results[0]["observations"]
-                          if item["common_field"] == "request_parameters"],
-                         ["set_time_utc_request.time_utc", "set_time_utc_request.time_zone", "set_time_utc_request.time_zone_str"])
+        from cerberus_engine.mapping.value_codec import decode
+        payload, = [o for o in results[0]['observations'] if o['common_field']=='request_parameters']
+        self.assertEqual(dict(decode(payload['raw_value_encoding'],payload['raw_value'],value_type='object').members),
+                         {'time_utc':0,'time_zone':-1,'time_zone_str':'','unrelated':9})
+        self.assertEqual(payload['source_fields'][0]['field_path'],'__parsed.rpc[0].payload')
         for result, key in ((results[1], "request_parameters"), (results[4], "request_result"),
                             (results[5], "request_result")):
             item, = [entry for entry in result["observations"] if entry["common_field"] == key]
             self.assertEqual(item["raw_value_encoding"], "component_object")
             self.assertEqual(item["raw_value"]["root"]["node_kind"], "object")
             self.assertEqual(item["raw_value"]["root"]["members"], [])
-        self.assertEqual(values(results[2], "request_parameters"), ["RETURN_HOME"])
+        abort, = [o for o in results[2]['observations'] if o['common_field']=='request_parameters']
+        self.assertEqual(dict(decode(abort['raw_value_encoding'],abort['raw_value'],value_type='object').members),
+                         {'return_type':'RETURN_HOME','unrelated':9})
         self.assertEqual(values(results[3], "request_result"), [False])
-        self.assertEqual(values(results[6], "request_result"), [])
+        self.assertEqual(len(values(results[6], "request_result")), 1)
         self.assertEqual(values(results[6], "aircraft_sn"), ["SN0"])
         self.assertEqual(values(results[7], "request_command"), ["takeoff_request", "takeoff_request"])
         parameters = [entry for entry in results[7]["observations"] if entry["common_field"] == "request_parameters"]
@@ -323,12 +328,12 @@ class HoverAircraftMappingTests(unittest.TestCase):
         self.assertTrue(all(entry["raw_value_encoding"] == "component_object" and
                             entry["raw_value"]["root"]["members"] == [] for entry in parameters))
         self.assertEqual([item["source_fields"][0]["field_path"] for item in results[7]["observations"]
-                          if item["common_field"] == "request_parameters"], ["takeoff_request[0]", "takeoff_request[1]"])
+                          if item["common_field"] == "request_parameters"], ["__parsed.rpc[0].payload", "__parsed.rpc[1].payload"])
         self.assertEqual(values(results[8], "flight_mode"), ["FOLLOW", "ORBIT"])
         self.assertEqual(values(results[9], "request_command"), ["set_time_utc_request"])
-        self.assertEqual(values(results[9], "request_parameters"), [])
-        self.assertEqual(results[9]["issues"][0]["code"], "MAPPING_CONDITION_NOT_MET")
-        self.assertEqual(results[9]["issues"][0]["severity"], "warning")
+        repeated, = [o for o in results[9]['observations'] if o['common_field']=='request_parameters']
+        members=decode(repeated['raw_value_encoding'],repeated['raw_value'],value_type='object').members
+        self.assertEqual([v for k,v in members if k=='time_zone'],[0,1])
         self.assertEqual(values(results[10], "flight_mode"), [])
         self.assertEqual(results[10]["issues"][0]["code"], "MAPPING_CONDITION_NOT_MET")
         for result in results:

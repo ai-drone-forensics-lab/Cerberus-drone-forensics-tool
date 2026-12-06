@@ -12,11 +12,30 @@ import re
 import tempfile
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+import sys
+from types import FunctionType
 
 from cerberus_engine.mapping.records import canonical
 from cerberus_engine.mapping.contracts import require_common_reader, validate_extensions
 from cerberus_engine.parsing.errors import fail
 from cerberus_engine.parsing.errors import freeze
+from .routing import CommonRecordRouter as _ProducerRouter
+from .handoff import _ACTIVE
+
+_PRODUCER_ROUTE = _ProducerRouter.route
+
+
+def _hover_provider(provider):
+    from plugins.hover_x1_pro.normalization import rules_for
+    if provider is rules_for:
+        return True
+    if type(provider) is not FunctionType:
+        return False
+    module = sys.modules.get(provider.__module__)
+    return (module is not None and module.__dict__ is provider.__globals__
+            and provider.__closure__ is None and provider.__name__ == "rules_for"
+            and Path(getattr(module, "__file__", "")).resolve() == Path(rules_for.__code__.co_filename).resolve()
+            and provider.__code__ == rules_for.__code__)
 
 
 _DIGEST = re.compile(r"[0-9a-fA-F]{64}\Z")
@@ -265,7 +284,7 @@ def _check_pair(row, source, manifest, targets, sequence):
     return target
 
 
-def _verify_input(manifest_path, normalizer, cancel=None):
+def _verify_input(manifest_path, normalizer, cancel=None, *, _parallel_plan=None):
     path = Path(manifest_path).absolute()
     _require(not path.name.endswith(".partial") and not path.is_symlink() and path.is_file(), "A finalized regular mapped manifest is required")
     parent = path.parent.resolve()
@@ -298,10 +317,13 @@ def _verify_input(manifest_path, normalizer, cancel=None):
             _require(bool(index_raw), "A mapped row is missing its actual source-index entry")
             row, source = _line(raw), _line(index_raw)
             target = _check_pair(row, source, manifest, targets, count)
+            if _parallel_plan is not None:
+                _parallel_plan.add(row, raw, index_raw, data.tell()-len(raw), index.tell()-len(index_raw))
             record_id, parent_id = row["record_ref"]["record_id"], row["record_ref"]["parent_record_id"]
             _require(record_id not in identities, "Duplicate mapped record identity")
             scope = (source["target_id"], source["file_entry_id"], source["parse_run_id"],
-                     canonical([row["record_ref"]["source"], row["record_ref"]["snapshot_id"], row["record_ref"]["snapshot"]]))
+                     hashlib.sha256(canonical([row["record_ref"]["source"], row["record_ref"]["snapshot_id"],
+                                               row["record_ref"]["snapshot"]]).encode("ascii")).digest())
             _require(parent_id is None or identities.get(parent_id) == scope, "Mapped parent is absent or belongs to another source attempt")
             identities[record_id] = scope
             normalizer.register_evidence(row, _source_ref(row, source), target_status=_target_status(target))
@@ -406,7 +428,7 @@ def _summary(path, *, router, source_path, manifest, targets, run_id, version, c
 
 
 def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version: str,
-                     config: Mapping | None = None, run_id: UUID | None = None, cancel=None):
+                     config: Mapping | None = None, run_id: UUID | None = None, cancel=None, workers=1):
     """Normalize one immutable input bundle; publish a verified manifest last."""
     from .routing import CommonRecordRouter
     from .models import RoutedRecord
@@ -419,7 +441,22 @@ def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version
     _require(isinstance(run_id, UUID), "Normalization run_id must be a UUID object")
     _cancelled(cancel)
     router = CommonRecordRouter(rule_provider, run_id=run_id, version=version, config=settings)
-    path, original_manifest, manifest, mapped, source_path, targets, base_digest, input_identities = _verify_input(mapped_manifest_path, router, cancel)
+    generation = _ACTIVE.get()
+    if generation is not None:
+        _require(_hover_provider(rule_provider) and type(router) is _ProducerRouter
+                 and getattr(router.route, "__func__", None) is _PRODUCER_ROUTE,
+                 "Verified generation requires the built-in HOVER router and rules")
+        _require(generation.proof is None and generation.spool.count == 0,
+                 "A pipeline handoff accepts only one generation")
+    _require(type(workers) is int and 1 <= workers <= 4, "Normalization workers must be an integer from one to four")
+    _require(workers == 1 or generation is not None, "Parallel normalization requires a verified HOVER handoff")
+    plan = None
+    if workers > 1:
+        from .parallel import Plan
+        plan = Plan()
+    verified = (_verify_input(mapped_manifest_path, router, cancel) if plan is None else
+                _verify_input(mapped_manifest_path, router, cancel, _parallel_plan=plan))
+    path, original_manifest, manifest, mapped, source_path, targets, base_digest, input_identities = verified
     _require(run_id != UUID(manifest["run_id"]), "Normalization and mapping runs must use different IDs")
     _cancelled(cancel)
     directory = Path(output_dir)
@@ -436,42 +473,59 @@ def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version
         try:
             _sibling(mapped.parent.resolve(), mapped.name)
             _sibling(source_path.parent.resolve(), source_path.name)
-            with mapped.open("rb") as data, source_path.open("rb") as index:
-                for raw in data:
-                    _cancelled(cancel)
-                    index_raw = index.readline()
-                    row, source = _line(raw), _line(index_raw)
-                    target = _check_pair(row, source, manifest, targets, count)
-                    original_row = canonical(row)
-                    target_status = _target_status(target)
-                    routed = router.route(row, source_ref=_source_ref(row, source), target_status=target_status)
-                    result = routed.row
-                    # The concrete router validates its projection before returning.
-                    if not isinstance(routed, RoutedRecord):
-                        routed = router.validate(result, source_ref=_source_ref(row, source), target_status=target_status)
-                    _require(canonical({**result, "normalization": None}) == original_row,
-                             "Normalization changed fields outside normalization")
-                    payload = _bytes(result)
-                    generated.append({"sha256": hashlib.sha256(payload).hexdigest(), "counts": dict(routed.counts)})
-                    output.write(payload)
-                    written.update(payload)
-                    written_size += len(payload)
-                    source_digest.update(index_raw)
-                    mapped_digest.update(raw)
-                    count += 1
-                _require(not index.readline(), "The source index changed during normalization")
-            _require(mapped_digest.hexdigest() == manifest["file"]["sha256"].lower()
-                     and source_digest.hexdigest() == manifest["source_index"]["sha256"].lower()
-                     and count == manifest["file"]["record_count"] and path.read_bytes() == original_manifest
-                     and (_identity(mapped), _identity(source_path)) == input_identities,
-                     "The mapped input bundle changed during normalization")
+            if plan is not None and plan.chunks:
+                from .parallel import generate
+                written_size, count = generate(router, plan, path, original_manifest, mapped, source_path,
+                    directory, output, written, generation, workers, cancel)
+                _require(count == manifest["file"]["record_count"]
+                         and (_identity(mapped), _identity(source_path)) == input_identities,
+                         "The mapped input bundle changed during normalization")
+            else:
+                with mapped.open("rb") as data, source_path.open("rb") as index:
+                    for raw in data:
+                        _cancelled(cancel)
+                        index_raw = index.readline()
+                        row, source = _line(raw), _line(index_raw)
+                        target = _check_pair(row, source, manifest, targets, count)
+                        original_row = canonical(row)
+                        target_status = _target_status(target)
+                        routed = router.route(row, source_ref=_source_ref(row, source), target_status=target_status)
+                        result = routed.row
+                        # The concrete router validates its projection before returning.
+                        if not isinstance(routed, RoutedRecord):
+                            routed = router.validate(result, source_ref=_source_ref(row, source), target_status=target_status)
+                        _require(canonical({**result, "normalization": None}) == original_row,
+                                 "Normalization changed fields outside normalization")
+                        payload = _bytes(result)
+                        if generation is not None:
+                            generation.append(result, source, routed, payload)
+                        generated.append({"sha256": hashlib.sha256(payload).hexdigest(), "counts": dict(routed.counts)})
+                        output.write(payload)
+                        written.update(payload)
+                        written_size += len(payload)
+                        source_digest.update(index_raw)
+                        mapped_digest.update(raw)
+                        count += 1
+                    _require(not index.readline(), "The source index changed during normalization")
+                _require(mapped_digest.hexdigest() == manifest["file"]["sha256"].lower()
+                         and source_digest.hexdigest() == manifest["source_index"]["sha256"].lower()
+                         and count == manifest["file"]["record_count"] and path.read_bytes() == original_manifest
+                         and (_identity(mapped), _identity(source_path)) == input_identities,
+                         "The mapped input bundle changed during normalization")
             _cancelled(cancel)
         finally:
             output.flush()
             os.fsync(output.fileno())
-        summary = _summary(partial, router=router, source_path=source_path, manifest=manifest, targets=targets, run_id=run_id,
-                           version=version, config_hash=config_hash, base_digest=base_digest,
-                           count=manifest["file"]["record_count"], cancel=cancel, generated=generated)
+        if generation is not None:
+            summary = generation.summary(partial, written.hexdigest(), written_size, count, cancel)
+            _require(_file_digest(source_path, cancel) == manifest["source_index"]["sha256"].lower()
+                     and _file_digest(mapped, cancel) == manifest["file"]["sha256"].lower()
+                     and path.read_bytes() == original_manifest,
+                     "The mapped input bundle changed during routed verification")
+        else:
+            summary = _summary(partial, router=router, source_path=source_path, manifest=manifest, targets=targets, run_id=run_id,
+                               version=version, config_hash=config_hash, base_digest=base_digest,
+                               count=manifest["file"]["record_count"], cancel=cancel, generated=generated)
         _require(summary["sha256"] == written.hexdigest() and summary["size_bytes"] == written_size,
                  "Normalized bytes changed before publication")
     result_manifest = {"manifest_version": "cerberus.normalized_manifest.v1",
@@ -495,6 +549,8 @@ def normalize_bundle(mapped_manifest_path, output_dir, rule_provider, *, version
     _publish(partial, normalized_path)
     _cancelled(cancel)
     _publish(manifest_partial, manifest_path)
+    if generation is not None:
+        generation.seal(path, manifest_path, rule_provider, original_manifest, manifest_bytes)
     return {"normalized_path": normalized_path, "manifest_path": manifest_path, "manifest": result_manifest}
 
 
@@ -509,6 +565,10 @@ class CommonInput:
 def iter_common_inputs(mapped_manifest_path, normalized_manifest_path, rule_provider, *, cancel=None, spool_directory=None):
     """Verify both bundles before yielding merged direct and normalized rows."""
     from .routing import CommonRecordRouter
+    generation = _ACTIVE.get()
+    if generation is not None and generation.proof is not None:
+        yield from generation.replay(mapped_manifest_path, normalized_manifest_path, rule_provider, cancel)
+        return
 
     normalized_manifest_path = Path(normalized_manifest_path).absolute()
     _require(not normalized_manifest_path.name.endswith(".partial") and not normalized_manifest_path.is_symlink()

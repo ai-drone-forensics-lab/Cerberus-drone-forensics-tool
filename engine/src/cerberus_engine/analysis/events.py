@@ -143,7 +143,7 @@ from dataclasses import dataclass, field
 
 from . import contract
 from .common_db import EventRows
-from .records import UTC, Rec, order_key, reset_between, source_key, utc_clock
+from .records import UTC, Rec, line_key, order_key, reset_between, source_key
 
 # 0.9.0: state semantics, the samples of a control input stretch (#171); 0.8.0: state intervals, control axes (#167)
 RULE_VERSION = "0.9.0"
@@ -419,12 +419,6 @@ def _stream(rec: Rec, column: str, role: str | None) -> tuple:
     """A stream of one source (records.source_key), column and role on the record's timeline: the UTC times of one
     clock, or one relative clock stretch."""
     return *source_key(rec), column, role, *line_key(rec)
-
-
-def line_key(rec: Rec) -> tuple:
-    """Where the times of two records compare: on UTC the clock that gives the time (records.utc_clock), else the
-    relative clock stretch."""
-    return (UTC, utc_clock(rec)) if rec.line == UTC else (rec.line,)
 
 
 def _clock(rec: Rec) -> str | None:

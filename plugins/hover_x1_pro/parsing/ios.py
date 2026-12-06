@@ -371,7 +371,7 @@ def _header_records(record, text, base_offset):
                     "line_start": record.locator["line_start"] + text[:start].count("\n"),
                     "line_end": record.locator["line_start"] + text[:end].count("\n")}
         yield ReadRecord((field(match["label"], match["value"], location),), location,
-                         source_sequence=record.source_sequence * 1000 + index,
+                         source_sequence=location["byte_offset"],
                          record_kind="header_label", context={"structure": {"message_kind": match["label"]}})
 
 
@@ -434,7 +434,8 @@ def decode_log(record, context):
             if warnings:
                 packet_fields += (_aux("__parsed.warning_class", "unconfirmed", warnings[0].locator),)
                 packet_context["issues"] = ("WARNING_SEMANTICS_UNCONFIRMED",)
-            yield ReadRecord(packet_fields, locator, record.source_sequence * 1000 + message_index,
+            # Byte offsets give every record kind one file-wide order without fixed-size slots.
+            yield ReadRecord(packet_fields, locator, message_start,
                              record_kind="realtime_packet", context=packet_context, record_key=key)
             for sample_index, sample in enumerate(_samples(node)):
                 if sample.kind != "object":
@@ -444,7 +445,7 @@ def decode_log(record, context):
                                  or item.field_path.startswith(sample_prefix + "."))
                 sample_locator = _node_locator(sample, body, body_offset, body_locator)
                 selected += (_aux("__parsed.record_role", "aircraft_sample", sample_locator),)
-                yield ReadRecord(selected, sample_locator, sample_index, record_kind="realtime_sample",
+                yield ReadRecord(selected, sample_locator, sample_locator["byte_offset"], record_kind="realtime_sample",
                                  parent_locator=locator, element_index=sample_index, parent_key=key,
                                  context={"structure": {**structure, "array_index": sample_index},
                                           "record_role": "aircraft_sample"},
@@ -454,17 +455,18 @@ def decode_log(record, context):
                 ".camera_event.video_recording_state." in item.field_path for item in fields
             ) else "response" if class_name == "H130PBRpcResponse" else "request" if class_name == "H130PBRpcRequest" else "state_observation"
             yield ReadRecord(fields + extra + _clock_fields(clock, clock_locator) + (_aux("__parsed.record_role", role, locator),),
-                             locator, record.source_sequence * 1000 + message_index, record_kind="ios_message",
+                             locator, message_start, record_kind="ios_message",
                              context={**common, "record_role": role}, record_key=key)
         message_index += 1
 
 
 def get_profiles():
     return (
-        profile("ios", "app_log", (ExtractionDefinition(
+        replace(profile("ios", "app_log", (ExtractionDefinition(
             "primary", "text-v1", "ios_message",
             {"mode": "block", "block_start": r"^\d{2}:\d{2}:\d{2}\.\d{3}(?=\s)",
              "include_preamble": True, "line_ending": "lf"}, decoder_with_context=decode_log),)),
+                plugin_version="0.2.11", parser_ruleset_version="hover-ios-source-order-v11"),
         profile("ios", "preferences", (ExtractionDefinition(
             "primary", "plist-v1", "plist_property", {"fields": ("/UserInfoModel", "/loginAccount"), "flatten": False},
             decoder=decode_preferences),)),

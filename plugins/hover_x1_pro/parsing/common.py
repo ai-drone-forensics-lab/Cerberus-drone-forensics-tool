@@ -14,8 +14,8 @@ from cerberus_engine.plugin_runtime.contracts import DetectionBinding, PluginSpe
 from ..profile_ids import PROFILE_BINDINGS, PROFILE_REVISION, SQLITE_COMPANIONS
 
 
-PLUGIN_VERSION = "0.2.6"
-RULESET_VERSION = "hover-raw-v7"
+PLUGIN_VERSION = "0.2.10"
+RULESET_VERSION = "hover-raw-v10"
 OUTPUT_CONTRACT = "cerberus-parsed-record-draft-v1"
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")

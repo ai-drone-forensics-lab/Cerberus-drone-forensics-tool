@@ -35,6 +35,7 @@ def plan(case, prepared, registry, settings):
     runner = ParserRunner(registry)
     targets = []
     selected = set()
+    copy_aliases = {}
     for item in prepared:
         if item.case_id != case.case_id or local_path(item.database_path) != local_path(
                 case.evidence_dir / f"{item.input_source_id}.sqlite3"):
@@ -65,10 +66,14 @@ def plan(case, prepared, registry, settings):
                             "parser_config": runner.configuration_hash(plugin) if plugin else None,
                             "parser_version": plugin.parser_ruleset_version if plugin else None,
                             "members": members})
+        from cerberus_engine.persistence.detection_store import content_copy_aliases
+        copy_aliases[str(item.input_source_id)] = content_copy_aliases(
+            item.database_path, case.case_id, item.input_source_id, {t.target_id for t in item.targets})
     request = {"contract": "cerberus.processing-job.v1", "case_id": str(case.case_id),
                "targets": targets, "settings": settings}
     scope = sorted((t['input_id'], t['target_id']) for t in targets)
-    return {"job_key": digest(request), "scope_key": digest([str(case.case_id), scope]), "request": request}
+    return {"job_key": digest(request), "scope_key": digest([str(case.case_id), scope]), "request": request,
+            "copy_target_aliases": copy_aliases}
 
 
 def connection(case):
@@ -202,8 +207,16 @@ def prepare(db, job):
     value = completed(db, job)
     if value is not None:
         return value
+    wanted = {(t['input_id'],t['target_id']) for t in job['request']['targets']}
+    aliases = job.get('copy_target_aliases', {})
+    def same_scope(metadata):
+        if metadata.get('scope_key') == job['scope_key']:
+            return True
+        old = metadata.get('request', {}).get('targets', ())
+        return bool(old) and {(t['input_id'], aliases.get(t['input_id'], {}).get(t['target_id'], t['target_id']))
+                              for t in old} == wanted
     ids = [row[0] for row, _, metadata in _entries(db, job['request']['case_id'])
-           if metadata and metadata.get('scope_key') == job['scope_key']]
+           if metadata and same_scope(metadata)]
     replaced = replace_runs(db, job['request']['case_id'], [*ids, *job.get('legacy_run_ids', ())])
     job['_replaced_publications'] = sorted(set(replaced) | set(job.get('legacy_publication_ids', ())))
     return None

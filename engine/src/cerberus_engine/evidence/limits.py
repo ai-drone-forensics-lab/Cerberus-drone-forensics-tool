@@ -1,6 +1,8 @@
 """Resource limits for evidence extraction."""
 
 import shutil
+import time
+from threading import Lock
 from pathlib import Path
 from typing import BinaryIO
 
@@ -31,14 +33,31 @@ class WorkspaceBudget:
     def __init__(self, workspace: Path):
         self.workspace = workspace
         self.remaining: int | None = None
+        self._available: int | None = None
+        self._checked_at = 0.0
+        self._written_since_check = 0
+        self._lock = Lock()
 
     def write(self, target: BinaryIO, chunk: bytes) -> None:
-        available = usable_space(shutil.disk_usage(self.workspace).free)
-        if self.remaining is None:
-            self.remaining = available
-        if len(chunk) > min(available, self.remaining):
+        with self._lock:
+            self._write(target, chunk)
+
+    def _write(self, target: BinaryIO, chunk: bytes) -> None:
+        now = time.monotonic()
+        # Bound cached free space by both time and bytes, below the 64 MiB reserve.
+        if (self._available is None or now - self._checked_at >= 0.25
+                or self._written_since_check + len(chunk) > 8 * 1024 * 1024
+                or len(chunk) > self._available):
+            self._available = usable_space(shutil.disk_usage(self.workspace).free)
+            self._checked_at = now
+            self._written_since_check = 0
+            if self.remaining is None:
+                self.remaining = self._available
+        if len(chunk) > min(self._available, self.remaining):
             raise ResourceLimitError(
                 "INSUFFICIENT_SPACE", f"Cannot write {len(chunk)} bytes within the workspace budget.",
             )
         target.write(chunk)
         self.remaining -= len(chunk)
+        self._available -= len(chunk)
+        self._written_since_check += len(chunk)
