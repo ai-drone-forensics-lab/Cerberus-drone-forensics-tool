@@ -34,15 +34,19 @@ class FimiCommonProjectionTests(unittest.TestCase):
         self.assertEqual(position["result_id"], original["normalization"]["records"][0]["result_id"])
         self.assertEqual(position["values"], {
             "boot_elapsed_s": 2.5, "position_status": 0,
-            "satellite_count": 0, "latitude_deg": 0.0, "longitude_deg": -120.5,
+            "satellite_count": 0, "latitude_deg": None, "longitude_deg": None,
         })
+        for column in ("latitude_deg", "longitude_deg"):
+            context = position["quality"][column]["context"]
+            self.assertEqual(context["reported_coordinates"], {"latitude_deg": 0.0, "longitude_deg": -120.5})
+            self.assertEqual(context["satellite_count"], 0)
         self.assertNotIn("sample_time_utc_s", position["quality"])
         self.assertEqual(original["normalization"]["records"][0]["quality"]["sample_time_utc_s"]["status"],
                          "unavailable")
         basis, = position["bases"]
         self.assertEqual(basis["kind"], "position")
         self.assertEqual(position["links"]["pos_basis_ref"], basis["basis_ref"])
-        self.assertEqual(position["quality"]["latitude_deg"]["basis_refs"], [basis["basis_ref"]])
+        self.assertEqual(position["quality"]["latitude_deg"]["basis_refs"], [])
         behavior = rows["behavior"]
         self.assertEqual(behavior["values"], {"flight_state": 0, "target_bbox_json": [-2.5, 3.0],
                                              "motor_rpm_json": [1, 2, 3, 4],
