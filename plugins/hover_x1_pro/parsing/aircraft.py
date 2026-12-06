@@ -10,6 +10,7 @@ from cerberus_engine.parsing.errors import Diagnostic, ParserError, fail
 from cerberus_engine.parsing.models import ParsedField, ReadRecord
 from cerberus_engine.parsing.readers.text_boundaries import balanced_span
 from cerberus_engine.plugin_runtime.contracts import ExtractionDefinition
+from cerberus_engine.plugin_runtime.decoder import DecoderContext
 from .common import (SQLITE_OPTIONS, component_metadata, field, node_locator,
                      parse_message, parse_proto, profile, walk_nodes)
 
@@ -55,7 +56,7 @@ STATE_PATHS = {
 ULOG_FIELDS = {
     "sensor_gps": {"timestamp": "uint64", "lon": "float64", "lat": "float64", **dict.fromkeys(("height", "hacc", "vacc", "veln", "vele", "veld", "sacc", "pdop"), "float32"), "fix_type": "uint8", "num_sv": "uint8"},
     "drone_fusion": {"timestamp": "uint64", **dict.fromkeys(("position_x", "position_y", "position_z", "velocity_x", "velocity_y", "velocity_z", "yaw", "pitch", "roll"), "float32"), **dict.fromkeys(("is_hori_valid", "is_vert_valid", "using_fake_fusion", "fusing_source"), "int8")},
-    "fusion_gps": {"timestamp": "uint64", "yaw": "float32", **dict.fromkeys(("gps_status", "filter_gps_valid", "hori_valid", "vert_valid", "gps_health"), "uint8")},
+    "fusion_gps": {"timestamp": "uint64", **dict.fromkeys(("filter_gps_lat", "filter_gps_lon", "position_x", "position_y", "position_z", "velocity_x", "velocity_y", "velocity_z", "roll", "pitch", "yaw"), "float32"), **dict.fromkeys(("gps_status", "filter_gps_valid", "hori_valid", "vert_valid", "gps_health"), "uint8")},
     "sensor_motor": {"timestamp": "uint64", **dict.fromkeys(("motor_rpm_front_left", "motor_rpm_back_left", "motor_rpm_back_right", "motor_rpm_front_right"), "uint16")},
     "control_captain": {"timestamp": "uint64", **dict.fromkeys(("x", "y", "z", "yaw"), "float32"), **dict.fromkeys(("cmd_source", "cmd_frame", "hori_ctrl_type", "vert_ctrl_type", "yaw_ctrl_type"), "uint8")},
     "RCRecvInfo": {**dict.fromkeys(("timestamp", "diff_time", "recv_timestamp", "seq_num"), "uint64"), "control_src_type": "int32", **dict.fromkeys(("convert_gimbal", "convert_pitch", "convert_roll", "convert_thrust", "convert_yaw", "raw_gimbal", "raw_pitch", "raw_roll", "raw_thrust", "raw_yaw"), "float32"), "is_sport_mode": "int8"},
@@ -73,8 +74,9 @@ def _type(value):
 def _aux(path, value, locator, *, occurrence=0, kind=None, **context):
     if kind == "object" and isinstance(value, tuple):
         context["object_pairs"] = True
-    return replace(field(path, value, locator, kind=kind, context={"field_group": "auxiliary", "source_semantics": {}, **context}),
-                   occurrence=occurrence)
+    parsed = field(path, value, locator, kind=kind,
+                   context={"field_group": "auxiliary", "source_semantics": {}, **context})
+    return parsed if type(occurrence) is int and occurrence == 0 else replace(parsed, occurrence=occurrence)
 
 
 def _role(fields, role, locator):
@@ -107,20 +109,27 @@ def _number(original, path, *, integer=False, preserve_integer=False, empty_is_m
                    context={**original.context, "raw_text": original.value, "section": "auxiliary", "field_group": "auxiliary"})
 
 
-def _ulog(record, context):
-    expected = context.configuration["field_types"]
-    for item in record.fields:
+def _validate_ulog_fields(fields, expected):
+    for item in fields:
         if item.value_state == "absent":
             raise fail("PARSE_MISSING_FIELD", "A selected ULog field is absent.", MODULE,
                        locator=item.locator, details={"field": item.field_path})
         if item.data_type != expected[item.field_path]:
             raise fail("UNSUPPORTED_FORMAT", "The selected ULog field type differs from the supported schema.", MODULE,
                        locator=item.locator, details={"field": item.field_path, "actual_type": item.data_type})
+
+
+def _ulog_output(record, fields):
     context_values = dict(record.context)
     if record.locator.get("dataset") == "TrackerFusionInfo":
         context_values["issues"] = ("BBOX_LAYOUT_UNCONFIRMED",)
-    return replace(record, fields=_role(record.fields, "aircraft_sample", record.locator),
+    return replace(record, fields=_role(fields, "aircraft_sample", record.locator),
                    record_kind="ulog_sample", context=context_values)
+
+
+def _ulog(record, context):
+    _validate_ulog_fields(record.fields, context.configuration["field_types"])
+    return _ulog_output(record, record.fields)
 
 
 def _ulog_bundle(record, context):
@@ -131,8 +140,12 @@ def _ulog_bundle(record, context):
     selected = tuple(available.get(name) or ParsedField(name, value_state="absent",
         locator={**record.locator, "field": name}) for name in ULOG_FIELDS[dataset])
     try:
-        return _ulog(replace(record, fields=selected), replace(context,
-            configuration={"field_types": ULOG_FIELDS[dataset]}))
+        if type(record) is not ReadRecord or type(context) is not DecoderContext:
+            return _ulog(replace(record, fields=selected), replace(context,
+                configuration={"field_types": ULOG_FIELDS[dataset]}))
+        # The unchanged input metadata and context are already immutable.
+        _validate_ulog_fields(selected, ULOG_FIELDS[dataset])
+        return _ulog_output(record, selected)
     except ParserError as error:
         marker = ParsedField("__parsed.ulog.schema_supported", False, data_type="bool", locator=record.locator,
             diagnostic=replace(error.diagnostic, severity="warning", scope="field"))
@@ -165,6 +178,7 @@ def _sidecar(record):
     names = {item.field_path for item in record.fields}
     if not {"VideoPath", "StartSystime"}.issubset(names):
         raise fail("PARSE_INVALID_HEADER", "A video sidecar requires VideoPath and StartSystime.", MODULE)
+    collected=[]
     for index, original in enumerate(record.fields):
         if original.field_path not in SIDECAR_KEYS:
             continue
@@ -191,7 +205,9 @@ def _sidecar(record):
                 else:
                     fields.append(ParsedField("__parsed.video_path_basename", value_state="absent", locator=locator,
                                               context={"field_group": "auxiliary", "reason": "EMPTY_BASENAME"}))
-        yield ReadRecord(_role(fields, "media_metadata", locator), locator, source_sequence=index, record_kind="sidecar_property")
+        collected.extend(fields)
+    yield ReadRecord(_role(collected, "media_metadata", record.locator), record.locator,
+                     source_sequence=record.source_sequence, record_kind="sidecar_property")
 
 
 def _waypoint(record):
@@ -273,9 +289,10 @@ def _state_fields(tree, text, locator, parent_path, state_names):
     parent = tree
     if parent_path:
         for name in parent_path.split("."):
-            parent = parent.get(name)
-            if parent is None:
+            candidates = parent.get_all(name)
+            if len(candidates) != 1 or candidates[0].kind != "object":
                 return ()
+            parent = candidates[0]
     branches = [(name, child) for name, child in parent.members if child.kind == "object"]
     if not branches:
         return ()
@@ -388,6 +405,48 @@ def _body_fields(body, locator, filename):
         message_names = [name for name, _ in tree.members if name.endswith(("_request", "_response"))]
         structure["message_kind"] = message_names[0] if len(message_names) == 1 else "rpc"
         structure["wrapper"] = "[rpc]"
+    elif text.startswith("CaptainRequest:") and "CaptainRequestAck:" in text:
+        begin = len("CaptainRequest:")
+        begin += len(text[begin:]) - len(text[begin:].lstrip())
+        _, request_end = balanced_span(text, begin)
+        separator = re.match(r",\s*CaptainRequestAck:\s*", text[request_end:])
+        if separator is None:
+            raise fail("PARSE_INVALID_RECORD", "The captain response wrapper is incomplete.", MODULE, locator=locator)
+        ack_start = request_end + separator.end()
+        _, ack_end = balanced_span(text, ack_start)
+        if not re.fullmatch(r",\s*spent time:\s*[0-9]+\s*", text[ack_end:]):
+            raise fail("PARSE_TRAILING_DATA", "Unexpected bytes follow the captain response.", MODULE, locator=locator)
+        payload = text[ack_start:ack_end]
+        location = _relative_locator(text, ack_start, ack_end, locator)
+        tree = parse_proto(payload)
+        fields.extend(parse_message(payload, location))
+        request = parse_proto(text[begin:request_end])
+        fields.append(_aux("__parsed.captain_request", request.to_value(),
+            _relative_locator(text, begin, request_end, locator),
+            **component_metadata(request, lambda node: node_locator(text[begin:request_end], node,
+                _relative_locator(text, begin, request_end, locator)))))
+        ok = tree.get_all("is_ok")
+        if len(ok) == 1 and ok[0].value is True:
+            states = _state_fields(tree, payload, location, "info", STATE_PATHS[""])
+            fields.extend(replace(item, value="CaptainRequestAck.info") if item.field_path.endswith(".parent_path")
+                          else item for item in states)
+        structure.update(message_kind="CaptainRequestAck", wrapper="CaptainRequestAck")
+        role = "response_reported_state"
+    elif text.startswith("write csv info:"):
+        begin = len("write csv info:")
+        payload = text[begin:]
+        location = _relative_locator(text, begin, len(text), locator)
+        fields.extend(parse_message(payload, location))
+        structure.update(message_kind="TrajectoryData", wrapper="write csv info:")
+        role = "aircraft_sample"
+    elif text.startswith(("Fc Info:", "FC:")):
+        begin = len("Fc Info:") if text.startswith("Fc Info:") else len("FC:")
+        payload = text[begin:]
+        location = _relative_locator(text, begin, len(text), locator)
+        # Keep the complete bounded message, including quaternion and both clocks.
+        # Omitted proto scalars are not synthesized as zero.
+        fields.extend(parse_message(payload, location, repeated=("navigation_info.drone_motor_rpm",)))
+        structure.update(message_kind="Fc Info", measurement_time_unconfirmed=True)
     elif text.startswith("Report captain info("):
         begin = len("Report captain info(")
         if not text.endswith(")"):
@@ -423,7 +482,7 @@ def _body_fields(body, locator, filename):
                                       details={"trailing_bytes": len(text[bounded_end:].encode("utf-8"))})
         payload = text[begin:stop]
         location = _relative_locator(text, begin, stop, locator)
-        fields.extend(parse_message(payload, location, repeated=("events.events",)))
+        fields.extend(parse_message(payload, location, repeated=("events.events", "exceptions.exceptions")))
         event_index = 0
         for item in fields[:]:
             if re.fullmatch(r"events\.events\[[0-9]+\]\.id", item.field_path) and item.value_state == "present":
@@ -432,6 +491,8 @@ def _body_fields(body, locator, filename):
                 if category == "warning":
                     fields.append(_aux("__parsed.warning.code", item.value, item.locator, occurrence=event_index))
                 event_index += 1
+        from ..exception_events import exception_fields
+        fields.extend(exception_fields(fields, payload, location))
         structure["message_kind"] = "PublishToModules"
     elif "[det(cls score xyxywh)]" in text:
         marker = text.index("[det(cls score xyxywh)]") + len("[det(cls score xyxywh)]")
@@ -594,8 +655,19 @@ def _aircraft_log(record, context):
             metadata["issues"] = ("BBOX_COMMON_SHAPE_UNCONFIRMED",)
         if any(item.field_path == "__parsed.warning_class" and item.value == "unconfirmed" for item in fields):
             metadata["issues"] = (*metadata.get("issues", ()), "WARNING_SEMANTICS_UNCONFIRMED")
-        yield ReadRecord(tuple(fields), locator, source_sequence=record.source_sequence * 100_000 + index,
-                         record_kind="aircraft_message", context=metadata)
+        if structure.get("message_kind") == "TrajectoryData":
+            # The printed sample UTC and the header log-written clock are
+            # different observations, so keep them in parent/child records.
+            key = f"aircraft-log:{record.source_sequence}:{index}"
+            yield ReadRecord(tuple(fields[:4]), locator, source_sequence=record.source_sequence * 100_000 + index,
+                record_kind="aircraft_message", record_key=key,
+                context={**metadata, "structure": {"message_kind": "trajectory_log_written"}})
+            yield ReadRecord(_role(body_fields, "aircraft_sample", body_locator), body_locator,
+                source_sequence=record.source_sequence * 100_000 + index, record_kind="trajectory_log_sample",
+                record_key=key + ":sample", parent_key=key, parent_locator=locator, context=metadata)
+        else:
+            yield ReadRecord(tuple(fields), locator, source_sequence=record.source_sequence * 100_000 + index,
+                             record_kind="aircraft_message", context=metadata)
         if trailing_error is not None:
             raise trailing_error
 
@@ -619,7 +691,8 @@ def get_profiles():
         ("ffc_control_captain", "control_captain"), ("captain_rc_recv_info", "RCRecvInfo"),
         ("captain_tracker_frame", "TrackerFrame"), ("captain_tracker_fusion_info", "TrackerFusionInfo")))
     aggregate = tuple(profile("aircraft", name, (ExtractionDefinition("primary", "ulog-v1", "ulog_sample",
-            {"datasets": datasets}, decoder_with_context=_ulog_bundle),)) for name, datasets in (
+            {"datasets": datasets, "field_schemas": {dataset: ULOG_FIELDS[dataset] for dataset in datasets}},
+            decoder_with_context=_ulog_bundle),)) for name, datasets in (
         ("ffc_log", tuple(ULOG_FIELDS)),
         ("captain_ulog", ("RCRecvInfo", "TrackerFrame", "TrackerFusionInfo")),
     ))

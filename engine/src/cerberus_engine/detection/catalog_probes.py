@@ -5,6 +5,7 @@ import io
 import json
 import math
 import plistlib
+from xml.parsers.expat import ExpatError
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator

@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Cerberus.Desktop/Cerberus.Desktop.csproj" />
+    <Project Path="src/Cerberus.EngineClient/Cerberus.EngineClient.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/desktop/Cerberus.Desktop.Smoke/Cerberus.Desktop.Smoke.csproj" />
+  </Folder>
+</Solution>

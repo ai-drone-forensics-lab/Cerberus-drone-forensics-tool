@@ -6,7 +6,7 @@ import re
 from uuid import UUID
 
 from cerberus_engine.mapping.records import canonical
-from cerberus_engine.mapping.validation import validate_record, require, ISSUE_KEYS, _native, logical_id
+from cerberus_engine.mapping.validation import validate_record, require, ISSUE_KEYS, _native, logical_id, _validate_observations
 from .columns import (AUXILIARY_COLUMNS, BASIS_KEYS, INTEGER_COLUMNS, JSON_COLUMNS, LINK_KEYS, NATIVE_CONTROL_COLUMNS,
                       NORMALIZATION_KEYS, QUALITY_KEYS, REAL_COLUMNS, REASON_CODES, RESULT_KEYS,
                       SOURCE_REF_KEYS, TABLE_COLUMNS)
@@ -32,16 +32,58 @@ def validate_mapped_input_record(row):
 def validate_observation(row, observation):
     view = {**row, "observations": [observation], "analysis_observations": [], "mapping_status": "partial" if row["parsed_snapshot"]["errors"] else "mapped", "normalization": None}
     validate_record(view)
+    _observation_field_errors(row, observation)
+
+
+def _observation_field_errors(row, observation):
     errors = {item["issue_id"] for item in row["parsed_snapshot"]["errors"] if item["severity"] == "error"}
+    if not errors:
+        return
+    diagnostics = [entry for entry in row["parsed_snapshot"]["context_inputs"]
+                   if entry.get("name") == "field_diagnostic"
+                   and isinstance(entry.get("value"), dict)
+                   and entry["value"].get("issue_id") in errors]
     for field in (*observation["source_fields"], *observation["context_refs"]):
-        for entry in row["parsed_snapshot"]["context_inputs"]:
+        for entry in diagnostics:
             if (entry.get("name") == "field_diagnostic" and entry.get("field_path") == field["field_path"]
                     and entry.get("locator") == field["locator"] and isinstance(entry.get("value"), dict)
                     and entry["value"].get("issue_id") in errors):
                 raise ValueError("An observation depends on a field with an actual parsing error")
 
 
-def _source(ref, row):
+def _observation_validator(row):
+    """Use only after validate_mapped_input_record, within one synchronous validation.
+
+    The private decoded row is not mutated by these validators. No validation state
+    escapes this call, and every source reference is still checked independently.
+    """
+    fields = [field for section in ("fields", "captures", "auxiliary")
+              for field in row["parsed_snapshot"][section]]
+    field_objects = {id(field) for field in fields}
+    serialized_fields = {canonical(field) for field in fields}
+    # This closure owns one unchanged snapshot; cache by complete observation value.
+    verified_observations = set()
+
+    def validate(observation):
+        try:
+            fingerprint = canonical(observation)
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            fingerprint = None
+        if fingerprint is not None and fingerprint in verified_observations:
+            return
+        view = {**row, "observations": [observation], "analysis_observations": [],
+                "mapping_status": "partial" if row["parsed_snapshot"]["errors"] else "mapped",
+                "normalization": None}
+        _validate_observations(view, field_objects=field_objects, serialized_fields=serialized_fields,
+                               _validated_base=True)
+        _observation_field_errors(row, observation)
+        if fingerprint is not None:
+            verified_observations.add(fingerprint)
+
+    return validate
+
+
+def _source(ref, row, *, observation_validator=None):
     require(isinstance(ref, dict) and set(ref) == SOURCE_REF_KEYS, "Incomplete normalization source reference")
     for key in ("source_input_ref", "source_file_ref", "run_id"):
         UUID(ref[key])
@@ -51,7 +93,11 @@ def _source(ref, row):
             and ref["snapshot_id"] == row["record_ref"]["snapshot_id"], "A quality source must refer to the current mapped record")
     if ref["observation_id"] is not None:
         require(any(item["observation_id"] == ref["observation_id"] for item in row["observations"]), "A quality source observation does not exist")
-        validate_observation(row, next(item for item in row["observations"] if item["observation_id"] == ref["observation_id"]))
+        observation = next(item for item in row["observations"] if item["observation_id"] == ref["observation_id"])
+        if observation_validator is None:
+            validate_observation(row, observation)
+        else:
+            observation_validator(observation)
     require(ref["observation_id"] is not None or ref["path"] is not None, "A source reference must identify actual evidence")
     if ref["path"] is not None:
         pointer(row, ref["path"])
@@ -82,9 +128,16 @@ def _column(column, value):
         require(isinstance(value, str), "Final text must not contain an invented JSON representation")
 
 
-def _validate_normalized_record(row, input_row=None, *, _accounted=()):
-    validate_mapped_input_record(row)
-    if input_row is not None:
+def _validate_normalized_record(row, input_row=None, *, _accounted=(), _mapped_validation=None):
+    if _mapped_validation is None:
+        validate_mapped_input_record(row)
+        observation_validator = _observation_validator(row)
+    else:
+        verified, observation_validator = _mapped_validation
+        require(row.keys() == verified.keys()
+                and all(value is verified[key] for key, value in row.items() if key != "normalization"),
+                "Normalization changed the original mapped record")
+    if input_row is not None and _mapped_validation is None:
         require(canonical({key: value for key, value in row.items() if key != "normalization"}) ==
                 canonical({key: value for key, value in input_row.items() if key != "normalization"}), "Normalization changed the original mapped record")
     norm = row.get("normalization")
@@ -154,7 +207,7 @@ def _validate_normalized_record(row, input_row=None, *, _accounted=()):
             require(isinstance(item["context"], dict) and isinstance(item["basis_refs"], list), "Invalid final-column context")
             require(isinstance(item["source_refs"], list) and item["source_refs"], "A final value needs actual source references")
             for ref in item["source_refs"]:
-                _source(ref, row)
+                _source(ref, row, observation_validator=observation_validator)
                 if ref["observation_id"]:
                     accounted.add(ref["observation_id"])
             expected_rule = {obs["mapping_rule_id"] + "." + column for obs in row["observations"] if obs["observation_id"] in {ref["observation_id"] for ref in item["source_refs"]}}
@@ -168,6 +221,16 @@ def _validate_normalized_record(row, input_row=None, *, _accounted=()):
             if item["status"] == "unavailable":
                 require(item["reason_code"] in REASON_CODES, "An unavailable value needs its canonical reason")
             source_observations = [obs for obs in row["observations"] if obs["observation_id"] in {ref["observation_id"] for ref in item["source_refs"]}]
+            if item["context"].get("identity_source") == "verified_parser_execution":
+                require(table == "aircraft" and column in {"model", "manufacturer"}
+                        and item["context"].get("execution_aircraft_identity") is True
+                        and item["context"].get("execution_identity_column") == column
+                        and item["context"].get("source_path") == "/" + column
+                        and values[column] == row.get(column)
+                        and isinstance(row.get(column), str) and bool(row[column].strip())
+                        and len(source_observations) == 1
+                        and source_observations[0]["common_field"] == "aircraft_sn",
+                        "Aircraft execution identity must equal the verified mapped metadata")
             if "parameters_representation" in item["context"]:
                 from .response import PARAMETERS_FORMAT, typed_parameters, value_limits
                 require(table == "control" and column == "request_parameters_json" and values.get("event_role") == "request"
@@ -284,7 +347,8 @@ def _validate_normalized_record(row, input_row=None, *, _accounted=()):
         require(not norm["records"] and not norm["bases"] and norm["issues"], "Failed records must not publish usable results")
     else:
         require(norm["issues"], "Partial normalization needs actual unavailable or excluded observations")
-    canonical(row)
+    canonical(row if _mapped_validation is None else norm)
+    return observation_validator
 
 
 def validate_normalized_record(row, input_row=None):
@@ -292,7 +356,7 @@ def validate_normalized_record(row, input_row=None):
     _validate_normalized_record(row, input_row)
 
 
-def _validate_routed_record(row, *, expected_row, common_records, common_bases):
+def _validate_routed_record(row, *, expected_row, common_records, common_bases, _mapped_fingerprint=None):
     """Check a router-recompiled result and its complete Common projection."""
     require(isinstance(row, dict) and isinstance(expected_row, dict), "Routed records must be objects")
     require(canonical(row) == canonical(expected_row), "The routed artifact differs from its recompiled source plan")
@@ -300,12 +364,22 @@ def _validate_routed_record(row, *, expected_row, common_records, common_bases):
     require(isinstance(records, list) and isinstance(bases, list), "Common projection collections must be arrays")
     mapped = {**expected_row, "normalization": None}
     combined = {**row, "normalization": {**row["normalization"], "records": records, "bases": bases}}
-    _validate_normalized_record(combined, mapped)
+    if _mapped_fingerprint is None:
+        observation_validator = _validate_normalized_record(combined, mapped)
+    else:
+        require(canonical({**row, "normalization": None}) == _mapped_fingerprint,
+                "Normalization changed the original mapped record")
+        observation_validator = _observation_validator(row)
+        _validate_normalized_record(combined, mapped,
+                                    _mapped_validation=(combined, observation_validator))
 
     # Only the complete, strictly validated projection may account for direct values.
     accounted = {ref["observation_id"] for result in records for quality in result["quality"].values()
                  for ref in quality["source_refs"] if ref["observation_id"] is not None}
-    _validate_normalized_record(row, mapped, _accounted=accounted)
+    # Both views share their exact mapped objects. No callback or validation
+    # receipt leaves this synchronous check; each quality reference is checked.
+    _validate_normalized_record(row, mapped, _accounted=accounted,
+                                _mapped_validation=(combined, observation_validator))
     by_result = {result["result_id"]: result for result in records}
     by_basis = {basis["basis_ref"]: basis for basis in bases}
     for result in row["normalization"]["records"]:

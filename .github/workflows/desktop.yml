@@ -1,0 +1,55 @@
+name: Desktop UI
+on:
+  pull_request:
+    paths:
+      - 'src/Cerberus.Desktop/**'
+      - 'src/Cerberus.EngineClient/**'
+      - 'tests/desktop/**'
+      - 'eng/*desktop*'
+      - 'Cerberus.slnx'
+      - 'global.json'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build
+        run: dotnet build Cerberus.slnx --configuration Release
+      - name: Portable result import
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-portability
+      - name: Cross-model display and locators
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-cross-model
+      - name: Template report export and Evidence provenance
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-report-export
+      - name: Desktop smoke
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build
+      - name: Evidence file and Atom SD intake
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-input-intake
+      - name: Evidence counts and preview availability
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-evidence-modes
+      - name: Analysis stop and DJI intake
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-workflow-ui
+      - name: Original evidence navigation
+        run: dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-origin-navigation
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Engine process cancellation
+        shell: pwsh
+        run: |
+          $python = (Get-Command python).Source
+          dotnet run --project tests/desktop/Cerberus.Desktop.Smoke --configuration Release --no-build -- --verify-process-cancel $python
+      - name: Desktop Python syntax
+        run: python -m compileall -q eng tests/desktop
+      - name: Desktop input transport validation
+        run: python -m unittest discover -s tests/desktop -p test_desktop_inputs.py -v
+      - name: Engine materialized evidence retention
+        run: python -m unittest discover -s tests/desktop -p test_desktop_evidence_browser.py -v

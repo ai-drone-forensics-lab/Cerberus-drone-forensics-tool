@@ -3,14 +3,80 @@
 from collections.abc import Mapping
 import hashlib
 import json
+from math import isfinite
 import re
+from types import MappingProxyType
 from uuid import UUID
 
 from cerberus_engine.mapping.records import canonical
 from .columns import SOURCE_REF_KEYS
 
 
+def _same_native_tree(left, right):
+    """Compare exact JSON builtins without coercing types or signed zero."""
+    kind = type(left)
+    if kind is not type(right):
+        return False
+    if kind is dict:
+        return (all(type(key) is str for key in left)
+                and all(type(key) is str for key in right)
+                and left.keys() == right.keys()
+                and all(_same_native_tree(value, right[key]) for key, value in left.items()))
+    if kind is list:
+        return len(left) == len(right) and all(_same_native_tree(a, b) for a, b in zip(left, right))
+    if kind is float:
+        return isfinite(left) and isfinite(right) and left.hex() == right.hex()
+    return (kind is str or kind is int or kind is bool or left is None) and left == right
+
+
+def _owned_native_copy(original, copied):
+    try:
+        return _same_native_tree(original, copied)
+    except RecursionError:
+        return False
+
+
+class _NonJsonTree(Exception):
+    pass
+
+
+def _copy_json_tree(value, memo=None):
+    """Copy exact JSON builtins without invoking user-defined copy hooks."""
+    kind = type(value)
+    if kind in (str, int, bool) or value is None:
+        return value
+    if kind is float and isfinite(value):
+        return value
+    if kind not in (dict, list):
+        raise _NonJsonTree
+    memo = {} if memo is None else memo
+    key = id(value)
+    if key in memo:
+        original, copied = memo[key]
+        if original is value:
+            if copied is None:
+                raise _NonJsonTree
+            return copied
+    memo[key] = (value, None)
+    if kind is dict:
+        if any(type(key) is not str for key in value):
+            raise _NonJsonTree
+        copied = {key: _copy_json_tree(item, memo) for key, item in value.items()}
+    else:
+        copied = [_copy_json_tree(item, memo) for item in value]
+    memo[key] = (value, copied)
+    return copied
+
+
 def native(value):
+    value_type = type(value)
+    if (value_type is str or value_type is int or value_type is float
+            or value_type is bool or value_type is bytes or value is None):
+        return value
+    if value_type is dict or value_type is MappingProxyType:
+        return {key: native(item) for key, item in value.items()}
+    if value_type is tuple or value_type is list:
+        return [native(item) for item in value]
     if isinstance(value, Mapping):
         return {key: native(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):

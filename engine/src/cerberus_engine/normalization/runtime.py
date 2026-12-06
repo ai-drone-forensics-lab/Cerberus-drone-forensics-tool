@@ -11,12 +11,13 @@ from uuid import UUID
 from cerberus_engine.mapping.records import canonical, stable_id
 from cerberus_engine.parsing.errors import freeze
 
-from .columns import COMMON_COLUMNS, LINK_KEYS, NATIVE_CONTROL_COLUMNS, REASON_CODES, SOURCE_REF_KEYS
-from .context import NormalizationContext, native
+from .columns import COMMON_COLUMNS, LINK_KEYS, NATIVE_CONTROL_COLUMNS, REASON_CODES, SOURCE_REF_KEYS, common_height_ref
+from .context import NormalizationContext, _owned_native_copy, native
 from .conversions import (ConversionError, angle_degrees, anchored_seconds, calendar_utc_seconds,
     elapsed_seconds, epoch_seconds, height_relative, local_neu, numeric, speed_m_s, wgs84_pair)
 from .models import NormalizationRule
-from .validation import validate_mapped_input_record, validate_normalized_record, validate_observation
+from .validation import (_observation_validator, validate_mapped_input_record,
+                         validate_normalized_record, validate_observation)
 
 
 def _problem(code, message):
@@ -82,12 +83,56 @@ class Normalizer:
         self.run_id, self.version = str(UUID(str(run_id))), version
         self.context = NormalizationContext(config)
         self.config, self.config_hash = self.context.config, self.context.config_hash
+        session_factory = getattr(rule_provider, "session_resolver", None)
+        self._sessions = session_factory() if callable(session_factory) else None
 
     def register_evidence(self, row, source_ref, *, target_status="parsed"):
         self.context.register_evidence(row, source_ref, target_status=target_status)
+        if self._sessions is not None:
+            self._sessions.register_evidence(row, source_ref, target_status=target_status)
 
     def seal_evidence(self):
         self.context.seal_evidence()
+        if self._sessions is not None:
+            self._sessions.seal_evidence()
+
+    def attach_session(self, row, results):
+        """Carry a source-verified session through direct and normalized results."""
+        self.attach_aircraft_identity(row, results)
+        assignment = self._sessions.resolve(row) if self._sessions is not None else None
+        if assignment is None:
+            return
+        if (not isinstance(assignment, dict) or not isinstance(assignment.get("session_key"), str)
+                or not assignment["session_key"]):
+            raise ValueError("A resolved session requires a nonempty key and its evidence")
+        for result in results:
+            if "session_key" not in result["links"]:
+                continue
+            result["links"]["session_key"] = assignment["session_key"]
+            for quality in result["quality"].values():
+                quality["context"]["session"] = deepcopy(assignment)
+
+    @staticmethod
+    def attach_aircraft_identity(row, results):
+        """Retain verified execution identity when the plugin requests projection."""
+        for result in results:
+            if result["table"] != "aircraft":
+                continue
+            original = result["quality"].get("serial_number")
+            if not original or not original["context"].get("execution_aircraft_identity"):
+                continue
+            for column in ("manufacturer", "model"):
+                value = row.get(column)
+                if not isinstance(value, str) or not value.strip():
+                    continue
+                quality = deepcopy(original)
+                quality.update(status="preserved", unit=None, time_basis=None,
+                    coordinate_frame=None, basis_refs=[], reason_code=None,
+                    rule_id=original["rule_id"].rsplit(".", 1)[0] + "." + column)
+                quality["context"].update(identity_source="verified_parser_execution",
+                    execution_identity_column=column, source_path="/" + column)
+                result["values"][column] = value
+                result["quality"][column] = quality
 
     def _issue(self, row, code, message, *, observation=None, rule=None, result_id=None, causes=(), serial=0):
         field = observation["source_fields"][0] if observation and observation.get("source_fields") else None
@@ -187,16 +232,25 @@ class Normalizer:
             if time_basis == "relative":
                 definition["clock_origin"] = params.get("origin", "media")
             definition["source_clock"] = {name: deepcopy(params[name]) for name in
-                ("source_unit", "epoch", "origin", "timezone", "date", "gps_utc_offset") if name in params}
+                ("source_unit", "epoch", "origin", "timezone", "date", "gps_utc_offset", "calendar_origin") if name in params}
             if params.get("anchor"):
                 definition["anchor"] = deepcopy(params["anchor"])
         anchor = None
         if override and (isinstance(params.get("origin"), dict) or any(name in params for name in ("anchor", "takeoff_height"))):
             anchor = {key: evidence[0][key] for key in ("source_input_ref", "source_file_ref", "run_id", "record_id", "profile_id", "profile_revision", "snapshot_id")}
+        uncertainty = {"datum": "unverified"} if frame == "GNSS_NATIVE" else {}
+        clock_scope = definition.get("source_definition", {}).get("clock_scope")
+        if (kind == "time" and clock_scope and definition["source_definition"].get("kind")
+                in {"h130_packet_boot_clock", "h130_packet_wall_clock"}):
+            uncertainty["source_boot_interval"] = deepcopy(clock_scope)
+            if time_basis == "relative" and isinstance(clock_scope.get("clock_id"), str):
+                uncertainty["clock"] = {"id": clock_scope["clock_id"]}
+        if rule.context.get("project_rule"):
+            key += ".policy." + hashlib.sha256(canonical(rule.context["project_rule"]).encode("ascii")).hexdigest()[:24]
         return {"basis_ref": kind + ":" + key, "kind": kind, "key": key, "unit": unit,
             "time_basis": time_basis, "coordinate_frame": frame, "reference_key": reference,
             "anchor_record_ref": anchor, "definition": definition,
-            "uncertainty": {"datum": "unverified"} if frame == "GNSS_NATIVE" else {}}
+            "uncertainty": uncertainty}
 
     def _convert(self, row, observation, rule, source, entries):
         from .values import project_value
@@ -216,6 +270,11 @@ class Normalizer:
         if self.run_id == row["run_id"]:
             raise ValueError("Normalization must use a new execution ID")
         result = deepcopy(row)
+        owned = _owned_native_copy(row, result)
+        if owned:
+            row = result
+            validate_mapped_input_record(row)
+            result = dict(row)
         norm = {"run_id": self.run_id, "version": self.version, "config_hash": self.config_hash,
             "status": "completed", "bases": [], "records": [], "analysis_results": [], "issues": []}
         result["normalization"] = norm
@@ -228,11 +287,13 @@ class Normalizer:
             validate_normalized_record(result, row)
             return result
         frozen = freeze(row)
+        check_observation = (_observation_validator(row) if owned else
+                             lambda observation: validate_observation(row, observation))
         frozen_obs = {item["observation_id"]: item for item in frozen["observations"]}
         entries = []
         for observation in row["observations"]:
             try:
-                validate_observation(row, observation)
+                check_observation(observation)
             except (ValueError, KeyError, TypeError):
                 norm["issues"].append(self._issue(row, "NORMALIZATION_INPUT_MISMATCH", "The observation does not match its actual parsed snapshot or mapping identity.", observation=observation, serial=len(norm["issues"])))
                 continue
@@ -320,7 +381,11 @@ class Normalizer:
                         incompatible = True
                     else:
                         target["values"]["event_role"] = next(iter(roles)) if len(roles) == 1 else "mixed"
-                        target["values"]["link_key"] = None
+                        keys={q['context']['rpc_link_key'] for q in target['quality'].values()
+                              if q['context'].get('rpc_link_key')}
+                        if len(keys)>1:
+                            incompatible=True
+                        target["values"]["link_key"] = next(iter(keys)) if len(keys)==1 else None
                 if incompatible:
                     occurrences[table] -= 1
                     for entry in row_slot.values():
@@ -331,7 +396,7 @@ class Normalizer:
                             issue["result_id"] = None
                     continue
                 if target["links"].get("height_basis_ref"):
-                    target["values"]["height_ref"] = target_bases[target["links"]["height_basis_ref"]]["definition"]["origin_kind"]
+                    target["values"]["height_ref"] = common_height_ref(target_bases[target["links"]["height_basis_ref"]]["definition"]["origin_kind"])
                 if target["links"].get("pos_basis_ref"):
                     basis = target_bases[target["links"]["pos_basis_ref"]]
                     if basis["coordinate_frame"] in {"NEU", "SOURCE_LOCAL"}:
@@ -353,5 +418,6 @@ class Normalizer:
             norm["status"] = "failed"
             norm["issues"].append(self._issue(row, "NORMALIZATION_INPUT_INVALID", "The source record has no trustworthy upstream observations.",
                 causes=[item["issue_id"] for item in (*row["issues"], *row["parsed_snapshot"]["errors"]) if item["severity"] == "error"]))
+        self.attach_session(row, norm["records"])
         validate_normalized_record(result, row)
         return result

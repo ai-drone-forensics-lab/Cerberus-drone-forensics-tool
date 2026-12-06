@@ -200,39 +200,25 @@ class HoverMobileMappingTests(unittest.TestCase):
             self.assertEqual([item.source.value["v"] for item in payloads if "v" in item.source.value], [1, 2])
             self.assertNotEqual(commands[1].source.locator, commands[2].source.locator)
 
-    def test_duplicate_supported_payload_blocks_only_its_group_and_retains_command(self):
+    def test_duplicate_supported_payload_is_preserved_as_one_original_group(self):
         for platform in ("android", "ios"):
-            with self.subTest(platform=platform):
-                record, = self.log(platform, "RpcRequest", "id:7 set_time_utc_request{"
-                    "time_utc:1 time_utc:2 time_zone:0 time_zone_str:\"UTC\"}")
-                result = map_mobile(record)
-                self.assertEqual(len(self.observations(record, "request_command")), 1)
-                self.assertFalse(self.observations(record, "request_parameters"))
-                issue, = (item for item in result.issues if item.common_field == "request_parameters")
-                self.assertEqual((issue.code, issue.severity), ("MAPPING_CONDITION_NOT_MET", "warning"))
-                self.assertEqual(len(issue.sources), 2)
-                self.assertEqual({item.value for item in issue.sources}, {1, 2})
-                self.assertTrue(all(any(source is original for original in record.fields) for source in issue.sources))
-                mapper = RecordMapper(map_mobile, run_id=uuid4(), mapping_version="hover-common-v1", parser_version="test")
-                row = mapper.map(record, self.sources[record.file_ref])
-                validate_record(row)
-                self.assertEqual(row["mapping_status"], "partial")
-                self.assertFalse(any(item["common_field"] == "request_parameters" for item in row["observations"]))
+            record, = self.log(platform, "RpcRequest", 'id:7 set_time_utc_request{time_utc:1 time_utc:2 time_zone:0}')
+            payload, = self.observations(record, "request_parameters")
+            self.assertEqual(payload.source.value, (("time_utc",1),("time_utc",2),("time_zone",0)))
+            self.assertEqual(len(self.observations(record,"request_command")),1)
+            mapper = RecordMapper(map_mobile,run_id=uuid4(),mapping_version="hover-common-v5",parser_version="test")
+            row=mapper.map(record,self.sources[record.file_ref]);validate_record(row)
+            self.assertEqual(len([o for o in row['observations'] if o['common_field']=='request_parameters']),1)
 
-    def test_repeated_supported_payloads_stay_separate_and_only_bad_group_is_withheld(self):
-        for platform in ("android", "ios"):
-            with self.subTest(platform=platform):
-                record, = self.log(platform, "RpcRequest", "id:7 "
-                    "set_time_utc_request{time_utc:1 time_zone:0} "
-                    "set_time_utc_request{time_utc:2 time_zone:3 time_zone:4}")
-                commands = self.observations(record, "request_command")
-                parameters = self.observations(record, "request_parameters")
-                self.assertEqual(len(commands), 2)
-                self.assertEqual([item.source.value for item in parameters], [1, 0])
-                self.assertTrue(all(commands[0].source in item.context_fields for item in parameters))
-                issues = [item for item in map_mobile(record).issues if item.code == "MAPPING_CONDITION_NOT_MET"]
-                self.assertEqual(len(issues), 1)
-                self.assertEqual({item.value for item in issues[0].sources}, {3, 4})
+    def test_repeated_supported_payloads_keep_distinct_original_groups(self):
+        for platform in ("android","ios"):
+            record, = self.log(platform,"RpcRequest",'id:7 set_time_utc_request{time_utc:1 time_zone:0} set_time_utc_request{time_utc:2 time_zone:3 time_zone:4}')
+            commands=self.observations(record,"request_command");parameters=self.observations(record,"request_parameters")
+            self.assertEqual(len(commands),2);self.assertEqual(len(parameters),2)
+            self.assertEqual(dict(parameters[0].source.value),{'time_utc':1,'time_zone':0})
+            self.assertEqual(parameters[1].source.value,(("time_utc",2),("time_zone",3),("time_zone",4)))
+            self.assertIs(parameters[0].context_fields[0],commands[0].source)
+            self.assertIs(parameters[1].context_fields[0],commands[1].source)
 
     def test_recording_parents_separate_ids_names_and_valid_starts_without_backfill(self):
         for platform in ("android", "ios"):
@@ -313,7 +299,7 @@ class HoverMobileMappingTests(unittest.TestCase):
         self.assertEqual(latitude.role, "app_event.raw_latitude")
         self.assertEqual(latitude.source_semantics["position_scope"], "app_event")
         self.assertEqual(latitude.context_fields[0].value, 1)
-        self.assertFalse(self.observations(second, "raw_sample_time"))
+        self.assertEqual([o.source.value for o in self.observations(second, "raw_sample_time")], [2.0])
         self.assertFalse(map_mobile(unknown).observations)
         self.assertEqual(map_mobile(unknown).issues[0].code, "MAPPING_NO_RULE")
 

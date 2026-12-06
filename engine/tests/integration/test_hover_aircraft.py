@@ -162,16 +162,18 @@ class HoverAircraftTests(unittest.TestCase):
         payload = "\n".join(name + ":" + value for name, value in values.items()).encode()
         result, records = self.run_bytes("video_sidecar", payload, provisional=True)
         self.assertEqual(result.status, "FAILED")
-        self.assertEqual(len(records), 27)
-        self.assertEqual(result.produced_record_count, 27)
-        rows = {record.fields[0].field_path: record for record in records}
-        self.assertEqual(self.values(rows["VideoWidth"])["VideoWidth"], " 1920 ")
-        self.assertEqual(self.values(rows["VideoWidth"])["__parsed.VideoWidth.value"], 1920)
-        self.assertEqual(self.values(rows["VideoFPS"])["__parsed.VideoFPS.value"], 60.0)
-        self.assertEqual(self.values(rows["Duration"])["__parsed.Duration.value"], 1234)
-        self.assertEqual(self.values(rows["Duration"])["__parsed.Duration.unit"], "ms")
-        self.assertEqual(self.values(rows["VideoPath"])["__parsed.video_path_basename"], "clip.MP4")
-        bad = next(item for item in rows["VideoHeight"].fields if item.field_path == "__parsed.VideoHeight.value")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(result.produced_record_count, 1)
+        row, = records
+        actual=self.values(row)
+        self.assertEqual(actual['VideoWidth'],' 1920 ')
+        self.assertEqual(actual['__parsed.VideoWidth.value'],1920)
+        self.assertEqual(actual['__parsed.VideoFPS.value'],60.0)
+        self.assertEqual(actual['__parsed.Duration.value'],1234)
+        self.assertEqual(actual['__parsed.Duration.unit'],'ms')
+        self.assertEqual(actual['__parsed.video_path_basename'],'clip.MP4')
+        self.assertTrue(set(SIDECAR_KEYS)<=set(actual))
+        bad=next(f for f in row.fields if f.field_path=='__parsed.VideoHeight.value')
         self.assertEqual(bad.value_state, "unreadable")
         self.assertEqual(bad.diagnostic.code, "INVALID_NUMERIC_TOKEN")
 
@@ -181,7 +183,7 @@ class HoverAircraftTests(unittest.TestCase):
         basename = records[0].fields[1]
         self.assertEqual((basename.field_path, basename.value_state), ("__parsed.video_path_basename", "absent"))
         self.assertEqual(self.values(records[-1])["Duration"], "5s")
-        self.assertEqual(records[-1].fields[1].value_state, "unreadable")
+        self.assertEqual(next(f for f in records[-1].fields if f.field_path=="__parsed.Duration.value").value_state, "unreadable")
 
     def test_waypoint_types_raw_cells_and_strict_header_conditions(self):
         result = self.run_bytes("waypoint", b"t,x,y,z,yaw\n 001 ,1.5,-0,3e1,0\n")
