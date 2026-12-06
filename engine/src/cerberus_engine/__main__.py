@@ -66,7 +66,9 @@ def main(argv=None):
             return 0
         registry = PluginRegistry()
         if not args.plugin and not args.plugin_dir:
-            registry.load_directory(Path(__file__).resolve().parents[3] / "plugins")
+            plugin_root = Path(__file__).resolve().parents[3] / "plugins"
+            for name in ("hover_x1_pro", "potensic_atom2", "fimi_x8_se"):
+                registry.load_directory(plugin_root / name)
         for directory in args.plugin_dir:
             registry.load_directory(directory)
         for entry in args.plugin:
