@@ -4481,7 +4481,7 @@ class AssessmentTest(ContractCase):
         # an assessment makes no event, no request and no action
         self.assertEqual((summary.actions, sorted(summary.events)), ({}, ["control_input", "state_change"]))
         rules = json.loads(self.rows("SELECT rule_versions FROM analysis_run")[0][0])
-        self.assertEqual((rules["assessment"], rules["rule:mode.reentry"], rules["rule:impact"]), ("0.3.0", "1", "3"))
+        self.assertEqual((rules["assessment"], rules["rule:mode.reentry"], rules["rule:impact"]), ("0.4.0", "1", "4"))
         ids = self.record_ids()
         (first,) = self.rows("SELECT assessment_id FROM assessment WHERE rule_id = 'mode.reentry'")[0]
         with Tracer(self.analysis, c.path, []) as tracer:
@@ -4573,23 +4573,29 @@ class AssessmentTest(ContractCase):
             ("record_end.without_landing", "observed", "a3", "a3", 103.0, 103.0),
             ("impact", "candidate", "a2", "a2", 102.0, 102.0)])
         peak = self.record_ids()[uid("a2")]
+        ((session_id,),) = self.rows("SELECT session_id FROM assessment WHERE rule_id = 'impact'")
         self.assertEqual(found[1][6:], ([], {
             "anchor": "acceleration_episode",
             "episode": {"peaks": 1, "sensors": 1, "max_g": 16.0, "max_record_id": peak, "from_at": 102.0, "to_at": 102.0},
+            "run": {"peaks": 1, "from_at": 102.0, "to_at": 102.0},
             "supports": ["acceleration_peak", "in_air_before_peak", "records_end_after_peak"], "opposes": [],
-            "unmet": [], "cross_source": [],
+            "unmet": [], "not_counted": [], "cross_source": [],
+            # what the candidate is of: occurrences are counted by it, not by rows
+            "occurrence": {"session_id": session_id, "first_record_id": peak, "last_record_id": peak},
             # what no criterion is set for is named and decides nothing
             "no_criterion": {"attitude_change": "no_attitude_in_the_contract",
-                             "height_change": "no_validated_threshold"}}))
+                             "height_change": "no_validated_threshold",
+                             "sensor_disagreement": "no_validated_criterion"}}))
         self.assertEqual(self.weighed("a2"), [
             ("acceleration_peak", "supports", "a2", "a2", 0), ("records_end_after_peak", "supports", "a3", "a3", 0),
             ("state_before_peak", "supports", "a1", "a3", 0)])
         (version, parameters, limits), = self.rows(
             "SELECT rule_version, parameters, limits FROM assessment WHERE rule_id = 'impact'")
-        self.assertEqual((version, json.loads(parameters)), ("3", {
+        self.assertEqual((version, json.loads(parameters)), ("4", {
             "acceleration_min_g": 5.0, "standard_gravity_m_s2": 9.80665, "window_s": 5.0, "state_hold_s": 5.0}))
         self.assertEqual(json.loads(limits), ["candidate_not_confirmed", "threshold_not_validated_on_flight_data",
-                                              "no_criterion_for_attitude_or_height", "no_statement_on_cause_or_damage"])
+                                              "no_criterion_for_attitude_or_height", "no_statement_on_cause_or_damage",
+                                              "a_row_is_not_an_occurrence"])
         evidence = self.evidence("record_end.without_landing")
         self.assertEqual([row[:4] for row in evidence], [
             ("last_record", "boundary", "a3", "a3"), ("last_state", "state_interval", "a1", "a3"),
@@ -4638,8 +4644,19 @@ class AssessmentTest(ContractCase):
         flight("t", 5000.0, (1, 0, 0, 0, 0), {1: 1.0, 2: 1.2, 3: 0.9, 4: 1.0}, key="T", file_ref=FILE_4)
         # U: two sensors read a peak in the air, and the flight goes on and lands
         flight("u", 6000.0, landed, {2: (1.0, 1.0), 3: (16.0, 12.0), 4: (1.0, 1.0)}, key="U")
-        # W: 9 g in the air, in m/s2, and the ground a second later with no landing reported
+        # W: 9 g in the air, in m/s2, and the ground a second later. Nothing reports a flight phase, so nothing
+        # would have reported a landing: the ground is not told from the one a flight ends on
         flight("w", 7000.0, (1, 0, 0, 1), {1: 9.8, 2: 88.3, 3: 9.8}, key="W", unit="m/s2")
+        # Y: the same, with the airborne phase reported up to the ground and no landing
+        flight("y", 7500.0, (1, 0, 0, 1), {1: 1.0, 2: 9.0, 3: 1.0}, key="Y")
+        for name, utc_s in (("yp1", 7500.5), ("yp2", 7501.5)):
+            self.stated(run, name, utc_s, "flight_state", 2, "flight.phase.airborne", role="Phase")
+        # Z: the same, and the landing phase is reported between the peak and the ground
+        flight("z", 7700.0, (1, 0, 0, 0, 1), {1: 1.0, 2: 9.0, 3: 1.0}, key="Z")
+        for name, utc_s, code, key in (("zp1", 7700.5, 2, "flight.phase.airborne"),
+                                       ("zp2", 7701.5, 2, "flight.phase.airborne"),
+                                       ("zl1", 7702.5, 4, "flight.phase.landing")):
+            self.stated(run, name, utc_s, "flight_state", code, key, role="Phase")
         # V: a peak in records that tell nothing of flight or ground
         for name, utc_s, value in (("v1", 8001.0, 1.0), ("v2", 8002.0, 16.0), ("v3", 8003.0, 1.0)):
             self.rec(run, name, "android")
@@ -4658,18 +4675,21 @@ class AssessmentTest(ContractCase):
         self.assertEqual({name: (row[0], row[1], row[3]["supports"], row[3]["opposes"], row[3]["unmet"])
                           for name, row in found.items() if name[0] != "x"}, {
             "p3": ("not_met", "p3", ["acceleration_peak", "in_air_before_peak"], [], ["observation_beside_the_peak"]),
-            "q4": ("not_met", "q4", ["acceleration_peak", "in_air_before_peak", "ground_contact_after_peak"],
-                   ["landing_mode", "landing_phase"], []),
+            "q4": ("not_met", "q4", ["acceleration_peak", "in_air_before_peak"], ["landing_mode", "landing_phase"],
+                   ["observation_beside_the_peak"]),
             "r3": ("insufficient", "r3", ["records_end_without_landing"], [], ["acceleration_peak"]),
             "s10": ("insufficient", "s10", ["records_end_without_landing"], [], ["acceleration_peak"]),
             "t4": ("not_met", "t4", ["records_end_without_landing"], ["no_acceleration_peak_before_end"],
                    ["acceleration_peak"]),
             "u3": ("candidate", "u3", ["acceleration_peak", "in_air_before_peak", "second_sensor"], [], []),
-            "w2": ("candidate", "w2", ["acceleration_peak", "in_air_before_peak", "ground_contact_after_peak"], [], []),
+            "w2": ("insufficient", "w2", ["acceleration_peak", "in_air_before_peak"], [],
+                   ["observation_beside_the_peak"]),
+            "y2": ("candidate", "y2", ["acceleration_peak", "in_air_before_peak", "ground_contact_after_peak"], [], []),
+            "z2": ("not_met", "z2", ["acceleration_peak", "in_air_before_peak"], [], ["observation_beside_the_peak"]),
             "v2": ("insufficient", "v2", ["acceleration_peak"], [], ["observation_beside_the_peak"])})
         # what is missing is named; a rule that is not met misses nothing
         self.assertEqual({name: row[2] for name, row in found.items() if row[0] != "insufficient"},
-                         {name: [] for name in ("p3", "q4", "t4", "u3", "w2")} | {
+                         {name: [] for name in ("p3", "q4", "t4", "u3", "y2", "z2")} | {
                              name: [] for name, row in found.items() if name[0] == "x" and row[0] != "insufficient"})
         self.assertEqual(found["r3"][2], [{"requirement": "verified_measurement", "quantity": "acceleration_norm",
                                            "reasons": {"imu1": "reference_unconfirmed"}}])
@@ -4677,10 +4697,25 @@ class AssessmentTest(ContractCase):
                                             "sensor": "imu1", "last_before_end_s": 9.0}])
         self.assertEqual(found["v2"][2], [{"requirement": "flight_state_before_peak"}])
         self.assertAlmostEqual(found["w2"][3]["episode"]["max_g"], 88.3 / 9.80665, places=5)
+        # the ground after a peak stands beside it only where it is told from a landing; why it is not is named
+        self.assertEqual(found["w2"][2], [{"requirement": "flight_phase_before_ground_contact"}])
+        self.assertEqual({name: found[name][3]["not_counted"] for name in ("q4", "w2", "y2", "z2")}, {
+            "q4": [{"observation": "ground_contact_after_peak", "reasons": ["landing_reported"], "after_peak_s": 1.0}],
+            "w2": [{"observation": "ground_contact_after_peak", "reasons": ["no_flight_phase_reported"],
+                    "after_peak_s": 1.0}],
+            "y2": [],
+            "z2": [{"observation": "ground_contact_after_peak", "reasons": ["landing_reported"], "after_peak_s": 2.0}]})
         self.assertEqual(self.weighed("q4"), [
-            ("acceleration_peak", "supports", "q4", "q4", 0), ("ground_contact_after_peak", "supports", "q5", "q5", 0),
+            ("acceleration_peak", "supports", "q4", "q4", 0), ("ground_contact_after_peak", "context", "q5", "q5", 0),
             ("state_before_peak", "supports", "q1", "q4", 0), ("state_before_peak", "opposes", "ql1", "ql1", 0),
             ("state_before_peak", "opposes", "qp1", "qp1", 0)])
+        self.assertEqual(sorted(self.weighed("y2")), [
+            ("acceleration_peak", "supports", "y2", "y2", 0), ("ground_contact_after_peak", "supports", "y3", "y3", 0),
+            ("state_before_peak", "supports", "y1", "y2", 0), ("state_before_peak", "supports", "yp1", "yp2", 0)])
+        self.assertEqual(sorted(self.weighed("z2")), [
+            ("acceleration_peak", "supports", "z2", "z2", 0), ("ground_contact_after_peak", "context", "z4", "z4", 0),
+            ("landing_before_ground_contact", "context", "zl1", "zl1", 0),
+            ("state_before_peak", "supports", "z1", "z3", 0), ("state_before_peak", "supports", "zp1", "zp2", 0)])
         self.assertEqual(self.weighed("t4"), [("last_record", "supports", "t4", "t4", 0),
                                               ("acceleration_before_end", "opposes", "t1", "t4", 0)])
         # the restart of X is no impact, and neither is the end of the records before it
@@ -4690,6 +4725,99 @@ class AssessmentTest(ContractCase):
                          set())
         self.assertEqual(summary.assessments["impact/candidate"], 2)
         self.assertEqual(summary.actions, {})
+
+    def test_peaks_that_go_on_are_weighed_by_episode_and_a_reported_landing_is_no_impact(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        # L (issue #203): a flight that lands as its source reports: airborne up to l30, the landing phase from
+        # 30.5 s, the ground at l34. One sensor reads 6 g every second from l3 to l33, the other 1 g throughout
+        items = {f"l{n}": [self.norm(run, f"l{n}", 1.0),
+                           *([self.norm(run, f"l{n}", 6.0, sensor="imu2")] if 3 <= n <= 33 else [])]
+                 for n in range(1, 35)}
+        self.air(run, [f"l{n}" for n in range(36)], [1000.0 + n for n in range(36)], (1, *(0,) * 33, 1, 1), key="L",
+                 items=items)
+        for n in range(8):
+            self.stated(run, f"lp{n}", 1001.5 + 4 * n, "flight_state", 2, "flight.phase.airborne", role="Phase")
+        for n in range(4):
+            self.stated(run, f"ll{n}", 1030.5 + n, "flight_state", 4, "flight.phase.landing", role="Phase")
+        # H: the same sensor from h3 to h20 of a flight whose source reports no landing: airborne up to the ground
+        # at h22, two seconds after the last peak
+        self.air(run, [f"h{n}" for n in range(24)], [2000.0 + n for n in range(24)], (1, *(0,) * 21, 1, 1), key="H",
+                 items={f"h{n}": [self.norm(run, f"h{n}", 6.0, sensor="imu2")] for n in range(3, 21)})
+        for n in range(6):
+            self.stated(run, f"hp{n}", 2001.5 + 4 * n, "flight_state", 2, "flight.phase.airborne", role="Phase")
+
+        summary = self.analyse()
+
+        found = self.impacts()
+        alone = ["acceleration_peak", "in_air_before_peak"], [], ["observation_beside_the_peak"]
+        # the run of 30 s is no occurrence. It is cut where the landing is reported and by the window; what reads the
+        # same is one row, and the state of each part is its own
+        self.assertEqual({name: (row[0], row[1], row[3]["supports"], row[3]["opposes"], row[3]["unmet"])
+                          for name, row in found.items()}, {
+            "l3": ("not_met", "l24", *alone), "l25": ("not_met", "l30", *alone),
+            "l31": ("not_met", "l33", alone[0], ["landing_phase"], alone[2]),
+            "h3": ("not_met", "h14", *alone), "h15": ("not_met", "h20", *alone)})
+        ids = self.record_ids()
+        self.assertEqual(found["l3"][3]["episode"], {
+            "peaks": 22, "sensors": 1, "max_g": 6.0, "max_record_id": ids[uid("l3")], "from_at": 1003.0,
+            "to_at": 1024.0, "episodes": 4})
+        self.assertEqual([row[3]["run"] for name, row in found.items() if name[0] == "l"],
+                         [{"peaks": 31, "from_at": 1003.0, "to_at": 1033.0}] * 3)
+        # the ground follows the last peaks in the air and those of the landing: it is where the flight ends
+        ended = ["landing_reported", "peaks_sustained"]
+        self.assertEqual([found[name][3]["not_counted"] for name in ("l3", "l25", "l31")], [
+            [], [{"observation": "ground_contact_after_peak", "reasons": ended, "after_peak_s": 4.0}],
+            [{"observation": "ground_contact_after_peak", "reasons": ended, "after_peak_s": 1.0}]])
+        # H reports no landing, and its peaks have gone on for 17 s: they end with the flight, they mark no moment
+        self.assertEqual(found["h15"][3]["not_counted"], [
+            {"observation": "ground_contact_after_peak", "reasons": ["peaks_sustained"], "after_peak_s": 2.0}])
+        self.assertEqual(sorted(self.weighed("l25")), [
+            ("acceleration_peak", "supports", "l25", "l30", 0),
+            ("ground_contact_after_peak", "context", "l34", "l35", 0),
+            ("landing_before_ground_contact", "context", "ll0", "ll3", 0),
+            # what the other sensor read around the peaks is named, and decides nothing
+            ("other_sensor_around_peak", "context", "l20", "l34", 0),
+            ("state_before_peak", "supports", "l1", "l33", 0), ("state_before_peak", "supports", "lp0", "lp7", 0)])
+        self.assertEqual(sorted(self.weighed("l31")), [
+            ("acceleration_peak", "supports", "l31", "l33", 0),
+            ("ground_contact_after_peak", "context", "l34", "l35", 0),
+            ("other_sensor_around_peak", "context", "l26", "l34", 0),
+            ("state_before_peak", "opposes", "ll0", "ll3", 0), ("state_before_peak", "supports", "l1", "l33", 0)])
+        (other,) = [row[4] for row in self.evidence("impact") if row[0] == "other_sensor_around_peak"][:1]
+        self.assertEqual(other, {"quantity": "acceleration_norm", "sensor": "imu1", "samples": 29, "max_g": 1.0})
+        self.assertEqual(summary.assessments, {"impact/not_met": 5})
+
+    def test_two_sensors_stand_beside_each_other_in_one_episode_and_nowhere_else_in_a_run(self):
+        c = self.common
+        run = c.run(uid("run-a"))
+        # N: one sensor reads 6 g every second from n3 to n22 and the other 9 g at n5 alone. The flight lands as its
+        # source reports, three seconds after the last peak
+        items = {f"n{n}": [self.norm(run, f"n{n}", 9.0 if n == 5 else 1.0),
+                           self.norm(run, f"n{n}", 6.0 if 3 <= n <= 22 else 1.0, sensor="imu2")] for n in range(1, 25)}
+        self.air(run, [f"n{n}" for n in range(27)], [1000.0 + n for n in range(27)], (1, *(0,) * 24, 1, 1), key="N",
+                 items=items)
+        for n in range(6):
+            self.stated(run, f"np{n}", 1001.5 + 4 * n, "flight_state", 2, "flight.phase.airborne", role="Phase")
+        for n in range(3):
+            self.stated(run, f"nl{n}", 1022.5 + n, "flight_state", 4, "flight.phase.landing", role="Phase")
+
+        summary = self.analyse()
+
+        found = self.impacts()
+        # the two sensors are beside each other in the five seconds of n5 to n10, not over the run of twenty; and the
+        # ground at its end is not put beside the peak of fifteen seconds before
+        self.assertEqual({name: (row[0], row[1], row[3]["supports"][2:], row[3]["episode"]["sensors"])
+                          for name, row in found.items()}, {
+            "n3": ("not_met", "n4", [], 1), "n5": ("candidate", "n10", ["second_sensor"], 2),
+            "n11": ("not_met", "n16", [], 1), "n17": ("not_met", "n22", [], 1)})
+        ids = self.record_ids()
+        ((session_id,),) = self.rows("SELECT DISTINCT session_id FROM assessment WHERE rule_id = 'impact'")
+        self.assertEqual((found["n5"][3]["occurrence"], found["n5"][3]["run"]), (
+            {"session_id": session_id, "first_record_id": ids[uid("n5")], "last_record_id": ids[uid("n10")]},
+            {"peaks": 21, "from_at": 1003.0, "to_at": 1022.0}))
+        self.assertEqual(found["n17"][3]["not_counted"][0]["reasons"], ["landing_reported", "peaks_sustained"])
+        self.assertEqual(summary.assessments, {"impact/not_met": 3, "impact/candidate": 1})
 
     def test_a_session_that_ends_with_its_key_is_read_from_the_phase_its_source_last_reported(self):
         c = self.common
@@ -4767,23 +4895,27 @@ class AssessmentTest(ContractCase):
                  for kind in (entry["kind"] for entry in json.loads(boundary))}
         self.assertEqual(kinds, {"key_start", "key_end"})
 
-    def pair(self, *, fixes=True, phone_from=0):
+    def pair(self, *, fixes=True, phone_from=0, phone_to=30, noisy=False, peaks=(29,), ground_from=31):
         """An aircraft flight and a phone's records of it under one key, a record a second, neither of which lands.
         A sensor of the aircraft reads 9 g at a29 and its records end at a30. The phone writes a record 1.75 s
-        before the aircraft's clock reads the time of it; phone_from is the number of its first record."""
+        before the aircraft's clock reads the time of it; phone_from and phone_to are the numbers of its first and
+        last record. noisy: a second sensor of the aircraft reads 6 g at every record from a5 to a29. peaks: the
+        records where the first reads 9 g. ground_from: the first record the aircraft reports the ground at."""
         c = self.common
         aircraft = c.run(uid("run-aircraft"))
         phone = c.run(uid("run-android"), input_ref=INPUT_B, parse_run=2)
         for run, platform, prefix, clock, input_ref, first in ((aircraft, "aircraft", "a", 0.0, INPUT_A, 0),
                                                                (phone, "android", "p", -1.75, INPUT_B, phone_from)):
-            for n in range(first, 31):
+            for n in range(first, 31 if platform == "aircraft" else phone_to + 1):
                 name = f"{prefix}{n}"
                 self.rec(run, name, platform, input_ref=input_ref)
-                items = [self.norm(run, name, 9.0 if n == 29 else 1.0)] if platform == "aircraft" and n >= 25 else None
+                items = [self.norm(run, name, 9.0 if n in peaks else 1.0)] if platform == "aircraft" and n >= 25 else []
+                if platform == "aircraft" and noisy and 5 <= n <= 29:
+                    items.append(self.norm(run, name, 6.0, sensor="imu2"))
                 position = {"lat": 37.0 + 0.00002 * n, "lon": 127.0} if fixes else {}
                 c.sample(run, uid(name), 1000.0 + n + clock, role="State", key="K1",
-                         quality=None if items is None else self.envelope(items), **position)
-                c.behavior(run, uid(name), on_ground=1 if n == 0 else 0)
+                         quality=self.envelope(items) if items else None, **position)
+                c.behavior(run, uid(name), on_ground=int(n == 0 or (platform == "aircraft" and n >= ground_from)))
 
     def test_a_linked_session_is_put_beside_a_peak_through_the_measured_clock_relation(self):
         from cerberus_engine.analysis.trace import Tracer
@@ -4826,8 +4958,11 @@ class AssessmentTest(ContractCase):
         self.assertEqual([row[:6] for row in linked], [
             ("a29", "linked_acceleration_peak", link_id, 1029.0, -1.75, 0.05),
             ("p30", "linked_records_end_after_peak", link_id, 1028.25, 1.75, 0.05)])
-        self.assertEqual(json.loads(linked[1][6]), {"kind": "last_observed", "after_peak_s": 1.0, "order": "after_peak"})
+        self.assertEqual(json.loads(linked[1][6]), {"kind": "last_observed", "after_peak_s": 1.0})
         self.assertEqual(found["p30"][3]["cross_source"][0]["apart_s"], 1.0)
+        # the two rows are of one occurrence, the episode of the aircraft: it is counted once
+        self.assertEqual(found["p30"][3]["occurrence"], found["a29"][3]["occurrence"])
+        self.assertEqual(found["a29"][3]["occurrence"]["first_record_id"], ids[uid("a29")])
         self.assertEqual(summary.assessments["impact/candidate"], 2)
         # impact combines, so it does not carry the limit of the rules that read one session
         self.assertEqual(self.rows("SELECT DISTINCT rule_id FROM assessment WHERE limits LIKE '%linked_session_not_combined%'"),
@@ -4838,6 +4973,66 @@ class AssessmentTest(ContractCase):
         with Tracer(self.analysis, self.common.path, []) as tracer:
             self.assertIn(("linked_acceleration_peak_first", ids[uid("a29")]), tracer.records_of("assessment", row))
             self.assertIn(("clock_device", ids[uid("p0")]), tracer.records_of("session_link", link_id))
+
+    def test_the_end_of_linked_records_stands_beside_the_last_peaks_of_a_run_that_is_over(self):
+        # issue #203: a sensor of the aircraft reads the threshold for 24 s, the other at the last second alone, and
+        # the records of both sessions end a second later
+        self.pair(noisy=True)
+        summary = self.analyse()
+        found = self.impacts()
+        self.assertEqual({name: (row[0], row[1], row[3]["supports"][2:]) for name, row in found.items()}, {
+            "a5": ("not_met", "a23", []),
+            "a24": ("candidate", "a29", ["second_sensor", "records_end_after_peak", "linked_records_end_after_peak"]),
+            "p30": ("candidate", "p30", [])})
+        self.assertEqual(found["a5"][3]["episode"]["episodes"], 4)
+        # the end of the phone's records is seven seconds after the peaks before: it is not put beside them
+        self.assertEqual([(entry["observation"], entry["combined"], entry.get("reason"), entry.get("apart_s"))
+                          for entry in found["a5"][3]["cross_source"]],
+                         [("state_at_peak", True, None, None), ("records_end", False, "outside_window", 7.0)])
+        # one occurrence in two rows: the last five seconds of the run, with the peaks of both sensors
+        self.assertEqual(found["p30"][3]["occurrence"], found["a24"][3]["occurrence"])
+        entry = found["p30"][3]["cross_source"][0]
+        self.assertEqual((entry["combined"], entry["apart_s"], entry["time_error_s"], entry["episode"]["peaks"],
+                          entry["episode"]["sensors"], entry["episode"]["max_g"]), (True, 1.0, 0.05, 7, 2, 9.0))
+        self.assertEqual(summary.assessments["impact/candidate"], 2)
+
+    def test_the_end_of_linked_records_stands_beside_the_peak_in_the_air_and_not_the_one_on_the_ground(self):
+        # 9 g at a28 in the air, the ground at a29 with 9 g again, and the phone's records end a second later with
+        # no landing shown: the run of two peaks is cut where the ground is reported
+        self.pair(peaks=(28, 29), ground_from=29)
+        self.analyse()
+        found = self.impacts()
+        self.assertEqual({name: (row[0], row[1], row[3]["supports"][2:], row[3]["opposes"])
+                          for name, row in found.items()}, {
+            "a28": ("candidate", "a28", ["linked_records_end_after_peak"], []),
+            # the end follows the peak on the ground as well, and the ground stands against that one
+            "a29": ("not_met", "a29", ["linked_records_end_after_peak"], ["on_ground"]),
+            "p30": ("candidate", "p30", [], [])})
+        # nothing reports a flight phase, so the ground itself is not counted: the candidate rests on the phone
+        self.assertEqual(found["a28"][3]["not_counted"][0]["reasons"], ["no_flight_phase_reported"])
+        # the phone's row is of the peak in the air; the one on the ground is named and not what it stands beside
+        self.assertEqual(found["p30"][3]["occurrence"], found["a28"][3]["occurrence"])
+        self.assertEqual([(entry["combined"], entry.get("reason"), entry.get("readings"), entry["apart_s"])
+                          for entry in found["p30"][3]["cross_source"]],
+                         [(True, None, None, 2.0), (False, "not_in_the_air", ["on_ground"], 1.0)])
+        self.assertEqual([row[:2] for row in self.weighed("p30") if row[4]],
+                         [("linked_acceleration_peak", "supports"), ("state_before_peak", "supports")])
+
+    def test_linked_records_that_end_while_the_peaks_go_on_stand_beside_none_of_them(self):
+        # the phone's records end at p20, 1020 s on the aircraft's clock, and the sensor reads the threshold from
+        # a5 to a29: the end lies within five seconds of the peaks before it, and is not where they stop
+        self.pair(noisy=True, phone_to=20)
+        self.analyse()
+        found = self.impacts()
+        self.assertEqual({name: (row[0], row[1], row[3]["supports"][2:], row[3]["opposes"])
+                          for name, row in found.items()}, {
+            "a5": ("not_met", "a23", [], []),
+            "a24": ("candidate", "a29", ["second_sensor", "records_end_after_peak"], []),
+            "p20": ("not_met", "p20", [], ["linked_peaks_go_on_after_end"])})
+        ended = [entry for entry in found["a5"][3]["cross_source"] if entry["observation"] == "records_end"]
+        self.assertEqual([(entry["combined"], entry["reason"], entry["apart_s"]) for entry in ended],
+                         [(False, "end_before_last_peak", -3.0)])
+        self.assertEqual(self.weighed("p20")[1][:2], ("linked_acceleration_before_end", "opposes"))
 
     def test_a_linked_session_is_not_combined_where_the_clock_relation_does_not_reach(self):
         # no fixes: the relation is measured at the takeoff alone, between records a second apart, and the peak lies
@@ -5213,12 +5408,19 @@ class TrackOffsetTest(unittest.TestCase):
                          (None, "not_settled"))
         self.assertEqual(links.clock_fit(aircraft, device[:5]), (None, "no_track_pairs"))
 
-    def test_an_end_is_near_a_peak_only_where_the_error_of_the_clocks_leaves_no_doubt(self):
+    def test_an_end_follows_a_peak_only_where_the_error_of_the_clocks_leaves_no_doubt(self):
         from cerberus_engine.analysis.assess import Assessor
-        near = Assessor._near                    # the end minus the peak, and the error of that; the window is 5 s
-        self.assertEqual((near(1.0, 0.05), near(4.0, 1.0), near(-0.2, 0.5)), (True, True, True))
-        self.assertEqual((near(8.0, 1.0), near(-1.0, 0.5)), (False, False))     # outside; shown to end before it
-        self.assertEqual((near(1.0, 4.5), near(5.5, 1.0), near(0.0, 6.0)), (None, None, None))
+        # the end minus the last peak of the episode, and of its run; the error of the clocks. The window is 5 s
+        follows = Assessor._follows
+        self.assertEqual((follows(1.0, 1.0, 0.05), follows(4.0, 4.0, 1.0), follows(1.168, 1.168, 0.25)),
+                         ((True, None),) * 3)
+        # outside the window; before the last peak of the episode, or of a run that goes on after it
+        self.assertEqual((follows(8.0, 8.0, 1.0), follows(-1.0, -1.0, 0.5), follows(3.0, -9.0, 0.05)),
+                         ((False, "outside_window"), (False, "end_before_last_peak"), (False, "end_before_last_peak")))
+        # what the error leaves open: whether the end lies after the peak at all, and the window
+        self.assertEqual((follows(-0.2, -0.2, 0.5), follows(0.2, 0.2, 0.5), follows(1.0, 1.0, 4.5)),
+                         ((None, "order_not_established"),) * 3)
+        self.assertEqual((follows(4.5, 4.5, 1.0), follows(3.0, 3.0, 2.5)), ((None, "time_error_exceeds_window"),) * 2)
 
 
 class StepRuleTest(unittest.TestCase):
