@@ -6,6 +6,8 @@ import re
 
 from cerberus_engine.mapping.models import MappingIssue, MappingResult, ObservationDraft
 
+STATE_CLOCK_MESSAGES = frozenset({'CaptainInfo', 'HeartBeatInfo', 'H130PBCaptainInfo', 'H130PBEventPb'})
+
 
 _KEYS = (
     "aircraft_sn", "device_model", "app_id", "app_version", "account_email",
@@ -21,7 +23,7 @@ _KEYS = (
     "media_type", "media_starttime", "media_endtime",
 )
 _UNAVAILABLE = frozenset((
-    "raw_flight_elapsed", "raw_log_elapsed", "raw_satellite_count", "motor_state", "tracking_state",
+    "raw_flight_elapsed", "raw_satellite_count", "motor_state", "tracking_state",
     "target_detection_state", "target_bbox", "command_state", "flight_action",
     "gesture_control_available", "media_endtime",
 ))
@@ -52,6 +54,7 @@ _SAMPLE = {
 _DIRECT_ANDROID = {
     "RpcResponse.get_activate_state_response.manufacture_info.sn": "aircraft_sn",
     "FlightRealtimeLog.boot_timestamp": "raw_boot_elapsed",
+    "FlightRealtimeLog.timestamp": "raw_sample_time",
     "FlightRealtimeLog.flight_mode.type": "flight_mode",
     "HeartBeatInfo.flight_mode.type": "flight_mode",
     "RpcResponse.get_flight_mode_response.type": "flight_mode",
@@ -64,6 +67,7 @@ _DIRECT_IOS = {
     "H130PBRpcResponse.get_activate_state_response.manufacture_info.sn": "aircraft_sn",
     "H130PBRpcResponse.get_all_flight_modes_settings_response.follow_settings.dynamic_control_enable": "manual_control_enabled",
     "H130PBFlightRealtimeLog.boot_timestamp": "raw_boot_elapsed",
+    "H130PBFlightRealtimeLog.timestamp": "raw_sample_time",
     "H130PBFlightRealtimeLog.flight_mode.type": "flight_mode",
     "H130PBEventPb.can_dynamic_control_event.can_dynamic_control": "manual_control_enabled",
     "H130PBRpcResponse.heartbeat_info_response.can_dynamic_control.can_dynamic_control": "manual_control_enabled",
@@ -196,6 +200,17 @@ def _sample(mapping, platform):
 
 
 def _messages(mapping, platform):
+    structure = mapping.record.context.get('structure', {})
+    if platform == 'android' and structure.get('message_kind') == 'FlightUseCases':
+        name = _single(mapping.index, '__parsed.app_command.name')
+        result = _single(mapping.index, '__parsed.app_command.result')
+        if name is not None and name.value in {'takeOff','land'}:
+            if structure.get('phase') == 'request' and result is None:
+                mapping.add('request_command', name, semantics={'event_role':'request','source_role':'app_command_request','result_scope':'app_use_case'})
+            elif structure.get('phase') == 'result' and result is not None and result.value == 'success':
+                for key in ('request_result','command_state'):
+                    mapping.add(key, result, contexts=(name,), semantics={'event_role':'command_state','source_role':'app_command_result','result_scope':'app_use_case'})
+        return
     direct = _DIRECT_ANDROID if platform == "android" else _DIRECT_IOS
     for item in mapping.record.fields:
         if item.field_path in direct:
@@ -204,6 +219,8 @@ def _messages(mapping, platform):
             if item.field_path == _STORED_FOLLOW:
                 semantics = {"control_scope": "stored_setting", "capability_scope": "stored_setting",
                              "setting_scope": "follow_settings"}
+            if key == "raw_sample_time" and mapping.record.record_kind == "realtime_packet":
+                semantics.update(source_role="packet_creation_time", source_clock="aircraft_AP_REALTIME")
             mapping.add(key, item, semantics=semantics)
         state_key = _STATE_RULES[platform].get(item.field_path)
         if state_key is not None:
@@ -277,14 +294,9 @@ def _rpc(mapping, platform):
         duplicates = ()
         if support.value == "supported":
             command = item
-            prefix = expected_parent[flow] + "." + name
             parent_payload = _single(mapping.index, base + ".payload")
-            selected = tuple(part for part in mapping.record.fields
-                if parent_payload is not None and _inside(part, parent_payload)
-                and ((path := re.sub(r"\[\d+\]", "", part.field_path)) == prefix or path.startswith(prefix + ".")))
-            counts = Counter(re.sub(r"\[\d+\]", "", part.field_path) for part in selected)
-            duplicates = tuple(part for part in selected if counts[re.sub(r"\[\d+\]", "", part.field_path)] > 1)
-            payloads = tuple(part for part in selected if _available(part))
+            payloads = () if parent_payload is None else (parent_payload,)
+            duplicates = ()
         else:
             candidates = tuple(part for part in mapping.record.fields
                 if re.fullmatch(r"__parsed\.additional_rpc\[\d+\]\.message_name", part.field_path)
@@ -404,6 +416,11 @@ def _ios_metadata(mapping, profile):
                             semantics={"record_role": "app_event", "analytics_type": row_type.value,
                                        "position_scope": "app_event"} if key.startswith("raw_l") else
                                       {"record_role": "app_event", "analytics_type": row_type.value})
+        clock = _single(mapping.index, "ZZDataCache.timeStamp")
+        if clock is not None:
+            mapping.add("raw_sample_time", clock, contexts=(row_type,), role="app_event.raw_sample_time",
+                        semantics={"record_role": "app_event", "analytics_type": row_type.value,
+                                   "source_role": "analytics_event_time"})
 
 
 def _media(mapping):
@@ -437,6 +454,18 @@ def map_mobile(record):
     if profile == "app_log":
         _sample(mapping, platform)
         _messages(mapping, platform)
+        message = mapping.record.context.get("structure", {}).get("message_kind")
+        rpc_messages = {"RpcRequest", "RpcResponse", "H130PBRpcRequest", "H130PBRpcResponse"}
+        timed_state = message in STATE_CLOCK_MESSAGES and any(o.common_field in {
+            'flight_state','flight_mode','flight_substate','flight_task','motor_state',
+            'tracking_state','target_detection_state','warning_event'} for o in mapping.observations)
+        if message in rpc_messages or timed_state or message == 'FlightUseCases':
+            clock = _single(mapping.index, "__parsed.log.clock")
+            if clock is not None:
+                for key in ("raw_sample_time", "raw_log_elapsed"):
+                    if message == 'FlightUseCases' and not re.search(r'\.[0-9]{3}$', str(clock.value)):
+                        continue
+                    mapping.add(key, clock, semantics={"source_role": "rpc_log_written_time" if message in rpc_messages else "app_state_log_written_time"})
     if platform == "android":
         _android_metadata(mapping, profile)
     else:

@@ -15,6 +15,11 @@ DEFAULT_LIMITS = {"max_depth": 64, "max_nodes": 100000, "max_bytes": 16 * 1024 *
 _COMMON = {"node_kind", "value_type", "type_basis", "field_status", "locator", "component_path", "parent_path"}
 _KINDS = {"object", "array", "string", "enum", "boolean", "integer", "float", "bytes", "null", "unknown"}
 _INTEGER = re.compile(r"(u?int)(8|16|32|64)?$")
+_KIND_ALIASES = {"dict": "object", "object": "object", "array": "array", "list": "array", "tuple": "array",
+                 "str": "string", "string": "string", "enum": "enum", "bool": "boolean", "boolean": "boolean",
+                 "bytes": "bytes", "bytearray": "bytes", "null": "null", "float": "float", "float32": "float",
+                 "float64": "float", "double": "float", "integer": "integer"}
+_DECLARED_KINDS = {key: value for key, value in _KIND_ALIASES.items() if key not in {"bytearray", "integer"}}
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,14 +60,11 @@ def _require(condition, message):
 def _kind(value, value_type=None):
     if value is None:
         return "null"
-    aliases = {"dict": "object", "object": "object", "array": "array", "list": "array", "tuple": "array",
-               "str": "string", "string": "string", "enum": "enum", "bool": "boolean", "boolean": "boolean",
-               "bytes": "bytes", "bytearray": "bytes", "null": "null", "float": "float", "float32": "float",
-               "float64": "float", "double": "float", "integer": "integer"}
-    if isinstance(value_type, str) and (_INTEGER.fullmatch(value_type) or value_type == "integer"):
-        return "integer"
-    if value_type in aliases:
-        return aliases[value_type]
+    if value_type is not None:
+        if isinstance(value_type, str) and (_INTEGER.fullmatch(value_type) or value_type == "integer"):
+            return "integer"
+        if value_type in _KIND_ALIASES:
+            return _KIND_ALIASES[value_type]
     if type(value) is bool:
         return "boolean"
     if type(value) is int:
@@ -91,10 +93,7 @@ def _integer_range(value, value_type):
 def _declared_kind(value_type):
     if _INTEGER.fullmatch(value_type) or value_type == "integer":
         return "integer"
-    return {"object": "object", "dict": "object", "array": "array", "list": "array", "tuple": "array",
-            "string": "string", "str": "string", "enum": "enum", "boolean": "boolean", "bool": "boolean",
-            "float": "float", "float32": "float", "float64": "float", "double": "float", "bytes": "bytes",
-            "null": "null"}.get(value_type)
+    return _DECLARED_KINDS.get(value_type)
 
 
 def _leaf(kind, value, value_type):

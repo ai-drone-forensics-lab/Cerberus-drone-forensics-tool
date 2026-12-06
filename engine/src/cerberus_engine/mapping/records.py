@@ -175,7 +175,7 @@ class RecordMapper:
                 try:
                     codec_used |= item.context.get("component") is not None
                     result["value_encoding"], result["value"] = encoded(item.value,
-                        value_type=item.data_type, source_field_ref=field_ref, locator=plain(item.locator),
+                        value_type=item.data_type, source_field_ref=field_ref, locator=result["locator"],
                         component=item.context.get("component"), limits=self.codec_limits, errors=native_errors)
                     codec_used |= result["value_encoding"] == "component_object"
                 except ValueError:
@@ -207,9 +207,15 @@ class RecordMapper:
                           "basis": "verified_profile_id", "profile_id": execution.profile_id}})
         structure = plain(record.context.get("structure", {}))
         # Field content distinguishes SQLite snapshots even when a row locator repeats.
-        identity = {"source": asdict(source), "file": str(record.file_ref),
+        source_is_native = type(source) is MappingSource and all(
+            value is None or type(value) is str for value in (
+                source.source_file, source.source_sha256, source.container_path,
+                source.container_sha256, source.member_path, source.member_sha256))
+        source_snapshot = asdict(source)
+        locator_snapshot = plain(record.locator)
+        identity = {"source": source_snapshot, "file": str(record.file_ref),
                     "profile": execution.profile_id, "profile_revision": execution.profile_revision,
-                    "kind": record.record_kind, "locator": plain(record.locator),
+                    "kind": record.record_kind, "locator": locator_snapshot,
                     "snapshot": {key: snapshot[key] for key in ("fields", "captures", "auxiliary")}}
         record_id = stable_id(hashlib.sha256(canonical(identity).encode("utf-8")).hexdigest())
         if record_id in self._seen:
@@ -308,9 +314,10 @@ class RecordMapper:
                "parser_version": self.parser_version, "mapping_version": self.mapping_version,
                "record_ref": {"record_id": record_id, "source_sequence": record.source_sequence,
                    "parent_record_id": parent, "record_kind": record.record_kind, "structure": structure,
-                   "source": asdict(source), "decoded": None, "decoder": None,
+                   "source": source_snapshot if source_is_native else asdict(source),
+                   "decoded": None, "decoder": None,
                    "locator_space": "source" if record.locator_space in {"source_file", "source"} else "decoded",
-                   "locator": plain(record.locator), "session_id": None, "boot_id": None,
+                   "locator": locator_snapshot, "session_id": None, "boot_id": None,
                    "schema_hash": None, "snapshot_id": None, "snapshot": None},
                "parsed_snapshot": snapshot, "observations": observations, "analysis_observations": [],
                "mapping_status": status, "issues": issues, "normalization": None}

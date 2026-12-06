@@ -121,7 +121,7 @@ def build_packet_clock_overrides(definition, row, source, *, version_evidence):
     refs = [{**deepcopy(evidence_source), "path": versions[0]},
             {**deepcopy(source), "observation_id": observation["observation_id"]}]
     sequence, evidence_sequence = row["record_seq"], evidence["record_seq"]
-    return {"overrides": [{"profile_id": row["profile_id"], "profile_revision": "1",
+    overrides = [{"profile_id": row["profile_id"], "profile_revision": "1",
         "source_input_ref": source["source_input_ref"], "source_file_ref": source["source_file_ref"],
         "source_sha256": row["record_ref"]["source"]["source_sha256"], "common_field": "raw_boot_elapsed",
         "source_field": wrapper + ".boot_timestamp", "confirmed": True,
@@ -133,7 +133,32 @@ def build_packet_clock_overrides(definition, row, source, *, version_evidence):
         "source_definition": {"kind": "h130_packet_boot_clock", "firmware_version": _FIRMWARE,
             "binary_sha256": definition.binary_sha256, "clock_api": "clock_gettime(CLOCK_MONOTONIC)",
             "unit": "ms", "suspend_time_included": False, "packet_assignment_va": "0x4da1bc",
-            "clock_function_va": "0x1de1b0", "child_timestamp_inheritance": False}}]}
+            "clock_function_va": "0x1de1b0", "child_timestamp_inheritance": False}}]
+    wall = [item for item in row["observations"] if item["common_field"] == "raw_sample_time"
+            and len(item["source_fields"]) == 1
+            and item["source_fields"][0]["field_path"] == wrapper + ".timestamp"]
+    if len(wall) == 1 and wall[0].get("presence") == "present":
+        value = wall[0].get("raw_value")
+        if wall[0].get("raw_value_encoding") == "native" and type(value) is int and 0 < value <= 253402300799999:
+            validate_observation(row, wall[0])
+            overrides.append({"profile_id": row["profile_id"], "profile_revision": "1",
+                "source_input_ref": source["source_input_ref"], "source_file_ref": source["source_file_ref"],
+                "source_sha256": row["record_ref"]["source"]["source_sha256"], "common_field": "raw_sample_time",
+                "source_field": wrapper + ".timestamp", "confirmed": True,
+                "parameters": {"source_unit": "ms", "epoch": "unix"},
+                "evidence_refs": [{**deepcopy(evidence_source), "path": versions[0]},
+                    {**deepcopy(source), "observation_id": wall[0]["observation_id"]}],
+                "scope": {"segment_key": "packet.wallclock." + str(sequence),
+                    "record_seq_first": sequence, "record_seq_last": sequence,
+                    "definition_evidence_seq_first": min(sequence, evidence_sequence),
+                    "definition_evidence_seq_last": max(sequence, evidence_sequence)},
+                "source_definition": {"kind": "h130_packet_wall_clock", "firmware_version": _FIRMWARE,
+                    "binary_sha256": definition.binary_sha256, "clock_api": "gettimeofday",
+                    "unit": "ms", "formula": "tv_sec*1000+tv_usec/1000", "epoch_ms_function_va": "0x340e84",
+                    "packet_assignment_va": "0x4da1ac", "timestamp_member_offset": "0x60",
+                    "layout_library_sha256": "92f4d7e2a50710881fc55cce9f556e78542047dfd05ae6aa67fc305a882499aa",
+                    "source_role": "packet_creation_time", "child_timestamp_inheritance": False}})
+    return {"overrides": overrides}
 
 
 def build_sample_overrides(definition, row, source, *, version_evidence):
@@ -209,6 +234,7 @@ def build_realtime_config(mapped_sources, *, packet_definition=None, sample_defi
     if packet_definition is None and sample_definition is None:
         return config
     sample_definitions = {}
+    packet_entries = []
     firmware_sources = {}
     scope_fields = ("source_input_ref", "source_file_ref", "run_id", "profile_id", "profile_revision")
     with tempfile.TemporaryFile() as spool:
@@ -218,6 +244,15 @@ def build_realtime_config(mapped_sources, *, packet_definition=None, sample_defi
             key = tuple(source[name] for name in scope_fields)
             if row["record_ref"]["record_kind"] in {"realtime_packet", "realtime_sample"}:
                 pickle.dump((row, source), spool)
+                if row["record_ref"]["record_kind"] == "realtime_packet":
+                    wrapper = "FlightRealtimeLog" if row["platform"] == "android" else "H130PBFlightRealtimeLog"
+                    fields = {f["field_path"]: f.get("value") for f in row["parsed_snapshot"]["fields"]
+                              if f.get("presence") == "present" and f.get("value_encoding") == "native"}
+                    boot, epoch = fields.get(wrapper + ".boot_timestamp"), fields.get(wrapper + ".timestamp")
+                    if type(boot) is int and type(epoch) is int and boot >= 0 and epoch > 0:
+                        packet_entries.append(dict(identity=row["record_ref"]["record_id"], sequence=row["record_seq"],
+                            input_ref=source["source_input_ref"], file_ref=source["source_file_ref"],
+                            boot_ms=boot, epoch_ms=epoch))
             elif key not in firmware_sources and _contains_firmware(row["parsed_snapshot"]):
                 try:
                     _firmware_paths(row, source, (row, source))
@@ -234,6 +269,14 @@ def build_realtime_config(mapped_sources, *, packet_definition=None, sample_defi
             if firmware is not None:
                 _append_realtime_overrides(config, sample_definitions, row, source, firmware,
                                           packet_definition, sample_definition)
+    from ..clock_scope import packet_scopes
+    scopes = packet_scopes(packet_entries)
+    for entry in overrides:
+        if entry.get("source_definition", {}).get("kind") not in {"h130_packet_boot_clock", "h130_packet_wall_clock"}:
+            continue
+        identity = next((ref["record_id"] for ref in entry["evidence_refs"] if ref.get("observation_id")), None)
+        if identity in scopes:
+            entry["source_definition"]["clock_scope"] = scopes[identity]
     return config
 
 

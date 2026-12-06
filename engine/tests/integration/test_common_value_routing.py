@@ -33,7 +33,8 @@ class CommonValueRoutingTests(unittest.TestCase):
         payload = (b'[1 2026-09-14 19:05:06] [I|InterfaceWifi]: [rpc] Req:50 Rep:60 - '
                    b'data length too long: 6579, ignore print. spent time:251\n')
         row, = self.actual_hover("aircraft", "app_log", payload, "control_engine.log")
-        self.assertEqual(row["observations"], [])
+        self.assertEqual([item["common_field"] for item in row["observations"]], ["raw_boot_elapsed"])
+        self.assertEqual(row["observations"][0]["raw_value"], "1")
         self.assertTrue(row["parsed_snapshot"]["errors"])
         self.assertTrue(all(item["severity"] == "warning" for item in row["parsed_snapshot"]["errors"]))
         for legacy in (False, True):
@@ -43,8 +44,13 @@ class CommonValueRoutingTests(unittest.TestCase):
             with self.subTest(legacy=legacy):
                 routed = self.router(original, rules_for).route(original, source_ref=self.source(original))
                 self.assertEqual(routed.row["normalization"]["status"], "completed")
-                self.assertEqual(routed.common_records, ())
+                self.assertEqual(self.values(routed.common_records), {"boot_elapsed_s": 0.001})
+                self.assertEqual([item["table"] for item in routed.common_records], ["time_position"])
+                self.assertEqual(dict(routed.counts), {"direct": 0, "normalized": 1, "excluded": 0})
                 self.assert_original_unchanged(routed, original)
+                db, _, _, _ = self.store_with_real_migration(routed)
+                self.assertEqual(db.execute("SELECT boot_elapsed_s FROM time_position").fetchall(), [(0.001,)])
+                self.assertEqual(db.execute("SELECT count(*) FROM control").fetchone(), (0,))
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -147,6 +153,46 @@ class CommonValueRoutingTests(unittest.TestCase):
                 stored = db.execute(f"SELECT {column},common_run_id,source_record_id FROM {table}").fetchone()
                 self.assertEqual(stored, (expected, common_run, source_id))
 
+    def route_rpc_with_clock_checks(self, row):
+        expected = (["raw_boot_elapsed"] if row["platform"] == "aircraft"
+                    else ["raw_sample_time", "raw_log_elapsed"])
+        converted = []
+        original_convert = Normalizer._convert
+
+        def convert(normalizer, source_row, observation, rule, source, entries):
+            # RPC values must remain direct; only independent clock observations may convert.
+            self.assertIn(observation["common_field"], expected)
+            converted.append(observation["common_field"])
+            return original_convert(normalizer, source_row, observation, rule, source, entries)
+
+        router = self.router(row, rules_for)
+        with patch.object(Normalizer, "normalize", side_effect=AssertionError("RPC routing reached normalize")), \
+             patch.object(Normalizer, "_convert", convert):
+            routed = router.route(row, source_ref=self.source(row), target_status="parsed")
+        self.assertCountEqual(converted, expected)
+        normalized = routed.row["normalization"]
+        self.assertTrue(normalized["records"])
+        self.assertTrue(all(item["table"] == "time_position" for item in normalized["records"]))
+        if row["platform"] == "aircraft":
+            self.assertEqual(normalized["status"], "completed")
+            self.assertEqual(self.values(normalized["records"]), {"boot_elapsed_s": 0.001})
+            self.assertEqual(normalized["issues"], [])
+        else:
+            # A clock token without a scoped date/timezone or anchor cannot invent UTC/elapsed time.
+            self.assertEqual(normalized["status"], "partial")
+            self.assertEqual(self.values(normalized["records"]),
+                             {"sample_time_utc_s": None, "log_elapsed_s": None})
+            self.assertEqual([item["code"] for item in normalized["issues"]],
+                             ["NORMALIZATION_TIME_BASIS_UNCONFIRMED"] * 2)
+            for item in normalized["records"]:
+                self.assertTrue(all(q["status"] == "unavailable" for q in item["quality"].values()))
+        controls = [item for item in routed.common_records if item["table"] == "control"]
+        self.assertTrue(controls)
+        self.assertTrue(all(q["context"]["handling"] == "direct"
+                            for item in controls for q in item["quality"].values()))
+        self.assert_original_unchanged(routed, row)
+        return router, routed
+
     def test_actual_rpc_compounds_preserve_duplicates_bytes_and_arrays_in_common_text(self):
         body = r'id:1 future_response:{same:1 same:2 blobs:["\377\000",null] inner:{large:1208925819614629174706176}}'
         forbidden = {"source_field_ref", "locator", "name_locator", "component_path", "parent_path",
@@ -164,13 +210,8 @@ class CommonValueRoutingTests(unittest.TestCase):
                            "Library/Caches/Logs/test.log")
                 row, = self.actual_hover(platform, "app_log", line.encode(), logical)
                 before = deepcopy(row)
-                router = self.router(row, rules_for)
-                with patch.object(Normalizer, "normalize", side_effect=AssertionError("Direct response reached normalize")), \
-                     patch.object(Normalizer, "_convert", side_effect=AssertionError("Direct response reached conversion")):
-                    routed = router.route(row, source_ref=self.source(row), target_status="parsed")
+                router, routed = self.route_rpc_with_clock_checks(row)
                 self.assertEqual(row, before)
-                self.assertEqual(routed.row["normalization"]["status"], "completed")
-                self.assertEqual(routed.row["normalization"]["records"], [])
                 text = self.values(routed.common_records)["request_result"]
                 payload = json.loads(text)
                 self.assertEqual(payload["format_version"], "cerberus.request_result.v1")
@@ -200,7 +241,8 @@ class CommonValueRoutingTests(unittest.TestCase):
                 db, _, _, _ = self.store_with_real_migration(routed)
                 self.assertEqual(db.execute("SELECT request_result,event_role FROM control").fetchone(), (text, "response"))
                 altered = routed.row
-                altered["normalization"]["status"] = "partial"
+                altered["normalization"]["status"] = (
+                    "completed" if altered["normalization"]["status"] == "partial" else "partial")
                 with self.assertRaises(ValueError):
                     router.validate(altered, source_ref=self.source(row), target_status="parsed")
 
@@ -211,12 +253,8 @@ class CommonValueRoutingTests(unittest.TestCase):
         rows = self.actual_hover("ios", "app_log", "".join(lines).encode(), "Library/Caches/Logs/request.log")
         for index, row in enumerate(rows):
             before = deepcopy(row)
-            router = self.router(row, rules_for)
-            with patch.object(Normalizer, "normalize", side_effect=AssertionError("Direct parameters reached normalize")), \
-                 patch.object(Normalizer, "_convert", side_effect=AssertionError("Direct parameters reached conversion")):
-                routed = router.route(row, source_ref=self.source(row), target_status="parsed")
+            _, routed = self.route_rpc_with_clock_checks(row)
             self.assertEqual(row, before)
-            self.assertEqual(routed.row["normalization"]["status"], "completed")
             parameters = self.values(routed.common_records)["request_parameters_json"]
             if index == 0:
                 self.assertEqual(parameters["format_version"], "cerberus.request_parameters.v1")
