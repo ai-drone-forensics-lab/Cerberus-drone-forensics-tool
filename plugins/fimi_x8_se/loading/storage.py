@@ -20,6 +20,11 @@ def _run_manifest(manifest, path, artifact, span, input_id, evidence, row):
 
     normalization = row["normalization"]
     return {
+        "detected_aircraft": {
+            "manufacturer": "XIAOMI", "model": "FIMI X8 SE 2022 V2",
+            "basis": "parser_execution_profile", "profile_id": row["profile_id"],
+            "parser_identity": {"manufacturer": row["manufacturer"], "model": row["model"]},
+        },
         "inputs": {str(source_id): describe(source_id) for source_id in {input_id, span.input_id}},
         "files": {},
         "fimi_timing": {"version": _TIMING_VERSION, "app_record_anchors": {}},
@@ -47,7 +52,11 @@ def _start_run(db, manifest, final_path, artifact, span, input_id, evidence, row
         enrich_timing = "fimi_timing" not in stored
         if enrich_timing:
             stored["fimi_timing"] = metadata["fimi_timing"]
-        return _CommonRun(run_id, input_id, stored, True, enrich_timing=enrich_timing)
+        enrich_detection = "detected_aircraft" not in stored
+        if enrich_detection:
+            stored["detected_aircraft"] = metadata["detected_aircraft"]
+        return _CommonRun(run_id, input_id, stored, True, enrich_timing=enrich_timing,
+                          enrich_detection=enrich_detection)
     config_hash = _digest({"parser": span.parser_config, "mapping": row["mapping_version"],
                            "normalization": row["normalization"]["config_hash"], "loader": _LOADER_VERSION})
     db.execute(
@@ -375,7 +384,7 @@ def _finish_runs(db, runs):
             run.source_records = current_records
             run.result_rows = stored["result_rows"]
             run.normalization_failures = stored.get("normalization_failures", 0)
-            if run.enrich_timing:
+            if run.enrich_timing or run.enrich_detection:
                 db.execute("UPDATE common_run SET source_manifest_json = ? WHERE common_run_id = ?",
                            (_json(run.manifest), str(run.id)))
             continue
