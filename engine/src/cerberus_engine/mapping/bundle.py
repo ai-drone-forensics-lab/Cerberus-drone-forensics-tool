@@ -16,6 +16,23 @@ from .value_codec import codec_limits as _codec_limits
 from .contracts import extensions
 
 
+_BUILTIN_JSONL_VALIDATOR = validate_jsonl
+
+
+def _file_identity(info):
+    # Windows descriptor/path st_ctime values can differ for the same file.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _file_digest(path):
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
 def _reject(message):
     return fail("MAPPING_BUNDLE_INVALID", message, "mapping.bundle", scope="system")
 
@@ -296,6 +313,101 @@ class MappedBundleWriter:
         return {"name": self.source_index_path.name, "sha256": digest.hexdigest(),
                 "size_bytes": size, "record_count": count}
 
+    def _check_summary(self, summary):
+        if (summary["record_count"] != self._sequence
+                or summary["sha256"] != self._mapped_digest.hexdigest()
+                or summary["size_bytes"] != self._mapped_size
+                or summary["record_seq_first"] != (0 if self._sequence else None)
+                or summary["record_seq_last"] != (self._sequence - 1 if self._sequence else None)):
+            raise _reject("Reread mapped counts or sequence bounds differ from the actual writes.")
+
+    def _verify_streams(self):
+        if validate_jsonl is not _BUILTIN_JSONL_VALIDATOR:
+            summary = validate_jsonl(self._mapped_partial)
+            self._check_summary(summary)
+            return summary, self._check_source_index()
+
+        # Share only validated scalar identities, never a mutable decoded row.
+        # Defer source errors so mapped validation retains its original priority.
+        mapped_identity = _file_identity(self._mapped_partial.stat())
+        source = None
+        source_error = None
+        source_identity = None
+        try:
+            try:
+                source = self._sources_partial.open("rb")
+                source_identity = _file_identity(os.fstat(source.fileno()))
+            except Exception as error:
+                source_error = error
+            digest, size, count = hashlib.sha256(), 0, 0
+            short = False
+
+            def check_index(sequence, record_id):
+                nonlocal source_error, size, count, short
+                if source_error is not None or short:
+                    return
+                try:
+                    raw = source.readline()
+                    if not raw:
+                        short = True
+                        return
+                    digest.update(raw)
+                    size += len(raw)
+                    data = json.loads(raw)
+                    if (not raw.endswith(b"\n") or data["record_seq"] != sequence
+                            or data["record_id"] != record_id
+                            or data["case_id"] != self.case_id.hex
+                            or data["input_source_id"] != self.input_source_id.hex):
+                        raise _reject("The source index no longer matches the actual mapped stream.")
+                    rows = self._targets.get(UUID(hex=data["target_id"]))
+                    if rows is None or data["parse_run_id"] != rows.parse_run_id.hex:
+                        raise _reject("The source index no longer matches the actual parsing attempt.")
+                    count += 1
+                except Exception as error:
+                    source_error = error
+
+            summary = validate_jsonl(self._mapped_partial, _on_record=check_index)
+            self._check_summary(summary)
+            source_index = None
+            if source_error is None:
+                try:
+                    if short or count != self._sequence:
+                        raise _reject("Mapped rows and source-index rows have different counts.")
+                    extra = source.readline()
+                    if extra:
+                        json.loads(extra)
+                        raise _reject("The source index no longer matches the actual mapped stream.")
+                    if digest.hexdigest() != self._sources_digest.hexdigest() or size != self._sources_size:
+                        raise _reject("The source index differs from the execution references actually written.")
+                    source_index = {"name": self.source_index_path.name, "sha256": digest.hexdigest(),
+                                    "size_bytes": size, "record_count": count}
+                except Exception as error:
+                    source_error = error
+        finally:
+            if source is not None:
+                source.close()
+
+        # Buffered reads can hide an in-place edit even when its mtime is restored.
+        # Recheck actual bytes through fresh descriptors, not metadata alone.
+        try:
+            mapped_bytes = _file_digest(self._mapped_partial)
+            source_bytes = _file_digest(self._sources_partial)
+            changed = (mapped_bytes != (self._mapped_digest.hexdigest(), self._mapped_size)
+                or source_bytes != (self._sources_digest.hexdigest(), self._sources_size)
+                or source_bytes != (digest.hexdigest(), size)
+                or mapped_identity != _file_identity(self._mapped_partial.stat())
+                or source_identity != _file_identity(self._sources_partial.stat()))
+        except Exception:
+            changed = True
+        if changed:
+            # Preserve the original detailed error checks on changed partials.
+            summary = validate_jsonl(self._mapped_partial)
+            self._check_summary(summary)
+            source_index = self._check_source_index()
+        elif source_error is not None:
+            raise source_error
+        return summary, source_index
+
     def finish(self, outcomes: tuple):
         """Verify closed partials and publish the manifest last, without overwrite."""
         if self._closed or self._finished:
@@ -303,14 +415,7 @@ class MappedBundleWriter:
         try:
             targets, incomplete = self._target_results(tuple(outcomes))
             self.close()
-            summary = validate_jsonl(self._mapped_partial)
-            if (summary["record_count"] != self._sequence
-                    or summary["sha256"] != self._mapped_digest.hexdigest()
-                    or summary["size_bytes"] != self._mapped_size
-                    or summary["record_seq_first"] != (0 if self._sequence else None)
-                    or summary["record_seq_last"] != (self._sequence - 1 if self._sequence else None)):
-                raise _reject("Reread mapped counts or sequence bounds differ from the actual writes.")
-            source_index = self._check_source_index()
+            summary, source_index = self._verify_streams()
             manifest = {"manifest_version": "cerberus.mapped_manifest.v1",
                         "schema_version": "cerberus.mapped.v4", "run_id": str(self.run_id),
                         "contract_extensions": extensions(),

@@ -70,8 +70,24 @@ def selected(row, common_field, index=0):
 
 
 class HoverNormalizationRuleTests(unittest.TestCase):
+    def test_aircraft_prefix_is_log_write_boottime_and_never_calendar_utc(self):
+        row=mapped('aircraft','app_log','aircraft_message',
+            (raw('__parsed.log.elapsed_token','5117.594',kind='string'),
+             raw('__parsed.log.clock','2026-10-30 14:18:51',kind='string')),
+            structure={'message_kind':'unselected_message'})
+        obs=observation(row,'raw_boot_elapsed')
+        self.assertEqual(obs['raw_value'],'5117.594')
+        rule=selected(row,'raw_boot_elapsed')
+        self.assertEqual(rule.parameters['source_unit'],'ms')
+        self.assertEqual(rule.context['source_role'],'log_written_time')
+        result=Normalizer(rules_for,run_id=uuid4(),version=NORMALIZATION_VERSION).normalize(row,source_ref=source_scope(row))
+        validate_normalized_record(result,row)
+        records=result['normalization']['records']
+        self.assertEqual(records[0]['values']['boot_elapsed_s'],5.117594)
+        self.assertTrue(all('sample_time_utc_s' not in r['values'] for r in records))
+
     def test_all_54_actual_hover_keys_have_canonical_targets_without_on_ground(self):
-        self.assertEqual(NORMALIZATION_VERSION, "hover-normalization-v11")
+        self.assertEqual(NORMALIZATION_VERSION, "hover-normalization-v25")
         self.assertEqual(set(FIELD_COVERAGE), set(COMMON_FIELDS))
         self.assertEqual(len(FIELD_COVERAGE), 54)
         self.assertNotIn("on_ground", FIELD_COVERAGE)
@@ -105,7 +121,11 @@ class HoverNormalizationRuleTests(unittest.TestCase):
         other = deepcopy(rc)
         other["profile_id"] = "hover.x1_pro.aircraft.ffc_sensor_gps"
         other["record_ref"]["locator"]["dataset"] = "sensor_gps"
-        self.assertEqual(rules_for(other, observation(other, "raw_boot_elapsed")), ())
+        ffc_rules = rules_for(other, observation(other, "raw_boot_elapsed"))
+        self.assertEqual(len(ffc_rules), 1)
+        self.assertEqual(ffc_rules[0].parameters["source_unit"], "us")
+        self.assertIsNone(ffc_rules[0].parameters["origin"])
+        self.assertTrue(ffc_rules[0].context["clock_sync_required"])
 
     def test_unknown_trajectory_units_epochs_and_sidecar_timezone_are_not_invented(self):
         sources = tuple(raw("__parsed.trajectory." + name, value) for name, value in
@@ -439,13 +459,13 @@ class HoverNormalizationRuleTests(unittest.TestCase):
                     (recording, "android_message" if platform == "android" else "ios_message", recording + ".system_boot_time_ms")):
                 row = mapped(platform, "app_log", kind, (raw(path, 1000),), structure={"message_kind": message})
                 rule = selected(row, "raw_boot_elapsed")
-                confirmed = path.endswith(".boot_timestamp") or platform == "android"
-                self.assertEqual(dict(rule.parameters), {"source_unit": "ms", "origin": "boot"} if confirmed else {"origin": "boot"})
+                confirmed = path.endswith(".boot_timestamp")
+                self.assertEqual(dict(rule.parameters), {"source_unit": "ms", "origin": "boot"} if confirmed else {})
                 result = Normalizer(rules_for, run_id=uuid4(), version=NORMALIZATION_VERSION).normalize(
                     row, source_ref=source_scope(row))
-                self.assertEqual({item["code"] for item in result["normalization"]["issues"]}, set() if confirmed else {"NORMALIZATION_UNIT_UNCONFIRMED"})
+                self.assertEqual({item["code"] for item in result["normalization"]["issues"]}, set() if confirmed else {"NORMALIZATION_TIME_BASIS_UNCONFIRMED"})
 
-    def test_android_recording_boot_milliseconds_preserve_raw_value_and_convert_to_seconds(self):
+    def test_recording_counter_is_preserved_without_a_producer_clock_definition(self):
         for value, seconds in ((52354, 52.354), (0, 0.0)):
             row = mapped("android", "app_log", "android_message",
                          (raw("VideoRecording.system_boot_time_ms", value),),
@@ -454,8 +474,8 @@ class HoverNormalizationRuleTests(unittest.TestCase):
             result = Normalizer(rules_for, run_id=uuid4(), version=NORMALIZATION_VERSION).normalize(
                 row, source_ref=source_scope(row))
             values = [item["values"] for item in result["normalization"]["records"]]
-            self.assertTrue(any(item.get("boot_elapsed_s") == seconds for item in values))
-            self.assertEqual(result["normalization"]["issues"], [])
+            self.assertTrue(any("boot_elapsed_s" in item and item["boot_elapsed_s"] is None for item in values))
+            self.assertEqual({i["code"] for i in result["normalization"]["issues"]}, {"NORMALIZATION_TIME_BASIS_UNCONFIRMED"})
             self.assertEqual(row, before)
 
     def test_sidecar_ascii_padding_is_lexical_only_and_never_supplies_a_timezone(self):
@@ -527,7 +547,7 @@ class HoverNormalizationRuleTests(unittest.TestCase):
                         row, source_ref=source_scope(row))
                     validate_normalized_record(result, row)
                     record, = [item for item in result["normalization"]["records"] if item["table"] == "control"]
-                    self.assertEqual(result["normalization"]["status"], "completed")
+                    self.assertEqual(result["normalization"]["status"], "completed" if platform == "aircraft" else "partial")
                     self.assertEqual(record["values"]["request_result"], expected)
                     self.assertEqual(record["values"]["event_role"], "response")
                     quality = record["quality"]["request_result"]
@@ -562,9 +582,9 @@ class HoverNormalizationRuleTests(unittest.TestCase):
                     self.assertEqual(record["values"]["request_result"], expected)
                     if expected is None:
                         self.assertEqual(result["normalization"]["status"], "partial")
-                        self.assertEqual({issue["code"] for issue in result["normalization"]["issues"]}, {"NORMALIZATION_VALUE_INVALID"})
+                        self.assertEqual({issue["code"] for issue in result["normalization"]["issues"]}, {"NORMALIZATION_VALUE_INVALID"} if platform == "aircraft" else {"NORMALIZATION_VALUE_INVALID", "NORMALIZATION_TIME_BASIS_UNCONFIRMED"})
                     else:
-                        self.assertEqual(result["normalization"]["status"], "completed")
+                        self.assertEqual(result["normalization"]["status"], "completed" if platform == "aircraft" else "partial")
                         self.assertNotIn("scalar_representation", record["quality"]["request_result"]["context"])
 
     def test_scalar_result_selection_requires_the_actual_integer_or_boolean_source_representation(self):

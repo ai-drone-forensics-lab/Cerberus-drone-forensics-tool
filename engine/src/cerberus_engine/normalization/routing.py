@@ -2,19 +2,22 @@
 
 from collections import Counter, defaultdict
 from copy import deepcopy
+from types import MethodType
 from uuid import UUID
 
 from cerberus_engine.mapping.records import canonical
 from cerberus_engine.parsing.errors import freeze
 
-from .columns import COMMON_COLUMNS, LINK_KEYS, SOURCE_REF_KEYS
-from .context import native
+from .columns import COMMON_COLUMNS, LINK_KEYS, SOURCE_REF_KEYS, common_height_ref
+from .context import _copy_json_tree, _NonJsonTree, _owned_native_copy, _same_native_tree, native
 from .conversions import ConversionError
 from .direct import direct_candidate, project_direct
 from .models import NormalizationRule, RoutedRecord
 from .runtime import Normalizer, _source
-from .validation import (_column, _validate_routed_record, validate_mapped_input_record,
-                         validate_observation)
+from .validation import (_column, _observation_validator, _validate_routed_record,
+                         validate_mapped_input_record, validate_observation)
+
+_DEFAULT_DEEPCOPY = deepcopy
 
 
 def _scope(row, source, run_id):
@@ -54,7 +57,7 @@ def _link_bases(target, bases):
         if refs and link in target["links"]:
             target["links"][link] = next(iter(refs))
     if target["links"].get("height_basis_ref"):
-        target["values"]["height_ref"] = bases[target["links"]["height_basis_ref"]]["definition"]["origin_kind"]
+        target["values"]["height_ref"] = common_height_ref(bases[target["links"]["height_basis_ref"]]["definition"]["origin_kind"])
     if target["links"].get("pos_basis_ref"):
         basis = bases[target["links"]["pos_basis_ref"]]
         if basis["coordinate_frame"] in {"NEU", "SOURCE_LOCAL"}:
@@ -73,14 +76,27 @@ class CommonRecordRouter:
         self.config, self.config_hash = self._normalizer.config, self._normalizer.config_hash
 
     def register_evidence(self, row, source_ref, *, target_status="parsed"):
-        self.context.register_evidence(row, source_ref, target_status=target_status)
+        self._normalizer.register_evidence(row, source_ref, target_status=target_status)
 
     def seal_evidence(self):
-        self.context.seal_evidence()
+        self._normalizer.seal_evidence()
 
     def route(self, row, *, source_ref, target_status="parsed"):
         _scope(row, source_ref, self.run_id)
-        result = deepcopy(row)
+        try:
+            if deepcopy is not _DEFAULT_DEEPCOPY:
+                raise _NonJsonTree
+            result = _copy_json_tree(row)
+            owned = True
+        except (_NonJsonTree, RecursionError):
+            result = deepcopy(row)
+            owned = _owned_native_copy(row, result)
+        mapped_fingerprint = None
+        if owned:
+            # An exact builtin copy preserves the validated source by construction.
+            row = result
+            mapped_fingerprint = canonical({**row, "normalization": None})
+            result = dict(row)
         norm = {"run_id": self.run_id, "version": self.version, "config_hash": self.config_hash,
                 "status": "completed", "bases": [], "records": [], "analysis_results": [], "issues": []}
         result["normalization"] = norm
@@ -100,15 +116,18 @@ class CommonRecordRouter:
                 issue("NORMALIZATION_INPUT_INCOMPLETE", "This target did not finish its actual parsing attempt.")
             output = RoutedRecord(result, counts={"direct": 0, "normalized": 0,
                 "excluded": len(row["observations"]) + len(row["analysis_observations"])})
-            _validate_routed_record(output.row, expected_row=result, common_records=(), common_bases=())
+            _validate_routed_record(output.row, expected_row=result, common_records=(), common_bases=(),
+                                    _mapped_fingerprint=mapped_fingerprint)
             return output
 
         frozen = freeze(row)
+        check_observation = (_observation_validator(row) if owned else
+                             lambda observation: validate_observation(row, observation))
         observations = {item["observation_id"]: item for item in frozen["observations"]}
         entries = []
         for observation in row["observations"]:
             try:
-                validate_observation(row, observation)
+                check_observation(observation)
             except (ValueError, KeyError, TypeError):
                 issue("NORMALIZATION_INPUT_MISMATCH", "The observation does not match its actual parsed snapshot or mapping identity.", observation)
                 continue
@@ -210,7 +229,11 @@ class CommonRecordRouter:
                     role = next(iter(roles)) if len(roles) == 1 else "mixed"
                     for part in (target, pending):
                         if part["quality"]:
-                            part["values"].update(event_role=role, link_key=None)
+                            keys={q['context']['rpc_link_key'] for q in part['quality'].values()
+                                  if q['context'].get('rpc_link_key')}
+                            if len(keys)>1:
+                                compatible=False
+                            part["values"].update(event_role=role, link_key=next(iter(keys)) if len(keys)==1 else None)
             if not compatible:
                 for entry in slot.values():
                     issue("NORMALIZATION_RULE_MISSING", "The final row has an unconfirmed event role or incompatible interpretation bases.", entry["observation"])
@@ -253,18 +276,29 @@ class CommonRecordRouter:
         norm["bases"] = list(normalized_bases.values())
         counts = Counter(handled.values())
         counts["excluded"] = len(row["observations"]) + len(row["analysis_observations"]) - len(handled)
+        self._normalizer.attach_session(row, (*common, *norm["records"]))
         output = RoutedRecord(result, tuple(direct), tuple(common), tuple(all_bases.values()),
                               {key: counts[key] for key in ("direct", "normalized", "excluded")})
         _validate_routed_record(output.row, expected_row=result,
-                                common_records=output.common_records, common_bases=output.common_bases)
+                                common_records=output.common_records, common_bases=output.common_bases,
+                                _mapped_fingerprint=mapped_fingerprint)
         return output
 
     def validate(self, row, *, source_ref, target_status="parsed"):
         original = {**row, "normalization": None}
-        expected = self.route(original, source_ref=source_ref, target_status=target_status)
-        _validate_routed_record(row, expected_row=expected.row,
-                                common_records=expected.common_records, common_bases=expected.common_bases)
+        route = self.route
+        expected = route(original, source_ref=source_ref, target_status=target_status)
+        expected_row = expected.row
+        # The built-in route already validates this immutable result in this call.
+        # Overrides and nonidentical inputs retain the complete validation path.
+        if not (type(route) is MethodType and route.__func__ is _VALIDATED_ROUTE
+                and _same_native_tree(row, expected_row)):
+            _validate_routed_record(row, expected_row=expected_row,
+                                    common_records=expected.common_records, common_bases=expected.common_bases)
         return expected
 
     def accounting(self, row, *, source_ref, target_status="parsed"):
         return dict(self.validate(row, source_ref=source_ref, target_status=target_status).counts)
+
+
+_VALIDATED_ROUTE = CommonRecordRouter.route

@@ -33,7 +33,8 @@ ULOG_RULES = {
     "drone_fusion": (("position_x", "raw_position_x"), ("position_y", "raw_position_y"), ("position_z", "raw_position_z"),
                      ("roll", "roll"), ("pitch", "pitch"), ("yaw", "yaw"), ("velocity_x", "velocity_x"),
                      ("velocity_y", "velocity_y"), ("velocity_z", "velocity_z")),
-    "fusion_gps": (("gps_status", "raw_position_status"), ("filter_gps_valid", "raw_position_status"), ("yaw", "heading")),
+    "fusion_gps": (("filter_gps_lat", "raw_latitude"), ("filter_gps_lon", "raw_longitude"),
+                   ("gps_status", "raw_position_status"), ("filter_gps_valid", "raw_position_status"), ("yaw", "heading")),
     "sensor_motor": (("motor_rpm_front_left", "motor_rpm"), ("motor_rpm_back_left", "motor_rpm"),
                      ("motor_rpm_back_right", "motor_rpm"), ("motor_rpm_front_right", "motor_rpm")),
     "control_captain": (("cmd_source", "control_source"),),
@@ -45,6 +46,11 @@ ULOG_RULES = {
     "TrackerFrame": (("tracking_valid", "tracking_state"), ("frame_state", "tracking_state")),
 }
 
+# Preserve the clock even when synchronization or its UTC anchors are unconfirmed.
+FFC_CLOCK_DATASETS = frozenset(("sensor_gps", "drone_fusion", "fusion_gps", "sensor_motor", "control_captain"))
+for _dataset in FFC_CLOCK_DATASETS:
+    ULOG_RULES[_dataset] = (("timestamp", "raw_boot_elapsed"), *ULOG_RULES[_dataset])
+
 TRAJECTORY_RULES = (("__parsed.trajectory.utc_time", "raw_sample_time"),
                     ("__parsed.trajectory.flight_time", "raw_flight_elapsed"),
                     ("__parsed.trajectory.presentation_time", "raw_log_elapsed"),
@@ -54,12 +60,24 @@ TRAJECTORY_RULES = (("__parsed.trajectory.utc_time", "raw_sample_time"),
                       ("__parsed.trajectory.flight_speed", "horizontal_speed"))
 WAYPOINT_RULES = (("x", "raw_position_x"), ("y", "raw_position_y"), ("z", "raw_position_z"), ("yaw", "yaw"))
 SIDECAR_RULES = (("TrajectoryMode", "flight_mode"), ("__parsed.video_path_basename", "file_name"),
-                 ("VideoPath", "file_path"), ("StartSystime", "media_starttime"))
+                 ("VideoPath", "file_path"), ("StartSystime", "media_starttime"),
+                 ("__parsed.Duration.value", "media_endtime"))
 MEDIA_RULES = (("MEDIADATA.uuid", "media_id"), ("MEDIADATA.path", "file_path"), ("MEDIADATA.type", "media_type"))
 ACQUIRED_RULES = (("__parsed.acquired_media_name", "file_name"), ("__parsed.acquired_media_path", "file_path"),
                   ("__parsed.acquired_media_type", "media_type"))
 UBX_RULES = (("utc", "raw_sample_time"), ("lat", "raw_latitude"), ("lon", "raw_longitude"),
              ("hMSL", "raw_altitude"), ("fixType", "raw_position_status"), ("numSV", "raw_satellite_count"))
+AIRCRAFT_STATE_PARENTS = frozenset(("Report captain info(", "get_flight_status_response",
+                                   "heartbeat_info_response.captain_info", "CaptainRequestAck.info"))
+LOG_TRAJECTORY_RULES = (("utc_time", "raw_sample_time"), ("latitude", "raw_latitude"),
+    ("longitude", "raw_longitude"), ("altitude", "raw_altitude"), ("gps_status", "raw_position_status"))
+FC_INFO_RULES = (("flight_state", "flight_state"), ("navigation_info.gps_status", "raw_position_status"),
+    ("navigation_info.position_e.x", "raw_latitude"), ("navigation_info.position_e.y", "raw_longitude"),
+    ("navigation_info.position_e.z", "raw_altitude"),
+    ("navigation_info.height_to_takeoff_point", "raw_altitude"),
+    *(("navigation_info.position_f." + axis, "raw_position_" + axis) for axis in "xyz"),
+    *(("navigation_info.velocity_f." + axis, "velocity_" + axis) for axis in "xyz"),
+    ("navigation_info.drone_geo_yaw_deg", "heading"))
 MESSAGE_RULES = (
     ("get_activate_state_response.manufacture_info.sn", "aircraft_sn"),
     ("get_gps_status_info_response", "raw_position_status"),
@@ -184,7 +202,8 @@ class _Mapping:
         return groups
 
     def states(self):
-        if self.record.context.get("structure", {}).get("message_kind") != "Report captain info":
+        structure = self.record.context.get("structure", {})
+        if structure.get("message_kind") != "Report captain info" and structure.get("wrapper") not in {"[rpc]", "CaptainRequestAck"}:
             return
         for index, group in self.groups("state_branches").items():
             actual = tuple(item for sources in group.values() for item in sources)
@@ -192,7 +211,11 @@ class _Mapping:
             selection = self.single(group.get("selection", ()), "flight_state", description="The state selection")
             if parent is None or selection is None:
                 continue
-            if parent.value != "Report captain info(" or selection.value != "single":
+            expected_parent = {"Report captain info": "Report captain info(",
+                "get_flight_status_response": "get_flight_status_response",
+                "heartbeat_info_response": "heartbeat_info_response.captain_info",
+                "CaptainRequestAck": "CaptainRequestAck.info"}.get(structure.get("message_kind"))
+            if parent.value != expected_parent or selection.value != "single":
                 self.issue("The captain state branch is not an unambiguous supported selection.",
                            "flight_state", actual, suffix=str(index))
                 continue
@@ -203,6 +226,14 @@ class _Mapping:
     def warnings(self):
         if self.record.context.get("structure", {}).get("message_kind") != "PublishToModules":
             return
+        for source in self.record.fields:
+            match = re.fullmatch(r"__parsed\.exception_events\[(\d+)\]", source.field_path)
+            if match:
+                originals = self.paths.get(f"exceptions.exceptions[{match[1]}].error_code", ())
+                if len(originals) == 1:
+                    self.add(source, "warning_event", context=originals,
+                             semantics={"source_role": "published_exception", "exception_index": int(match[1])},
+                             suffix="exception." + match[1])
         classes = self.paths.get("__parsed.warning_class", ())
         modules = tuple(self.paths.get("module_id", ()))
         events = defaultdict(list)
@@ -263,11 +294,8 @@ class _Mapping:
             payloads = group.get("payload", ())
             common_field = "request_parameters" if direction.value == "request" else "request_result"
             for payload in payloads:
-                if supported:
-                    self.supported_rpc_fields(name, direction, payload, context)
-                else:
-                    self.add(payload, common_field, context=context,
-                             semantics={"source_role": "request_payload" if direction.value == "request" else "response_payload"})
+                self.add(payload, common_field, context=context,
+                         semantics={"source_role": "request_payload" if direction.value == "request" else "response_payload"})
             if not payloads:
                 self.issue("The confirmed RPC has no parsed payload; a payload was not reconstructed.", common_field,
                            (name, direction), code="MAPPING_SOURCE_MISSING")
@@ -355,7 +383,12 @@ def map_aircraft(record):
     elif kind == "config_property":
         result.direct(((FOLLOW_SETTING, "manual_control_enabled"),), semantics={"scope": "stored_follow_setting"})
     elif kind == "sidecar_property":
-        result.direct(SIDECAR_RULES, semantics={"source_role": "sidecar_metadata"})
+        result.direct(tuple(pair for pair in SIDECAR_RULES if pair[1]!='media_endtime'), semantics={"source_role": "sidecar_metadata"})
+        units=result.paths.get('__parsed.Duration.unit',())
+        starts=result.paths.get('StartSystime',())
+        if len(units)==len(starts)==1 and units[0].value=='ms':
+            for source in result.paths.get('__parsed.Duration.value',()):
+                result.add(source,'media_endtime',context=(*result.role_fields,*units,*starts),semantics={'source_role':'recorded_media_duration'})
     elif kind == "sqlite_row" and record.locator.get("table") == "MEDIADATA":
         for path, common_field in MEDIA_RULES:
             for source in result.paths.get(path, ()):
@@ -372,11 +405,30 @@ def map_aircraft(record):
         role = record.context.get("structure", {}).get("media_role")
         if role in {"acquired_video", "acquired_thumbnail", "acquired_preview", "acquired_last_frame"}:
             result.direct(ACQUIRED_RULES, semantics={"source_role": role})
+    elif kind == "trajectory_log_sample":
+        source = result.single(result.paths.get("source", ()), "raw_latitude", description="The trajectory subject")
+        if source is not None and source.value == "TRAJECTORY_DATA_DRONE":
+            result.direct(LOG_TRAJECTORY_RULES, semantics={"source_role": "trajectory_sample", "source_subject": "aircraft"})
+        else:
+            result.issue("The printed trajectory does not identify an aircraft sample.", "raw_latitude", (source,) if source else ())
     elif kind == "aircraft_message":
+        clocks = result.paths.get("__parsed.log.clock", ())
+        for source in result.paths.get("__parsed.log.elapsed_token", ()):
+            result.add(source, "raw_boot_elapsed", context=clocks,
+                       semantics={"source_role": "log_written_time", "source_unit": "ms",
+                                  "clock_kind": "CLOCK_BOOTTIME"})
         result.message_fields()
         message = record.context.get("structure", {}).get("message_kind")
         if message == "fc_state_changed":
-            result.direct((("state", "motor_state"),))
+            result.direct((("state", "flight_state"),))
+        elif message == "Fc Info":
+            result.direct(FC_INFO_RULES, semantics={"source_role": "fc_navigation_sample",
+                                                   "measurement_time_unconfirmed": True})
+            for path, sources in result.paths.items():
+                if re.fullmatch(r"navigation_info\.drone_motor_rpm\[[0-9]+\]", path):
+                    for source in sources:
+                        result.add(source, "motor_rpm", semantics={"source_role": "fc_navigation_sample",
+                                                                  "measurement_time_unconfirmed": True})
         elif message in {"mission_enter", "mission_exit"}:
             result.direct((("mission", "flight_action"),))
             if message == "mission_exit":

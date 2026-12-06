@@ -16,6 +16,7 @@ from cerberus_engine.mapping.records import canonical
 from cerberus_engine.normalization.bundle import iter_common_inputs
 from cerberus_engine.normalization.columns import JSON_COLUMNS, TABLE_COLUMNS
 from cerberus_engine.normalization.context import native
+from cerberus_engine.normalization.models import RoutedRecord
 
 
 _PK = {"aircraft": "aircraft_id", "device": "device_id", "time_position": "position_id",
@@ -30,6 +31,20 @@ def _now():
 
 def _uuid(value):
     return UUID(str(value))
+
+
+def _load_row(routed):
+    """Copy only the verified, immutable row members consumed by SQLite loading."""
+    if type(routed) is not RoutedRecord:
+        return routed.row
+    row = routed._row
+    result = {key: native(row[key]) for key in (
+        "run_id", "manufacturer", "parser_version", "mapping_version", "platform",
+        "record_ref", "mapping_status", "issues")}
+    result["normalization"] = {key: native(row["normalization"][key]) for key in (
+        "run_id", "version", "config_hash", "status", "analysis_results", "issues")}
+    result["parsed_snapshot"] = {"errors": native(row["parsed_snapshot"]["errors"])}
+    return result
 
 
 class CommonStore:
@@ -181,7 +196,7 @@ class CommonStore:
                                           cancel=cancel, spool_directory=self.path.parent):
                 check()
                 source, routed = native(item.source), item.record
-                row = routed.row
+                row = _load_row(routed)
                 norm = row["normalization"]
                 if norm["analysis_results"]:
                     raise ValueError("Analysis key loading requires approved analysis key definitions")

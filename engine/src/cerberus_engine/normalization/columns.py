@@ -1,6 +1,11 @@
 """Final value columns from the approved Common migration and C correspondence."""
 
 
+def common_height_ref(origin_kind):
+    """Project consumer labels while preserving the detailed origin in value_basis."""
+    return {"gnss_hmsl": "msl", "first_valid_sample": "relative"}.get(origin_kind, origin_kind)
+
+
 COMMON_COLUMNS = {
     "aircraft_sn": ("aircraft", "serial_number"), "device_model": ("device", "model"),
     "app_id": ("app_info", "app_id"), "app_version": ("app_info", "app_version"),

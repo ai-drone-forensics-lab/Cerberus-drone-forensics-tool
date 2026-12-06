@@ -9,6 +9,7 @@ from test_hover_mapping_aircraft import record, raw
 from cerberus_engine.mapping.models import MappingSource
 from cerberus_engine.mapping.records import RecordMapper
 from cerberus_engine.normalization.routing import CommonRecordRouter
+from cerberus_engine.normalization.runtime import Normalizer
 from plugins.hover_x1_pro.mapping.aircraft import map_aircraft
 from plugins.hover_x1_pro.normalization import rules_for
 from plugins.hover_x1_pro.normalization.project_basis import build_gps_reference_config, build_hover_normalization_config
@@ -66,6 +67,22 @@ class HoverProjectBasisTests(unittest.TestCase):
         self.assertEqual(config["overrides"], [])
         self.assertTrue(all(row["values"]["height_m"] is None for item in results
                             for row in item.common_records if row["table"] == "time_position"))
+
+    def test_both_paths_publish_relative_without_changing_first_sample_basis(self):
+        pairs=self.samples(((100,100.0,3),(200,98.5,3)))
+        routed,config=self.route(pairs)
+        normalizer=Normalizer(rules_for,run_id=uuid4(),version='test',config=config)
+        for row,source in pairs:normalizer.register_evidence(row,source)
+        normalizer.seal_evidence()
+        for (row,source),expected,item in zip(pairs,(0.0,-1.5),routed):
+            normalized=normalizer.normalize(row,source_ref=source)
+            for records in (normalized['normalization']['records'],item.common_records):
+                height=next(r for r in records if 'height_m' in r['values'])
+                self.assertEqual(height['values']['height_ref'],'relative')
+                self.assertEqual(height['values']['height_m'],expected)
+            basis=next(b for b in item.common_bases if b['kind']=='height')
+            self.assertEqual(basis['definition']['origin_kind'],'first_valid_sample')
+            self.assertFalse(basis['definition']['source_definition']['takeoff_claimed'])
 
     def test_combined_factory_accepts_streams_and_repeatable_readers(self):
         pairs = self.samples(((100, 100.0, 3), (200, 102.0, 3)))

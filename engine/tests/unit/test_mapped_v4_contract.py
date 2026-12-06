@@ -82,6 +82,7 @@ class MappedV4ContractTests(unittest.TestCase):
         self.assertEqual(nodes["payload"]["node_kind"], "bytes")
         self.assertEqual(nodes["payload"]["value"], "AAE=")
         self.assertEqual(nodes["label"]["node_kind"], "string")
+        self.assertEqual(marker["value_basis"], "parsed_snapshot")
         broken = deepcopy(row)
         broken["observations"][0]["raw_value"]["payload"] = "changed"
         with self.assertRaisesRegex(ValueError, "original source"):

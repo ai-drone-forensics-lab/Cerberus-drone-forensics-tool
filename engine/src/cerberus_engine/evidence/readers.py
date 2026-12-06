@@ -1,6 +1,7 @@
 """Build evidence inventories and manage working copies."""
 
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ import zlib
 
 from ..workspaces.workspace import local_path
 from . import ileapp_file_seeker
-from .archive_recovery import ZipRecovery, open_recovered_zip_member, open_xz, scan_zip_recovery
+from .archive_stream_recovery import ZipRecovery, open_recovered_zip_member, open_xz, scan_zip_recovery
 from .cpio_reader import CpioFormatError, CpioMember, cpio_identification, open_cpio_member, scan_cpio
 from .entry_identity import image_child_index
 from .format_probe import (
@@ -37,7 +38,7 @@ _FILE_ERRORS = (OSError, ValueError, RuntimeError, EOFError, tarfile.TarError, z
 _UNSAFE_NAME_CHARS = frozenset('<>:"/\\|?*')
 _WINDOWS_RESERVED = {
     "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
-    *(f"{prefix}{suffix}" for prefix in ("COM", "LPT") for suffix in "123456789¹²³"),
+    *(f"{prefix}{suffix}" for prefix in ("COM", "LPT") for suffix in "123456789쨔짼쨀"),
 }
 _GZIP_MAGIC = b"\x1f\x8b"
 ZIP_PACKAGE_POLICY = "structure_v2"
@@ -191,7 +192,16 @@ def iter_entries(
         if workspace.resolve().is_relative_to(source.resolve()):
             raise ValueError("The working directory must be outside the evidence folder.")
         root = _list_local(source)
-        yield from reader.walk_folder(root, source, workspace, None, _list_folder_tree(root))
+        reader.source_root = source
+        if stage_entry is None:
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix='evidence-copy') as pool:
+                listings = _list_folder_tree(root, pool)
+                jobs = list(reader.plan_files(root, workspace, listings))
+                reader.staged_keys = {os.fspath(item.path) for item, _, _ in jobs}
+                reader.staged_copies = pool.map(reader.stage_planned, jobs, buffersize=4)
+                yield from reader.walk_folder(root, source, workspace, None, listings)
+        else:
+            yield from reader.walk_folder(root, source, workspace, None, _list_folder_tree(root))
         return
     if input_format not in {"file", "img", "zip", "tar", "tar.gz", "gzip", "xz", "cpio"}:
         raise ValueError(f"Unsupported input format: {input_format}")
@@ -239,6 +249,9 @@ class _Reader:
         self.claimed: set[tuple[str, ...]] = set()
         self.collision_suffix: dict[tuple[str, ...], int] = {}
         self.path_collisions: dict[Path, str] = {}
+        self.planned_paths = {}
+        self.staged_keys = set()
+        self.staged_copies = None
 
     def issue(
         self, entry: EvidenceEntry | None, operation: str, detail: str | Exception, *,
@@ -290,6 +303,8 @@ class _Reader:
         size: int | None = None,
         error: str | Exception | None = None,
         format_path: Path | None = None,
+        staged_future=None,
+        staged_check=None,
         **metadata: Any,
     ) -> EvidenceEntry:
         sequence = next(self.sequence)
@@ -328,9 +343,15 @@ class _Reader:
                         raise OSError("The original file size differs from its registration.")
                     staged_size = expected.size_bytes if expected is not None else size
                     prefix = bytearray() if expected is None or expected.expand_archive else None
-                    size, digest = ileapp_file_seeker.stage_stream(
-                        opener, destination, staged_size, budget=self.budget, sample=prefix, sample_limit=_PROBE_BYTES,
-                    )
+                    if staged_future is None:
+                        size, digest = ileapp_file_seeker.stage_stream(
+                            opener, destination, staged_size, budget=self.budget, sample=prefix, sample_limit=_PROBE_BYTES,
+                        )
+                    else:
+                        staged_size, staged_digest, prefetched_prefix = staged_future.result()
+                        staged_check()
+                        size, digest = staged_size, staged_digest
+                        prefix = bytearray(prefetched_prefix)
                     if expected is not None:
                         if (size, digest) != (expected.size_bytes, expected.sha256):
                             raise OSError("The original file does not match its registered SHA-256 and size.")
@@ -379,6 +400,7 @@ class _Reader:
 
     def local_entry(
         self, item: _LocalItem, name: str, destination: Path | None, parent: EvidenceEntry | None,
+        *, staged_future=None,
     ) -> EvidenceEntry:
         information = item.information
         if information is None:
@@ -401,7 +423,59 @@ class _Reader:
             size=information.st_size if item.kind == "file" else None,
             link_target=item.link_target, modified_at=_timestamp(information.st_mtime, timezone.utc),
             original_metadata=original_metadata,
+            staged_future=staged_future,
+            staged_check=lambda: _check_local_snapshot(item),
         )
+
+    def _stage_local(self, item, destination):
+        prefix = bytearray()
+        size, digest = ileapp_file_seeker.stage_stream(
+            lambda: _open_local(item.path, item.information), destination, item.information.st_size,
+            budget=self.budget, sample=prefix, sample_limit=_PROBE_BYTES,
+        )
+        return size, digest, bytes(prefix)
+
+    def _folder_children(self, children, root, work_folder):
+        for child in children:
+            name = child.path.relative_to(root).as_posix()
+            key = os.fspath(child.path)
+            destination = self.planned_paths[key] if self.staged_copies is not None else self.claim(work_folder, child.path.name)
+            future = None
+            if key in self.staged_keys:
+                for copied_key, value, error in self.staged_copies:
+                    if copied_key == key:
+                        future = Future()
+                        if error is None:
+                            future.set_result(value)
+                        else:
+                            future.set_exception(error)
+                        break
+                    if error is not None and not isinstance(error, _FILE_ERRORS):
+                        raise error
+                else:
+                    raise RuntimeError('The ordered filesystem copy plan ended before its entry.')
+            yield child, name, destination, future
+
+    def plan_files(self, folder, work_folder, listings):
+        children, error = listings[os.fspath(folder.path)]
+        if error is not None:
+            return
+        for child in children:
+            destination = self.claim(work_folder, child.path.name)
+            self.planned_paths[os.fspath(child.path)] = destination
+            if child.kind == 'directory':
+                yield from self.plan_files(child, destination, listings)
+            elif (child.kind == 'file' and child.error is None and child.information is not None
+                  and child.path.relative_to(self.source_root).as_posix() not in self.retained_windows_failures):
+                yield child, destination, folder
+
+    def stage_planned(self, job):
+        item, destination, folder = job
+        try:
+            _check_folder(folder)
+            return os.fspath(item.path), self._stage_local(item, destination), None
+        except BaseException as error:
+            return os.fspath(item.path), None, error
 
     def walk_folder(
         self, folder: _LocalItem, root: Path, work_folder: Path, parent: EvidenceEntry | None, listings: _FolderListings,
@@ -415,10 +489,8 @@ class _Reader:
             self.issue(parent, "enumerate_folder", exc, path=folder.path.relative_to(root).as_posix())
             return
         nested: list[_Archive] = []
-        for child in children:
-            name = child.path.relative_to(root).as_posix()
-            destination = self.claim(work_folder, child.path.name)
-            entry = self.local_entry(child, name, destination, parent)
+        for child, name, destination, future in self._folder_children(children, root, work_folder):
+            entry = self.local_entry(child, name, destination, parent, staged_future=future)
             entry, archive = self.prepare_archive(entry, depth=1)
             yield entry
             if entry.status == "ready" and entry.kind == "directory":
@@ -898,7 +970,12 @@ def _check_folder(folder: _LocalItem) -> None:
         raise OSError("The source directory changed after it was found.")
 
 
-def _list_folder_tree(root: _LocalItem) -> _FolderListings:
+def _check_local_snapshot(item: _LocalItem) -> None:
+    if _stat_signature(item.information) != _stat_signature(item.path.lstat()):
+        raise OSError("Source changed before the staged entry could be registered.")
+
+
+def _list_folder_tree(root: _LocalItem, pool=None) -> _FolderListings:
     listings: _FolderListings = {}
     pending = [root]
     entries_seen = 0
@@ -911,7 +988,8 @@ def _list_folder_tree(root: _LocalItem) -> _FolderListings:
             entries_seen += len(children)
             check_entry_limit(entries_seen)
             children.sort(key=lambda child: (child.name.casefold(), child.name))
-            items = [_list_local(Path(child.path)) for child in children]
+            paths = (Path(child.path) for child in children)
+            items = list(pool.map(_list_local, paths, buffersize=8)) if pool is not None else [_list_local(path) for path in paths]
             _check_folder(folder)
         except OSError as error:
             listings[key] = ([], error)

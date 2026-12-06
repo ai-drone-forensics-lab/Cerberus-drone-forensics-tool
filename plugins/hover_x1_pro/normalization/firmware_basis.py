@@ -119,13 +119,28 @@ def _parameters(row, observation):
     dataset = row["record_ref"].get("locator", {}).get("dataset")
     if profile == "hover.x1_pro.aircraft.ffc_log":
         profile = {"sensor_gps": "hover.x1_pro.aircraft.ffc_sensor_gps",
-                   "drone_fusion": "hover.x1_pro.aircraft.ffc_drone_fusion"}.get(dataset, profile)
+                   "drone_fusion": "hover.x1_pro.aircraft.ffc_drone_fusion",
+                   "fusion_gps": "hover.x1_pro.aircraft.ffc_fusion_gps"}.get(dataset, profile)
     path = observation["source_fields"][0]["field_path"]
     if key in {"raw_latitude", "raw_longitude"} and (
-            profile in {"hover.x1_pro.aircraft.ffc_sensor_gps", "hover.x1_pro.aircraft.trajectory"}
+            profile in {"hover.x1_pro.aircraft.ffc_sensor_gps", "hover.x1_pro.aircraft.ffc_fusion_gps", "hover.x1_pro.aircraft.trajectory"}
             or profile in {"hover.x1_pro.android.app_log", "hover.x1_pro.ios.app_log"}
             and row["record_ref"]["record_kind"] == "realtime_sample"):
         return {"source_unit": "deg", "crs": "GNSS_NATIVE_UNVERIFIED"}
+    if profile == "hover.x1_pro.aircraft.app_log" and row["record_ref"]["record_kind"] == "trajectory_log_sample":
+        # This is the printed FlightTrajectoryData object, not the logger's
+        # header clock. It uses the same fields as the reviewed CSV writer.
+        if (path, key) == ("utc_time", "raw_sample_time"):
+            return {"source_unit": "ms", "epoch": "unix"}
+        if key in {"raw_latitude", "raw_longitude"} and path in {"latitude", "longitude"}:
+            return {"source_unit": "deg", "crs": "GNSS_NATIVE_UNVERIFIED"}
+        if (path, key) == ("altitude", "raw_altitude"):
+            return {"source_unit": "m", "direction": "up", "absolute_height": True,
+                    "reference_kind": "gnss_hmsl", "source_height_kind": "gnss_hmsl"}
+        if (path, key) == ("presentation_time", "raw_log_elapsed"):
+            return {"source_unit": "ms", "origin": "log"}
+        if (path, key) == ("flight_time", "raw_flight_elapsed"):
+            return {"source_unit": "s", "origin": "flight"}
     if key in {"raw_position_x", "raw_position_y", "raw_position_z"}:
         if profile in {"hover.x1_pro.aircraft.ffc_drone_fusion", "hover.x1_pro.aircraft.waypoint"}:
             return {"source_unit": "m", "source_origin": "arming_preparation_reset"}

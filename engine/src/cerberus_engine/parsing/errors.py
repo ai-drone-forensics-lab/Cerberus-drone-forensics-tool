@@ -10,7 +10,11 @@ import struct
 
 
 def freeze(value):
-    if isinstance(value, Mapping):
+    value_type = type(value)
+    if (value is None or value_type is str or value_type is int or value_type is float
+            or value_type is bool or value_type is bytes or value_type is date or value_type is datetime):
+        return value
+    if value_type is dict or isinstance(value, Mapping):
         if any(not isinstance(key, str) for key in value):
             raise TypeError("Object keys must be strings")
         return MappingProxyType({key: freeze(item) for key, item in value.items()})

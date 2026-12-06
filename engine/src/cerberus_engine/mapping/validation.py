@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 from uuid import UUID
 
 from .records import COMMON_FIELDS, SCHEMA_VERSION, canonical
@@ -131,7 +132,7 @@ def _context(entry):
         _value(entry["value_encoding"], entry["value"])
 
 
-def validate_record(row):
+def _validate_record(row, *, _json_decoded=False):
     require(isinstance(row, dict) and set(row) == TOP_KEYS, "Mapped v4 requires its exact 17 top-level fields")
     require(row["schema_version"] == SCHEMA_VERSION, "Unsupported mapped schema")
     uuid(row["run_id"])
@@ -204,8 +205,30 @@ def validate_record(row):
     uses_components = any(field.get("value_encoding") == "component_object"
                           for section in ("fields", "captures", "auxiliary") for field in snapshot[section])
     require(not uses_components or len(markers) == 1, "Component values require their execution limit declaration")
+    _validate_observations(row, field_objects=field_objects, _json_decoded=_json_decoded)
+
+
+def validate_record(row):
+    _validate_record(row)
+
+
+_BUILTIN_RECORD_VALIDATOR = validate_record
+_BUILTIN_JSON_LOADS = json.loads
+_BUILTIN_JSON_DECODER = json.JSONDecoder
+_BUILTIN_JSON_INIT = json.JSONDecoder.__init__
+_BUILTIN_JSON_DECODE = json.JSONDecoder.decode
+_BUILTIN_JSON_RAW_DECODE = json.JSONDecoder.raw_decode
+_BUILTIN_JSON_SCANNER = json.scanner.make_scanner
+_BUILTIN_JSON_SCANSTRING = json.decoder.scanstring
+_BUILTIN_JSON_OBJECT = json.decoder.JSONObject
+_BUILTIN_JSON_ARRAY = json.decoder.JSONArray
+
+
+def _validate_observations(row, *, field_objects, serialized_fields=None,
+                           _validated_base=False, _json_decoded=False):
+    """Check observations against this call's already verified snapshot objects."""
+    ref, snapshot = row["record_ref"], row["parsed_snapshot"]
     require(isinstance(row["observations"], list), "Observations must be an array")
-    serialized_fields = None
     seen = set()
     for item in row["observations"]:
         require(isinstance(item, dict) and {"observation_id", "common_field", "role", "mapping_condition_id", "mapping_rule_id",
@@ -241,7 +264,9 @@ def validate_record(row):
                  item["mapping_rule_id"].startswith(condition + "." + item["common_field"] + ".")), "Invalid mapping rule identity")
     require(bool(row["observations"]) == (row["mapping_status"] in {"mapped", "partial"}) or row["mapping_status"] == "error",
             "Observations and mapping status disagree")
-    canonical(row)
+    if not _json_decoded:
+        # Only a caller-owned base verified in this synchronous call may be shared.
+        canonical(row["observations"] if _validated_base else row)
 
 
 def _unique(pairs):
@@ -252,17 +277,58 @@ def _unique(pairs):
     return result
 
 
-def validate_jsonl(path):
+_BUILTIN_UNIQUE = _unique
+
+
+def _builtin_decoder():
+    return (json.loads is _BUILTIN_JSON_LOADS and json.JSONDecoder is _BUILTIN_JSON_DECODER
+            and json.JSONDecoder.__init__ is _BUILTIN_JSON_INIT
+            and json.JSONDecoder.decode is _BUILTIN_JSON_DECODE
+            and json.JSONDecoder.raw_decode is _BUILTIN_JSON_RAW_DECODE
+            and json.scanner.make_scanner is _BUILTIN_JSON_SCANNER
+            and json.decoder.scanstring is _BUILTIN_JSON_SCANSTRING
+            and json.decoder.JSONObject is _BUILTIN_JSON_OBJECT
+            and json.decoder.JSONArray is _BUILTIN_JSON_ARRAY
+            and _unique is _BUILTIN_UNIQUE)
+
+
+def _decode_and_validate(line, stack_depth):
+    """Validate fresh JSON within this call; no mutable-row receipt escapes."""
+    finite = True
+    builtin_decoder = _builtin_decoder()
+    def number(token):
+        nonlocal finite
+        value = float(token)
+        finite &= math.isfinite(value)
+        return value
+    options = {"parse_float": number} if builtin_decoder else {}
+    row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique, **options,
+                     parse_constant=lambda value: (_ for _ in ()).throw(ValueError("Non-finite JSON token")))
+    # Count punctuation even inside strings: this overestimates nesting safely.
+    # Deep/custom decodes retain canonical's original resource/error behavior.
+    shallow = line.count(b"{") + line.count(b"[") < max(
+        0, (sys.getrecursionlimit() - stack_depth - 64) // 4)
+    if (finite and shallow and builtin_decoder and _builtin_decoder()
+            and validate_record is _BUILTIN_RECORD_VALIDATOR):
+        _validate_record(row, _json_decoded=True)
+    else:
+        validate_record(row)
+    return row
+
+
+def validate_jsonl(path, *, _on_record=None):
     digest, size, count = hashlib.sha256(), 0, 0
     mapping, parsing, identities = Counter(), Counter(), {}
     execution = None
+    frame, stack_depth = sys._getframe(), 0
+    while frame is not None:
+        stack_depth += 1
+        frame = frame.f_back
     with Path(path).open("rb") as stream:
         for line in stream:
             require(line.endswith(b"\n") and not line.startswith(b"\xef\xbb\xbf"), "A JSONL record must be complete UTF-8 without BOM")
             require(line.strip(), "Empty JSONL lines are forbidden")
-            row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique,
-                             parse_constant=lambda value: (_ for _ in ()).throw(ValueError("Non-finite JSON token")))
-            validate_record(row)
+            row = _decode_and_validate(line, stack_depth)
             require(row["record_seq"] == count, "Output record sequence must be contiguous from zero")
             current = tuple(row[key] for key in ("run_id", "manufacturer", "platform", "parser_version", "mapping_version"))
             require(execution is None or execution == current, "A mapped bundle cannot mix output executions")
@@ -277,6 +343,8 @@ def validate_jsonl(path):
             parsing[row["parsed_snapshot"]["parse_status"]] += 1
             digest.update(line)
             size += len(line)
+            if _on_record is not None:
+                _on_record(count, ref["record_id"])
             count += 1
     return {"sha256": digest.hexdigest(), "size_bytes": size, "record_count": count,
             "record_seq_first": 0 if count else None, "record_seq_last": count - 1 if count else None,

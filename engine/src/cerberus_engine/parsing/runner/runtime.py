@@ -26,6 +26,13 @@ def _companion_role_matches(actual, declared):
             and declared.casefold() in {"wal", "shm"} and actual.casefold() == declared.casefold())
 
 
+def _companion_role_matches(actual, declared):
+    if actual == declared:
+        return True
+    return (isinstance(actual, str) and isinstance(declared, str)
+            and declared.casefold() in {"wal", "shm"} and actual.casefold() == declared.casefold())
+
+
 def _records_from_output(output):
     if output is None:
         return
@@ -438,6 +445,8 @@ class ParserRunner:
                                              file.provenance, definition.context, read_options=definition.options,
                                              source_size=source.size)
                     emitted_ids = {}
+                    reader_execution = replace(execution, reader_id=definition.reader_id,
+                                               reader_version=reader_versions[definition.reader_id])
                     try:
                         started_files.add(file.file_entry_id)
                         started_files.update(UUID(refs[name]) for name in companions)
@@ -505,8 +514,7 @@ class ParserRunner:
                                 context={**definition.context, **raw.context}, provenance=file.provenance,
                                 locator_space=file.locator_space,
                                 parent_record_id=emitted_ids.get(raw.parent_key),
-                                execution=replace(execution, reader_id=definition.reader_id,
-                                                  reader_version=reader_versions[definition.reader_id]))
+                                execution=reader_execution)
                             if raw.record_key is not None:
                                 emitted_ids[raw.record_key] = record.parsed_record_id
                             produced += 1
