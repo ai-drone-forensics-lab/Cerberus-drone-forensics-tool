@@ -475,6 +475,13 @@ def _valid_mode_source(value, read_file_ref):
 
 
 def _condition(rule, record_ref, platform, fields):
+    if rule.condition == 'email_address':
+        values = fields.get(rule.inputs[0][0], ())
+        if len(values) != 1:
+            return False
+        value = values[0].get('value')
+        return (isinstance(value, str) and value.count('@') == 1 and all(value.split('@'))
+                and not any(c.isspace() for c in value))
     if rule.condition == "positive_install_version":
         versions = fields.get("install_version_code", ())
         if len(versions) != 1:
@@ -583,9 +590,11 @@ def _map_fields(record_ref, snapshot, profile, platform):
     for rule in rules:
         rule_id = f"{rule_prefix}.{rule.common_field}"
         condition = rule.condition
-        if condition is not None and condition not in conditions:
-            conditions[condition] = _condition(rule, record_ref, platform, indexed)
-        if condition is not None and not conditions[condition]:
+        # Email predicates depend on the rule's input, unlike the shared mode-1 proof.
+        condition_key = (condition, rule.inputs) if condition == 'email_address' else condition
+        if condition is not None and condition_key not in conditions:
+            conditions[condition_key] = _condition(rule, record_ref, platform, indexed)
+        if condition is not None and not conditions[condition_key]:
             if rule.condition == "mode1":
                 for field in indexed.get(rule.inputs[0][0], ()):
                     add_issue("RC_MODE_UNCONFIRMED", "warning", "No verified mode-1 axis evidence for this field.",

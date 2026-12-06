@@ -1,5 +1,17 @@
 # FIMI X8 SE 2022 V2
 
+## Metadata coverage follow-up (#202)
+
+Protected iOS AR1002 is selected by FIM18 v2. Verified native Android
+SecurePreferences accounts and original iOS backup metadata have separate
+profiles. Mapping v5 and Common loader v16 preserve these additions without
+changing Analysis or Common schemas. Settings snapshots are available in
+`source_record.record_locator.fimi_settings` and scenario report v3's
+`settings_snapshots`, with original field references and unconfirmed units.
+Embedded-key HMAC verification is file-local integrity, not account ownership.
+Tracking/BOX RC meanings that lack independent evidence remain unconfirmed.
+See [implementation, actual-data validation and remaining limits](../../docs/validation/fimi-metadata-coverage-202.md).
+
 The common parser passes this plugin a ready `ParsingTarget`. Each decoder returns typed fields, source locations, and diagnostics for one original record at a time.
 
 - Aircraft sources include BOX frames and DCIM file metadata.

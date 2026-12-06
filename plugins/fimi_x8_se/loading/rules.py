@@ -17,7 +17,7 @@ _NORMALIZED_MANIFEST_VERSION = "cerberus.normalized_manifest.v1"
 _COMMON_LOAD_VERSION = "cerberus.common_load.v1"
 
 
-_LOADER_VERSION = "fimi.common.v15.mobile-raw-neutral"
+_LOADER_VERSION = "fimi.common.v18.box-raw-observations"
 
 
 _SHA256 = re.compile("[0-9a-f]{64}")

@@ -11,6 +11,7 @@ from plugins.fimi_x8_se.loading.models import _CommonRun, _RejectedDependency
 from plugins.fimi_x8_se.loading.rules import _FIXED_COLUMNS, _LINKS, _LOADER_VERSION, _TABLES, _TEXT_FORMS, _TIMING_VERSION
 from plugins.fimi_x8_se.loading.serialization import _digest, _json, _load, _take, _utc_now
 from plugins.fimi_x8_se.loading.timing import _compact_app_clock_anchor, _compact_app_clock_quality, _resolve_clock_proof, _timing_metadata
+from plugins.fimi_x8_se.loading.settings_metadata import settings_snapshot
 
 
 def _run_manifest(manifest, path, artifact, span, input_id, evidence, row):
@@ -83,6 +84,9 @@ def _store_source(db, run, row, file_id, timing):
         locator["decoded_locator"] = ref["decoded"]["locator"]
     if timing is not None:
         locator["fimi_timing"] = timing
+    settings = settings_snapshot(row)
+    if settings is not None:
+        locator['fimi_settings'] = settings
     db.execute(
         """INSERT INTO source_record
            (source_record_id, common_run_id, source_input_ref, source_file_ref, parent_record_id, platform,

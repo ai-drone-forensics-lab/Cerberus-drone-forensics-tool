@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
+import xml.etree.ElementTree as ET
 
 from cerberus_engine.parsing.errors import Diagnostic, fail
 from cerberus_engine.parsing.models import ParsedField, ReadRecord
@@ -16,6 +17,10 @@ from plugins.fimi_x8_se.parsing.record_layouts import INSTALL_CACHE
 from plugins.fimi_x8_se.parsing.reader_source import DecoderReaderSource
 from plugins.fimi_x8_se.parsing.sd_media import _jpeg_geometry, _meta
 from plugins.fimi_x8_se.parsing.soloader import read_install_cache
+from plugins.fimi_x8_se.parsing.account_crypto import inspect_accounts, FORMAT as ACCOUNT_FORMAT
+from plugins.fimi_x8_se.parsing.app_metadata import (
+    backup_fields, BACKUP_FORMAT, BACKUP_LAYOUT, ACCOUNT_LAYOUT, MAX_METADATA_BYTES,
+)
 
 
 _MODEL = "X8 SE 2022 V2"
@@ -104,6 +109,67 @@ def decode_accounts(decoder):
                                       "original_record_index": original["source_sequence"]})
 
 
+def decode_secure_accounts(decoder):
+    if decoder.size > MAX_METADATA_BYTES:
+        raise fail('PARSE_INVALID_XML', 'Account preferences exceed the size limit.', MODULE)
+    with decoder.open() as cursor:
+        data = cursor.read_exact(cursor.size)
+    try:
+        text = data.decode('utf-8-sig')
+        if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
+            raise ValueError('XML declarations requiring external entities are unsupported.')
+        result = inspect_accounts(ET.fromstring(text))
+    except (ValueError, UnicodeError, ET.ParseError, RecursionError):
+        raise fail('FIMI_ACCOUNT_INTEGRITY_FAILED', 'Account layout or integrity verification failed.', MODULE) from None
+    for entry in result['entries']:
+        locator = {'kind': 'xml', 'path': f"/map[1]/string[{entry['entry_index'] + 1}]",
+                   'entry_name': entry['entry_name'], 'entry_occurrence': 0,
+                   'logical_key': entry['logical_key']}
+        semantics = {'protection_state': 'decoded', 'integrity': 'hmac_sha256_verified',
+                     'integrity_scope': result['integrity_scope'], 'key_binding': 'sha256_logical_key'}
+        fimi_id = entry['fields'].get('sp_key_user_detail.fimiId')
+        if fimi_id:
+            semantics['account_fimi_id'] = fimi_id
+        fields = tuple(_field(k, v, 'string', {**locator, 'decoded_field': k},
+                              context={'source_semantics': semantics}) for k, v in entry['fields'].items())
+        if fields:
+            yield ReadRecord(fields, locator, source_sequence=entry['entry_index'],
+                             context=_record_context(decoder.context, ACCOUNT_LAYOUT,
+                                                     verified_entries=result['verified_entries'],
+                                                     integrity_scope=result['integrity_scope']))
+
+
+def decode_backup_info(decoder):
+    with decoder.open() as cursor:
+        if cursor.size > MAX_METADATA_BYTES:
+            raise fail('PARSE_UNSUPPORTED_LAYOUT', 'Backup metadata exceeds the size limit.', MODULE)
+        data = cursor.read_exact(cursor.size)
+    try:
+        values = backup_fields(data)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise fail('PARSE_UNSUPPORTED_LAYOUT', 'Unsupported FIMI backup metadata.', MODULE) from None
+    paths = {'product_type': '/Product Type', 'product_version': '/Product Version',
+             'device_platform': '/Product Type', 'app_id': '/Installed Applications',
+             'bundleShortVersionString': '/Applications/com.fimi.x8h/iTunesMetadata/bundleShortVersionString',
+             'bundleVersion': '/Applications/com.fimi.x8h/iTunesMetadata/bundleVersion'}
+    def location(key):
+        if key in ('bundleShortVersionString', 'bundleVersion'):
+            return {'kind': 'plist', 'path': '/Applications/com.fimi.x8h/iTunesMetadata',
+                    'decoded_field': '/' + key, 'container_encoding': 'embedded_plist_data'}
+        return {'kind': 'plist', 'path': paths[key]}
+    fields = tuple(_field(k, v, 'string', location(k), context={
+        'source_semantics': {'metadata_role': 'backup_device' if k.startswith(('product_', 'device_')) else 'backup_app',
+                             'os_version': values['product_version'],
+                             'os_version_field': 'product_version',
+                             'operation': 'backup_platform' if k == 'device_platform' else
+                                          'matched_installed_application' if k == 'app_id' else 'preserve',
+                             'version_kind': 'CFBundleShortVersionString' if k == 'bundleShortVersionString'
+                                             else 'CFBundleVersion' if k == 'bundleVersion' else 'not_version'},
+    }) for k, v in values.items())
+    yield ReadRecord(fields, {'kind': 'plist', 'path': '/'}, source_sequence=0,
+                     context=_record_context(decoder.context, BACKUP_LAYOUT))
+
+
 def decode_preferences(record, context):
     basename = _source_path(context).name.casefold()
     if basename == "setting.plist":
@@ -167,11 +233,11 @@ def decode_install_cache(decoder):
                      context=_record_context(context, INSTALL_CACHE))
 
 
-def _make_profile(platform, name, artifact, definition, *, format_versions=(None,)):
+def _make_profile(platform, name, artifact, definition, *, format_versions=(None,), metadata=False):
     return PluginSpec(
         plugin_id=PLUGIN_ID, plugin_version="0.1.0",
         profile_key=f"{PROFILE_PREFIX}.{platform}.{name}", profile_version="1",
-        parser_ruleset_version="fimi-x8-se-2022-v2-mobile-v5", output_contract_version=_CONTRACT,
+        parser_ruleset_version="fimi-x8-se-2022-v2-mobile-v6" if metadata else "fimi-x8-se-2022-v2-mobile-v5", output_contract_version=_CONTRACT,
         extractions=(definition,),
         detection_bindings=tuple(DetectionBinding(artifact, version, _MODEL, "FIMI") for version in format_versions),
     )
@@ -193,7 +259,8 @@ def get_mobile_plugins():
                 context["representation"] = representation
             definition = ExtractionDefinition("primary", "decoder-v1", "raw_record",
                                               file_decoder=decoder, context=context)
-            plugins.append(_make_profile(platform, name, artifact, definition, format_versions=versions))
+            plugins.append(_make_profile(platform, name, artifact, definition, format_versions=versions,
+                                         metadata=name.startswith('setting')))
     for platform, version, artifacts in (
         ("android", "fd-block-v44", ("FIM13", "FIM14", "FIM15")),
         ("ios", "fd-block-ios-1", ("FIM16", "FIM17", "FIM18")),
@@ -203,7 +270,8 @@ def get_mobile_plugins():
             definition = ExtractionDefinition("primary", "decoder-v1", "raw_record",
                                               file_decoder=decode_protected_log,
                                               context={"platform": platform})
-            plugins.append(_make_profile(platform, name, artifact, definition, format_versions=(version,)))
+            plugins.append(_make_profile(platform, name, artifact, definition, format_versions=(version,),
+                                         metadata=name.startswith('setting')))
     for name, artifact, decoder, kind in (("account", "FIM06", decode_accounts, "raw_record"),
                                          ("thumbnail", "FIM09", decode_thumbnail, "capture")):
         definition = ExtractionDefinition("primary", "decoder-v1", kind,
@@ -218,4 +286,11 @@ def get_mobile_plugins():
                                       {"fields": ("/set-device-sn", "/lastEmail"), "flatten": False},
                                       decoder_with_context=decode_preferences, context={"platform": "ios"})
     plugins.append(_make_profile("ios", "preferences", "FIM07", definition))
+    for platform, name, artifact, decoder, version in (
+        ('android', 'account_secure', 'FIM06', decode_secure_accounts, ACCOUNT_FORMAT),
+        ('ios', 'backup_info', 'FIM20', decode_backup_info, BACKUP_FORMAT),
+    ):
+        definition = ExtractionDefinition('primary', 'decoder-v1', 'raw_record',
+                                          file_decoder=decoder, context={'platform': platform})
+        plugins.append(_make_profile(platform, name, artifact, definition, format_versions=(version,), metadata=True))
     return tuple(plugins)
