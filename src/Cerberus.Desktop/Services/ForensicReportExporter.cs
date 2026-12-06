@@ -25,7 +25,7 @@ public static class ForensicReportExporter
         "observation_diagnostic","assessment","assessment_evidence"
     };
     private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    private sealed record Sheet(string File, string[] Columns, List<string[]> Preview, long Count, string Hash);
+    private sealed record Sheet(string File, string[] Columns, List<string[]> Preview, long Count, string Hash, List<string[]>? Full = null);
     private static string Value(object? value) => value is null or DBNull ? "미확인" : value is byte[] bytes ? Convert.ToHexString(bytes).ToLowerInvariant() : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "미확인";
     public static string Utc(object? value)
     {
@@ -52,8 +52,9 @@ public static class ForensicReportExporter
         var result = data.Result;
         AnalysisResultReader.Validate(result, requireCommon: false);
         var evidence = ReportEvidence.Read(data).ToArray();
+        var inputs = ReportEvidence.ReadInputs(data);
         var protectedPaths = ReportEvidence.Links(data).Select(l => l.EvidenceDatabase)
-            .Concat(new[] { result.AnalysisDatabase, result.CommonDatabase }).Concat(evidence.Select(f => f.OriginalUri));
+            .Concat(new[] { result.AnalysisDatabase, result.CommonDatabase }).Concat(evidence.Select(f => f.OriginalUri)).Concat(inputs.Select(i => i.OriginalUri));
         foreach (var path in protectedPaths.Where(p => !string.IsNullOrEmpty(p)))
         {
             if(Uri.TryCreate(path,UriKind.Absolute,out var remote)&&!remote.IsFile)continue;
@@ -91,7 +92,9 @@ public static class ForensicReportExporter
                 Sheet Write(string key, IEnumerable<string[]> rows, string[] columns)
                 {
                     var entry = package.CreateEntry("data/" + key + ".csv", CompressionLevel.Optimal);
-                    var preview = new List<string[]>(); long count = 0;
+                    var preview = new List<string[]>();
+                    var full = key is "flight_session" or "session_link" or "time_basis" or "tracking_observations" ? new List<string[]>() : null;
+                    long count = 0;
                     using var memoryHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     using (var output = entry.Open())
                     {
@@ -102,9 +105,9 @@ public static class ForensicReportExporter
                             output.Write(bytes); memoryHash.AppendData(bytes);
                         }
                         var bom = Encoding.UTF8.GetPreamble(); output.Write(bom); memoryHash.AppendData(bom); Line(columns);
-                        foreach (var row in rows) { cancellation.ThrowIfCancellationRequested(); Line(row); if (preview.Count < PreviewRows) preview.Add(row); count++; }
+                        foreach (var row in rows) { cancellation.ThrowIfCancellationRequested(); Line(row); full?.Add(row); if (preview.Count < PreviewRows) preview.Add(row); count++; }
                     }
-                    var sheet = new Sheet(entry.FullName, columns, preview, count, Convert.ToHexString(memoryHash.GetHashAndReset()).ToLowerInvariant()); sheets[key] = sheet; return sheet;
+                    var sheet = new Sheet(entry.FullName, columns, preview, count, Convert.ToHexString(memoryHash.GetHashAndReset()).ToLowerInvariant(), full); sheets[key] = sheet; return sheet;
                 }
                 IEnumerable<string[]> Query(string sql)
                 {
@@ -134,6 +137,12 @@ public static class ForensicReportExporter
                 }
                 Write("evidence_files", evidence.Select(f => new[] { f.InputId, f.FileId, f.Source, f.OriginalUri, f.LogicalPath, f.Sha256.Length == 64 ? f.Sha256 : "미확인 · " + f.HashStatus, f.HashStatus, f.Kind, f.Access, Utc(f.AcquiredUtc), f.InputSha256, f.Metadata }),
                     ["input_source_id", "file_entry_id", "source", "original_uri", "logical_path", "sha256", "hash_status", "entry_type", "access_state", "acquired_utc", "input_sha256", "metadata"]);
+                Write("evidence_inputs", inputs.Select(i => new[] { i.Id, i.Name, i.Format, i.Model, i.Source, i.OriginalUri,
+                    i.Sha256.Length == 64 ? i.Sha256 : "입력 단위 SHA-256 미등록; 파일별 값은 evidence_files.csv" }),
+                    ["input_source_id", "입력명", "자료 형식", "대상 기기명", "원천", "원본 경로", "SHA-256"]);
+                if (tables["event"].Contains("state_item"))
+                    Write("tracking_observations", Query($"SELECT n.source_type,e.state_item,e.value,count(*),'R-'||min(n.record_id) FROM event e JOIN norm_record n USING(record_id) WHERE n.analysis_run_id={run} AND e.state_item IN ('tracking_state','target_detection_state') GROUP BY n.source_type,e.state_item,e.value ORDER BY n.source_type,e.state_item,e.value"),
+                        ["원천", "항목", "원본 상태값", "관측 수", "대표 근거"]);
                 Write("events_utc", Query($"SELECT n.utc_s,n.source_type,e.event_type,e.function_name,e.value,e.action_id,n.record_id,n.source_record_id,n.session_id,n.rel_s,n.rel_clock FROM event e JOIN norm_record n USING(record_id) WHERE n.analysis_run_id={run} ORDER BY n.utc_s IS NULL,n.utc_s,n.rel_clock,n.rel_s,e.event_id")
                     .Select(r => new[] { r[0] == "미확인" ? "UTC 미확정 · " + r[9] + " / " + r[10] : Utc(r[0]), r[1], r[2], r[3], r[4], r[5], "R-" + r[6], r[7], r[8] }), ["시각(UTC)", "원천", "종류", "기능명", "원본 값", "동작", "근거", "source_record_id", "회차"]);
                 if(tables["event"].Contains("step"))
@@ -162,15 +171,15 @@ public static class ForensicReportExporter
                     Write("original_records", Query($"SELECT record_id,source_record_id FROM norm_record WHERE analysis_run_id={run} ORDER BY record_id").Select(r => new[] { "R-" + r[0], "Evidence DB 미연결", "Evidence DB 미연결", "Evidence DB 미연결", "Evidence DB 미연결", "Common DB 미연결 · 원본 위치 확인 불가", r[1] }),
                         ["근거 번호", "입력", "원본 경로(Evidence)", "파일 경로(Evidence)", "SHA-256(Evidence)", "기록 위치(Common)", "source_record_id"]);
 
-                var report = BuildDocument(data, details, stamp, sheets, evidence);
+                var report = BuildDocument(data, details, stamp, sheets, evidence, inputs);
                 var document = package.CreateEntry("분석 보고서.docx", CompressionLevel.Optimal); using (var stream = document.Open()) stream.Write(report);
                 var manifest = new { format = "cerberus-report-1", createdUtc = stamp, details, result.AnalysisRunId, result.EngineVersion,
                     analysisSha256 = Hash(result.AnalysisDatabase), result.CommonSha256, timeZone = "UTC", previewRows = PreviewRows,
                     templateSha256 = TemplateHash(), attachments = sheets.Values.Select(s => new { path = s.File, rows = s.Count, sha256 = s.Hash }),
                     csvFormulaEscaping = "Cells beginning with =, +, -, @, TAB or CR have a leading apostrophe; database values are unchanged.",
-                    limits = "본문은 각 표의 번호순/시각순 최대 10행입니다. 전체 값은 data CSV에 포함됩니다. 미확인 값은 추정하지 않습니다. 원본 파일은 포함하지 않습니다." };
+                    limits = "입력 증거·세션·시각 기준과 GNSS 궤적은 전체를 포함하며, 상세 기록 표는 최대 10행입니다. 전체 값은 data CSV에 포함됩니다. 미확인 값은 추정하지 않습니다. 원본 파일은 포함하지 않습니다." };
                 using (var writer = new StreamWriter(package.CreateEntry("manifest.json").Open(), new UTF8Encoding(false))) writer.Write(JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
-                using (var writer = new StreamWriter(package.CreateEntry("읽어주세요.txt").Open(), new UTF8Encoding(true))) writer.Write("DOCX는 첨부 양식에 맞춘 사건 분석 보고서입니다. 모든 시각은 UTC입니다. 본문 표는 최대 10행이며 전체 데이터는 data 폴더의 CSV를 확인하세요.\r\n원본 경로와 증거 SHA-256은 Evidence DB 저장값입니다. DB SHA-256과 증거 파일 SHA-256은 서로 다릅니다. 실제 파일 재계산은 파일 탐색기의 SHA-256 기능을 사용하세요.\r\n식별값은 Analysis DB의 마스킹된 값을 유지합니다. CSV의 수식 시작 문자는 실행 방지를 위해 작은따옴표를 덧붙였습니다.\r\n");
+                using (var writer = new StreamWriter(package.CreateEntry("readme.txt").Open(), new UTF8Encoding(true))) writer.Write("DOCX는 첨부 양식에 맞춘 사건 분석 보고서입니다. 모든 시각은 UTC입니다. 입력 증거·세션·시각 기준 및 GNSS 궤적은 모두 포함합니다. 상세 기록 표는 최대 10행이며 전체 데이터는 data 폴더의 CSV에 있습니다.\r\n원본 경로와 증거 SHA-256은 Evidence DB 저장값입니다. DB SHA-256과 증거 파일 SHA-256은 서로 다릅니다. 실제 파일 재계산은 파일 탐색기의 SHA-256 기능을 사용하세요.\r\n식별값은 Analysis DB의 마스킹된 값을 유지합니다. CSV의 수식 시작 문자는 실행 방지를 위해 작은따옴표를 덧붙였습니다.\r\n");
                 transaction.Commit();
             }
             cancellation.ThrowIfCancellationRequested();
@@ -187,7 +196,7 @@ public static class ForensicReportExporter
         using var memory = new MemoryStream(); source.CopyTo(memory); return memory.ToArray();
     }
     private static string TemplateHash() => Convert.ToHexString(SHA256.HashData(Template())).ToLowerInvariant();
-    private static byte[] BuildDocument(CasePresentation data, ReportDetails details, DateTimeOffset stamp, Dictionary<string, Sheet> sheets, ReportEvidenceFile[] evidence)
+    private static byte[] BuildDocument(CasePresentation data, ReportDetails details, DateTimeOffset stamp, Dictionary<string, Sheet> sheets, ReportEvidenceFile[] evidence, ReportEvidenceInput[] inputs)
     {
         using var memory = new MemoryStream(); memory.Write(Template());
         using (var archive = new ZipArchive(memory, ZipArchiveMode.Update, leaveOpen: true))
@@ -221,13 +230,13 @@ public static class ForensicReportExporter
                     catch(JsonException){}
                 return value.Length>limit?value[..(limit-1)]+"…":value;
             }
-            void Rows(int index, IEnumerable<string[]> values, string? note = null)
+            void Rows(int index, IEnumerable<string[]> values, string? note = null, bool all = false, bool complete = false)
             {
                 var table = original[index]; var rows = table.Elements(W + "tr").ToArray(); var prototype = new XElement(rows.Length > 1 ? rows[1] : rows[0]);
                 var header = rows[0]; header.Element(W + "trPr")?.Element(W + "tblHeader")?.Remove();
                 var props = header.Element(W + "trPr"); if (props is null) { props = new XElement(W + "trPr"); header.AddFirst(props); } props.Add(new XElement(W + "tblHeader"));
-                rows.Skip(1).Remove(); var items = values.Take(PreviewRows).ToArray();
-                if (items.Length == 0) items = [Enumerable.Repeat("해당 분석에 저장된 기록 없음", prototype.Elements(W + "tc").Count()).ToArray()];
+                rows.Skip(1).Remove(); var items = (all ? values : values.Take(PreviewRows)).ToArray();
+                if (items.Length == 0) items = [Enumerable.Range(0, prototype.Elements(W + "tc").Count()).Select(i => i == 0 ? "기록 없음" : "—").ToArray()];
                 foreach (var valuesRow in items)
                 {
                     var row = new XElement(prototype); var cells = row.Elements(W + "tc").ToArray();
@@ -235,7 +244,7 @@ public static class ForensicReportExporter
                     {
                         var value=i<valuesRow.Length?valuesRow[i]:"해당 없음";
                         var hash=value.Length==64&&value.All(Uri.IsHexDigit);
-                        Text(cells[i],hash?value:Compact(value,cells.Length>=8?44:cells.Length>=6?64:150));
+                        Text(cells[i],hash || complete ? value : Compact(value,cells.Length>=8?44:cells.Length>=6?64:150));
                     }
                     table.Add(row);
                 }
@@ -267,9 +276,10 @@ public static class ForensicReportExporter
                 Headers(index,names);
             }
             string S(string table, string[] row, string column) => sheets.TryGetValue(table, out var sheet) && Array.IndexOf(sheet.Columns, column) is var i && i >= 0 ? row[i] : "미확인";
-            IEnumerable<string[]> Select(string table, params string[] columns) => sheets.TryGetValue(table, out var sheet) ? sheet.Preview.Select(r => columns.Select(c => S(table, r, c)).ToArray()) : [];
+            IEnumerable<string[]> Select(string table, params string[] columns) => sheets.TryGetValue(table, out var sheet) ? (sheet.Full ?? sheet.Preview).Select(r => columns.Select(c => S(table, r, c)).ToArray()) : [];
             void SheetRows(int index, string table, params string[] columns) => Rows(index, Select(table, columns), sheets.TryGetValue(table, out var sheet) ? $"전체 {sheet.Count:N0}행: {sheet.File}. 본문은 최대 {PreviewRows}행이며, 생략된 행은 첨부 CSV를 확인하세요." : "현재 스키마에 해당 결과가 저장되지 않았습니다.");
-            var sessions = data.Sessions; var result = data.Result;
+            var flights = data.Flights.Count > 0 ? data.Flights : FlightPresentation.Build(data);
+            var sessions = data.Sessions.OrderBy(s => s.Id).ToList(); var result = data.Result;
             var acquisition = string.Join(", ", sessions.Select(s => CasePresentation.SourceName(s.Source)).Distinct());
             var model = string.Join(", ", sessions.Select(s => s.Model).Where(s => s.Length > 0).Distinct());
             var times = sessions.Where(s => s.Start.HasValue && s.End.HasValue).ToArray();
@@ -283,54 +293,102 @@ public static class ForensicReportExporter
             coverRows[3].Remove();
             coverRows[6].Remove();
             Fields(36, details.CaseName, "사건 생성 시각 미저장 · 보고서 생성 " + Utc(stamp.ToUnixTimeMilliseconds() / 1000d), model, string.Join(", ", sessions.GroupBy(s => s.Source).Select(g => $"{CasePresentation.SourceName(g.Key)} {g.Count()}회차")), "Evidence 파일 목록 CSV SHA-256: "+sheets["evidence_files"].Hash);
-            var inputs = evidence.GroupBy(f => f.InputId).ToArray();
-            Text(original[36].Elements(W+"tr").ElementAt(3).Elements(W+"tc").Last(),inputs.Length>0
-                ? string.Join(", ",inputs.GroupBy(g=>g.First().Source).Select(g=>CasePresentation.SourceName(g.Key)+" 입력 "+g.Count()+"건"))
-                : "Evidence DB 미연결 · 원천별 회차는 2.1 참조");
-            for (var i = 0; i < 2; i++)
+            Text(original[36].Elements(W+"tr").ElementAt(3).Elements(W+"tc").Last(), inputs.Length > 0
+                ? string.Join(", ", inputs.GroupBy(i => i.Source).Select(g => CasePresentation.SourceName(g.Key) + " 입력 " + g.Count() + "건"))
+                : "Evidence DB 미연결; 원천별 세션은 2.1 참조");
+            Text(original[39], $"Evidence DB에 등록된 입력 {inputs.Length}건을 모두 표시합니다. SHA-256은 원본 입력의 등록값이며 폴더처럼 입력 해시가 없는 경우 파일별 등록값을 구분합니다. 전체 파일 목록은 data/evidence_files.csv에 있습니다.");
+            Text(original[40], "표 1-2. 분석 대상 입력 증거");
+            // Replace vertical input forms with an expandable inventory table.
+            var inputTable = new XElement(original[55]);
+            original[41].ReplaceWith(inputTable); original[41] = inputTable;
+            Layout(41, ["입력명", "자료 형식", "대상 기기명", "원본 경로", "SHA-256"], [1500,1100,1500,3138,2400]);
+            var inputRows = inputs.Select(i =>
             {
-                var index = i == 0 ? 41 : 44;
-                if (i >= inputs.Length) { Fields(index, "Evidence DB 미연결 또는 추가 입력 없음", "자료 형식 미확인", "획득 출처 미확인", "분석 결과 가져오기", model, "Evidence DB 미연결 · 원본 경로 확인 불가", "Evidence DB 미연결 · 원본 SHA-256 확인 불가", "MD5는 보고서에서 사용하지 않음", "획득 시각 미저장"); continue; }
-                var f = inputs[i].First();
-                Fields(index, f.InputId, "Evidence source_metadata 참조: data/evidence_files.csv", CasePresentation.SourceName(f.Source), "사용자 선택값은 획득 사실을 대체하지 않음", model + " · 플랫폼 " + f.Source, f.OriginalUri, f.InputSha256.Length == 64 ? f.InputSha256 : "입력 단위 해시 없음 · 파일별 SHA-256은 evidence_files.csv", "MD5는 사용하지 않음", Utc(f.AcquiredUtc));
-            }
-            if(inputs.Length==0)
-            {
-                Text(original[40],"분석 결과 입력 (Evidence DB는 연결되지 않음)");
-                Fields(41,Path.GetFileName(result.AnalysisDatabase),"SQLite Analysis DB", "사용자가 선택한 분석 결과", "분석 실행 #"+result.AnalysisRunId, model+" · 엔진 "+result.EngineVersion,result.AnalysisDatabase,Hash(result.AnalysisDatabase),"증거 파일 해시는 Evidence DB 연결 시 확인 가능","보고서 생성 " + Utc(stamp.ToUnixTimeMilliseconds()/1000d));
-                var rows=original[41].Elements(W+"tr").ToArray();Text(rows[5].Elements(W+"tc").First(),"분석 DB 경로");Text(rows[6].Elements(W+"tc").First(),"분석 DB SHA-256");Text(rows[7].Elements(W+"tc").First(),"증거 파일 SHA-256");Text(rows[8].Elements(W+"tc").First(),"보고서 생성 일시");
-            }
-            if(inputs.Length<2){original[43].Remove();original[44].Remove();}
-            Text(original[39], $"Evidence DB에 등록된 입력 {inputs.Length}건. 아래에는 최대 2건을 표시하며 전체 입력·파일 경로·SHA-256은 data/evidence_files.csv에 포함합니다.");
+                var files = evidence.Where(f => f.InputId == i.Id && f.Sha256.Length == 64).ToArray();
+                var hash = i.Sha256.Length == 64 ? i.Sha256 : files.Length > 0
+                    ? $"입력 단위 해시 미등록; 파일별 SHA-256 {files.Length}건은 data/evidence_files.csv 참조"
+                    : "입력·파일 SHA-256 미등록";
+                return new[] { i.Name, i.Format, i.Model, i.OriginalUri, hash };
+            }).ToArray();
+            Rows(41, inputRows.Length > 0 ? inputRows : [new[] { Path.GetFileName(result.AnalysisDatabase), "SQLite Analysis DB (증거 입력 아님)", model,
+                result.AnalysisDatabase, "분석 DB SHA-256: " + Hash(result.AnalysisDatabase) }], all: true, complete: true);
+            original[42].Remove(); original[43].Remove(); original[44].Remove();
             Fields(47, $"Analysis 실행 {result.AnalysisRunId}: {sessions.Count}회차 / {result.RecordCount:N0}개 기록", Utc(Run("started_utc_s")) + " — " + Utc(Run("finished_utc_s")), acquisition, "저장된 판정과 연결 근거만 표시. 단독 출처·미확인 시각·누락 근거는 확정하지 않음.");
-            Fields(50, $"{sessions.Count}회차 · {range}", $"원천별 관측시간 합계 {sessions.Sum(s => s.Duration ?? 0):N1}초 (출처 간 중복 포함; 물리적 비행 총시간 아님)", "독립된 AI 수행 시간 집계 없음 · action 및 관측 CSV 참조", Counts("action_counts"), "엔진 판정 원문은 data/action.csv 참조", $"미확정 판정 또는 누락 연결 {sheets["unresolved_actions"].Count:N0}동작", Counts("session_link_counts"));
-            Rows(55, sessions.Take(PreviewRows).Select(s => new[] { s.Id.ToString(), CasePresentation.SourceName(s.Source), s.Model, Utc(s.Start), Utc(s.End), s.Duration is double d ? $"{d:N1}초 (관측)" : "관측 길이 미확정", acquisition, "data/flight_session.csv boundary" }), $"전체 {sessions.Count}회차: data/flight_session.csv. 원천 간 같은 비행일 수 있으므로 회차 수를 합산 비행 횟수로 해석하지 않습니다.");
-            SheetRows(58, "session_link", "aircraft_session_id", "device_session_id", "state", "matched", "mismatched", "candidate_count");
+            var tracking = sheets.TryGetValue("tracking_observations", out var trackingSheet) && trackingSheet.Count > 0
+                ? string.Join("; ", (trackingSheet.Full ?? trackingSheet.Preview).Take(5).Select(r => CasePresentation.SourceName(r[0]) + " " + r[1] + "=" + r[2] + " " + r[3] + "건 (" + r[4] + ")")) + (trackingSheet.Count > 5 ? $"; 전체 {trackingSheet.Count}종 상태값은 CSV 참조" : "")
+                : "추적·대상 탐지 상태 기록 없음";
+            Fields(50, $"{sessions.Count}세션 · {range}", $"원천별 관측시간 합계 {sessions.Sum(s => s.Duration ?? 0):N1}초 (원천 간 중복 포함)",
+                tracking + ". 상태값만으로 AI 추적 실행이나 수행 시간을 판정하지 않습니다. 상세 관측은 tracking_observations.csv(제공 시) 참조.", "", "엔진 판정은 data/action.csv 참조",
+                $"미확정 판정 또는 누락 연결 {sheets["unresolved_actions"].Count:N0}동작", Counts("session_link_counts"));
+            var summaryRows = original[50].Elements(W+"tr").ToArray();
+            Text(summaryRows[2].Elements(W+"tc").First(), "추적 상태 관측");
+            summaryRows[3].Remove();
+            Layout(55, ["세션", "기기", "일치 근거 / 상태", "시작 (UTC)", "종료 (UTC)"], [700,1300,3338,2150,2150]);
+            var links = sheets.TryGetValue("session_link", out var linkSheet) ? linkSheet.Full ?? linkSheet.Preview : [];
+            var parents = sessions.ToDictionary(s => s.Id, s => s.Id);
+            long Root(long id) { while (parents[id] != id) id = parents[id]; return id; }
+            foreach (var link in links.Where(l => S("session_link", l, "state") == "linked"))
+                if (long.TryParse(S("session_link", link, "aircraft_session_id"), out var aircraft) && long.TryParse(S("session_link", link, "device_session_id"), out var device) && parents.ContainsKey(aircraft) && parents.ContainsKey(device))
+                { var a = Root(aircraft); var d = Root(device); parents[Math.Max(a,d)] = Math.Min(a,d); }
+            var sessionRows = new List<string[]>();
+            foreach (var group in sessions.GroupBy(s => Root(s.Id)).OrderBy(g => g.Key))
+            {
+                var first = true;
+                foreach (var session in group.OrderBy(s => s.Source == "aircraft" ? 0 : 1).ThenBy(s => s.Id))
+                {
+                    var basis = links.Where(l => S("session_link", l, "aircraft_session_id") == session.Id.ToString() || S("session_link", l, "device_session_id") == session.Id.ToString())
+                        .Select(l => S("session_link", l, "state") + ": " + Compact(S("session_link", l, "matched"), 160)).Distinct();
+                    sessionRows.Add([first ? group.Key.ToString() : "", CasePresentation.SourceName(session.Source) + " (#" + session.Id + ")", string.Join("; ", basis.DefaultIfEmpty("연결 근거 없음; 독립 세션")), Utc(session.Start), Utc(session.End)]);
+                    first = false;
+                }
+            }
+            Rows(55, sessionRows, "세션 번호 오름차순입니다. linked(동일 비행 연결 확정)인 기체·단말만 같은 세션으로 묶습니다. 시각이 같아도 pending(근거 부족으로 보류)·unlinked(연결되지 않음)는 별도 표시합니다. 원천별 원래 세션 ID는 기기 열의 #번호이며 전체 값은 data/flight_session.csv에 있습니다.", all: true, complete: true);
+            Text(original[54], "표 2-1. 원천별 비행 세션과 연결 근거");
+            Text(original[56], "결과 상태: user_request는 사용자 요청 근거, aircraft_internal은 기체 내부 동작 근거, undetermined는 판정 근거 부족입니다. 관측 없음은 동작이 없었다는 뜻이 아닙니다.");
+            original[57].Remove(); original[58].Remove();
             Layout(62,["회차","원본 상대시각","분석 UTC 구간","시각 상태","근거 / 상대시계"],[600,1900,2500,1100,3538]);
             Rows(62, Select("flight_session", "session_id", "start_raw", "end_raw", "start_utc_s", "end_utc_s", "time_status", "rel_clock", "boundary").Select(r =>new[]{r[0],r[1]+" — "+r[2],Utc(r[3])+" — "+Utc(r[4]),r[5],Compact(r[7],65)+" / clock="+Compact(r[6],24)}), "원본 값은 변환하지 않고 보존합니다. 절대시각은 UTC만 사용하며 시차를 다시 적용하지 않습니다. 전체 시계 식별값·근거: data/flight_session.csv, data/session_link.csv.");
-            Rows(65,Select("time_basis","basis_kind","method","source_type","ref_raw","ref_utc_s","offset_s","basis_records").Select(r=>{r[4]=Utc(r[4]);return r;}),"전체 시각 기준값: data/time_basis.csv. 저장된 offset_s를 다시 적용하지 않습니다.");
-            Fields(70, string.Join(", ", sessions.Select(s => s.PositionKind).Distinct()), "이륙 확인값: flight_session.takeoff_record_id (경로 시작점을 이륙으로 추정하지 않음)", "착륙 확인값: flight_session.landing_record_id (경로 끝점을 착륙으로 추정하지 않음)", "회차별 bounds와 좌표 원문: data/flight_session.csv, data/norm_record.csv", "norm_record.height_ref 및 height_basis_ref 저장값 사용", $"위치 표본과 제외 상태: data/norm_record.csv · GNSS 궤적 {data.Flights.Count}회차", "pos_status, break_before, segment_no 저장값 참조");
+            Text(original[63], "이 표는 원본 시계의 특정 값이 어느 UTC에 대응하는지 기록한 변환 근거입니다. 비행 시작·종료 시각 목록은 표 2-3입니다.");
+            Text(original[64], "표 2-4. UTC 산정에 사용된 원본 시각과 대응 기준");
+            Headers(65, "기준 종류", "산정 방법", "원천", "원본 기준값", "대응 UTC", "정렬 차이 (초)", "근거 기록");
+            Rows(65,Select("time_basis","basis_kind","method","source_type","ref_raw","ref_utc_s","offset_s","basis_records").Select(r=>{r[4]=Utc(r[4]);return r;}),"power_on은 전원 인가 기준, clock_align은 시계 간 정렬 기준입니다. 원본 기준값과 대응 UTC, 정렬 차이(초), 근거 기록을 함께 표시합니다. 정렬 차이는 이미 반영된 저장값이며 보고서에서 다시 적용하지 않습니다. 전체 원문: data/time_basis.csv.", all: true, complete: true);
+            var positions = flights.SelectMany(f => f.Samples).SelectMany(p => p).ToArray();
+            string Endpoint(string column) => string.Join("; ", Select("flight_session", "session_id", column).Where(r => r[1] != "미확인").Select(r => "세션 " + r[0] + ": R-" + r[1]).DefaultIfEmpty("판정 기록 미저장"));
+            Fields(70, string.Join(", ", sessions.Select(s => s.PositionKind).Where(k => !string.IsNullOrEmpty(k)).Distinct()),
+                Endpoint("takeoff_record_id"), Endpoint("landing_record_id"),
+                positions.Length > 0 ? $"GNSS 경도 {positions.Min(p => p.Longitude):F7}~{positions.Max(p => p.Longitude):F7}, 위도 {positions.Min(p => p.Latitude):F7}~{positions.Max(p => p.Latitude):F7}" : "유효 GNSS 좌표 없음",
+                "높이 기준은 data/norm_record.csv의 height_ref, height_basis_ref 참조",
+                $"GNSS {positions.Length:N0}표본, 궤적 {flights.Count}세션", "제외·단절 사유는 data/norm_record.csv의 pos_status, break_before, segment_no 참조");
             Text(original[73].Elements(W + "tr").First().Elements(W + "tc").First(), "궤적 좌표와 고도: data/norm_record.csv. 유효한 segment_no별로 분리해서 확인하며 단절 구간을 연결하지 않습니다. 화면의 비행 궤적에서 시각화할 수 있습니다.");
-            if(data.Flights.Where(f=>f.Samples.SelectMany(s=>s).Any()).OrderByDescending(f=>f.DurationSeconds).FirstOrDefault() is {} flight)
+            var figureCell = original[73].Elements(W+"tr").First().Elements(W+"tc").First();
+            var figureAnchor = original[73];
+            foreach (var flight in flights.Where(f => f.Samples.SelectMany(s => s).Any()).OrderBy(f => f.SessionId))
             {
-                var cell=original[73].Elements(W+"tr").First().Elements(W+"tc").First();
-                Text(cell,$"대표 회차 {flight.SessionId}: {flight.Source} · {flight.Model}. 모든 회차 좌표·고도는 data/norm_record.csv에 포함됩니다.");
-                using(var image=archive.CreateEntry("word/media/cerberus-track.png").Open())image.Write(ReportTrackFigure.Render(flight));
-                cell.Add(XElement.Parse("""
+                var figure = new XElement(original[73]);
+                figureAnchor.AddAfterSelf(figure); figureAnchor = figure;
+                var cell = figure.Elements(W+"tr").First().Elements(W+"tc").First();
+                Text(cell, "");
+                var caption = new XElement(W + "p");
+                Text(caption, $"세션 {flight.SessionId}: {CasePresentation.SourceName(flight.Source)} · {flight.Model}");
+                cell.Add(caption);
+                using(var image=archive.CreateEntry($"word/media/cerberus-track-{flight.SessionId}.png").Open())image.Write(ReportTrackFigure.Render(flight));
+                cell.Add(XElement.Parse($"""
                     <w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:r><w:drawing>
                     <wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-                    <wp:extent cx="5303520" cy="2828544"/><wp:docPr id="9001" name="GNSS 관측 궤적" descr="저장된 구간과 고도 기준을 유지한 대표 회차 궤적"/>
-                    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="cerberus-track.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdCerberusTrack"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5303520" cy="2828544"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>
+                    <wp:extent cx="5303520" cy="2828544"/><wp:docPr id="{9001 + flight.SessionId}" name="GNSS 관측 궤적 {flight.SessionId}" descr="저장된 구간과 고도 기준을 유지한 세션 궤적"/>
+                    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="cerberus-track.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdCerberusTrack{flight.SessionId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5303520" cy="2828544"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>
                     </wp:inline></w:drawing></w:r></w:p>
                     """));
                 XNamespace rel="http://schemas.openxmlformats.org/package/2006/relationships";
                 var relationships=archive.GetEntry("word/_rels/document.xml.rels")!;XDocument rels;using(var input=relationships.Open())rels=XDocument.Load(input);
-                rels.Root!.Add(new XElement(rel+"Relationship",new XAttribute("Id","rIdCerberusTrack"),new XAttribute("Type","http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"),new XAttribute("Target","media/cerberus-track.png")));
+                rels.Root!.Add(new XElement(rel+"Relationship",new XAttribute("Id",$"rIdCerberusTrack{flight.SessionId}"),new XAttribute("Type","http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"),new XAttribute("Target",$"media/cerberus-track-{flight.SessionId}.png")));
                 relationships.Delete();using(var output=archive.CreateEntry("word/_rels/document.xml.rels").Open())rels.Save(output);
                 XNamespace ct="http://schemas.openxmlformats.org/package/2006/content-types";var types=archive.GetEntry("[Content_Types].xml")!;XDocument content;using(var input=types.Open())content=XDocument.Load(input);
                 if(!content.Root!.Elements(ct+"Default").Any(e=>(string?)e.Attribute("Extension")=="png"))content.Root.Add(new XElement(ct+"Default",new XAttribute("Extension","png"),new XAttribute("ContentType","image/png")));
                 types.Delete();using(var output=archive.CreateEntry("[Content_Types].xml").Open())content.Save(output);
             }
+            if (flights.Any(f => f.Samples.SelectMany(s => s).Any())) original[73].Remove();
+            else Text(figureCell, "그릴 수 있는 GNSS 좌표가 없습니다. 원천별 위치 상태와 제외 사유는 data/norm_record.csv에서 확인할 수 있습니다.");
             Headers(76,"회차","근거","시각(UTC)","단절 사유");
             SheetRows(76,"track_breaks","회차","근거","시각(UTC)","단절 사유");
             SheetRows(81, "events_utc", "시각(UTC)", "원천", "종류", "기능명", "원본 값", "동작", "근거");
@@ -345,7 +403,7 @@ public static class ForensicReportExporter
             Rows(104, new[] {
                 new[]{"비행 세션 식별",$"{sessions.Count}회차; 연결 근거는 session_link.csv","2.1"},
                 new[]{"시각 재구성",$"UTC 관측 회차 {times.Length}, UTC 미확정 회차 {sessions.Count-times.Length}; {range}","2.2"},
-                new[]{"비행 경로 재구성",$"GNSS 화면 궤적 {data.Flights.Count}회차; 좌표·높이 기준은 저장값 유지","2.3"},
+                new[]{"비행 경로 재구성",$"GNSS 화면 궤적 {flights.Count}회차; 좌표·높이 기준은 저장값 유지","2.3"},
                 new[]{"비행 중 사건 분석",$"{result.EventCount:N0}개 사건 기록 (실제 사건 횟수와 다름); "+Counts("event_counts"),"2.4"},
                 new[]{"사용자·장치 귀속 분석","마스킹 식별값과 해시를 identity.csv로 제공; 실제 사용자 신원으로 단정하지 않음","2.5"},
                 new[]{"제어 주체 판별",$"{result.ActionCount:N0}동작의 요청·실행 판정을 원문으로 보존","2.6"},
@@ -379,6 +437,7 @@ public static class ForensicReportExporter
                 foreach(var paragraph in doc.Descendants(W+"p").Where(p=>string.Concat(p.Descendants(W+"t").Select(t=>t.Value)).Contains("사건명")))Text(paragraph,details.CaseName+" · 분석 실행 #"+result.AnalysisRunId);
                 var name=header.FullName;header.Delete();using var output=archive.CreateEntry(name).Open();doc.Save(output);
             }
+            foreach (var height in body.Descendants(W + "trHeight").ToArray()) height.Remove();
             part.Delete(); using(var output=archive.CreateEntry("word/document.xml").Open())xml.Save(output);
             var settings=archive.GetEntry("word/settings.xml"); if(settings is not null){XDocument doc;using(var input=settings.Open())doc=XDocument.Load(input);doc.Root!.Elements(W+"updateFields").Remove();doc.Root.Add(new XElement(W+"updateFields",new XAttribute(W+"val","false")));settings.Delete();using var output=archive.CreateEntry("word/settings.xml").Open();doc.Save(output);}
             // Apply explicit black to template styles and generated text, including headers and footers.
@@ -398,6 +457,25 @@ public static class ForensicReportExporter
                     if (properties is null) { properties = new XElement(W + "rPr"); run.AddFirst(properties); }
                     if (properties.Element(W + "color") is null)
                         properties.Add(new XElement(W + "color", new XAttribute(W + "val", "000000")));
+                }
+                foreach (var paragraph in document.Descendants(W + "p"))
+                {
+                    var tableText = paragraph.Ancestors(W + "tc").Any();
+                    var style = (string?)paragraph.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") ?? "";
+                    var heading = style.Contains("Heading", StringComparison.OrdinalIgnoreCase) || style is "Title" or "Subtitle" or "1" or "2" or "3" or "21"
+                        || paragraph.Parent?.Name == W + "body" && new[] { "드론 포렌식 분석 보고서", details.CaseName, "목차" }.Contains(string.Concat(paragraph.Descendants(W + "t").Select(t => t.Value)));
+                    if (!tableText && heading) continue;
+                    var paragraphProperties = paragraph.Element(W + "pPr");
+                    if (paragraphProperties is null) { paragraphProperties = new XElement(W + "pPr"); paragraph.AddFirst(paragraphProperties); }
+                    paragraphProperties.Elements(W + "spacing").Remove();
+                    paragraphProperties.Add(new XElement(W + "spacing", new XAttribute(W + "before", tableText ? "20" : "60"), new XAttribute(W + "after", tableText ? "20" : "60"), new XAttribute(W + "line", "260"), new XAttribute(W + "lineRule", "auto")));
+                    foreach (var run in paragraph.Elements(W + "r"))
+                    {
+                        var properties = run.Element(W + "rPr")!;
+                        properties.Elements(W + "sz").Remove(); properties.Elements(W + "szCs").Remove();
+                        properties.Add(new XElement(W + "sz", new XAttribute(W + "val", tableText ? "18" : "20")),
+                            new XElement(W + "szCs", new XAttribute(W + "val", tableText ? "18" : "20")));
+                    }
                 }
                 var name = entry.FullName;
                 entry.Delete();

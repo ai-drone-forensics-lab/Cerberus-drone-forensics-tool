@@ -25,6 +25,7 @@
         <span class="fm-current-label" hidden><time></time><span></span></span>
       </div>
       <div class="fm-inspect-readout" hidden></div>
+      <div class="fm-camera-hint"><span>왼쪽 드래그: 지도 이동</span><span>Shift+왼쪽 드래그: 3D 회전</span><span>휠: 확대·축소</span></div>
       <div class="fm-map-status" role="status">지도를 불러오는 중입니다.</div>
       <button class="fm-compass" type="button" aria-label="북쪽으로 정렬"><span>N</span><i></i></button>
     </div>`;
@@ -216,7 +217,7 @@
     } catch { fail(); return {cursor(){},view(){},adjust(){},labels(){},ground(){},remove(){}}; }
     map.addControl(new maplibregl.AttributionControl({compact:true}),whiteGlass?'bottom-right':'top-left');
     map.dragPan.disable();map.dragRotate.disable();map.doubleClickZoom.disable();
-    const canvas=map.getCanvas();canvas.setAttribute('aria-label','비행 지도. 궤적 위에 마우스를 올리면 시각과 고도 표시, 왼쪽 또는 휠 버튼 드래그로 이동, Shift와 왼쪽 드래그로 회전, 휠 스크롤로 확대·축소, 궤적 점을 누르면 기록을 선택합니다.');
+    const canvas=map.getCanvas();canvas.setAttribute('aria-label','비행 지도. 궤적 위에 마우스를 올리면 시각과 고도 표시, 왼쪽 또는 휠 버튼 드래그로 이동, Shift와 왼쪽 드래그로 3D 회전과 기울기 조절, 휠 스크롤로 확대·축소, 궤적 점을 누르면 기록을 선택합니다.');
     loadingTimeout=setTimeout(()=>{if(!loaded&&!disposed)fail();},6000);
     map.on('load',()=>{
       if(disposed)return;
@@ -291,6 +292,7 @@
     };
     canvas.addEventListener('pointerdown',event=>{
       if(event.button!==0&&event.button!==1)return;
+      canvas.dataset.pointerFocus='true';
       hovered=nearestPoint(event)||bySample.get(current)||null;paint();
       drag={button:event.button,rotate:event.shiftKey&&event.button===0&&mode==='3d',x:event.clientX,y:event.clientY,lastX:event.clientX,lastY:event.clientY,bearing:map.getBearing(),pitch:map.getPitch(),moved:false};
       if(event.button===1)event.preventDefault();
@@ -318,7 +320,9 @@
     canvas.addEventListener('pointerleave',()=>{if(!drag){hovered=null;canvas.style.cursor='';paint();}});
     canvas.addEventListener('pointercancel',finishDrag);
     canvas.addEventListener('lostpointercapture',()=>{drag=null;canvas.style.cursor='';});
+    canvas.addEventListener('blur',()=>{delete canvas.dataset.pointerFocus;});
     canvas.addEventListener('keydown',event=>{
+      canvas.dataset.pointerFocus='false';
       if(mode!=='3d'||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key))return;
       event.preventDefault();event.stopImmediatePropagation();
       if(event.key==='Home')fit();else map.jumpTo({bearing:map.getBearing()+(event.key==='ArrowRight'?8:event.key==='ArrowLeft'?-8:0),pitch:clamp(map.getPitch()+(event.key==='ArrowUp'?5:event.key==='ArrowDown'?-5:0),12,75)});
