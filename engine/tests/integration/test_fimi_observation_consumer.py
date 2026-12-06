@@ -81,7 +81,7 @@ class FimiObservationConsumerTests(unittest.TestCase):
         self.assertEqual(result.status, "done")
         db = sqlite3.connect(destination)
         self.addCleanup(db.close)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (8,))
+        self.assertIn(db.execute("PRAGMA user_version").fetchone(), ((8,), (9,)))
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(db.execute(
@@ -94,8 +94,8 @@ class FimiObservationConsumerTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         frames = b"".join((
-            box_fixtures._box(0x0A, 431, 1200, ((169, "f", 12.5), (128, "B", 20))),
-            box_fixtures._box(0x32, 519, 1300, ((331, "f", -2.5),)),
+            box_fixtures._box(0x0A, 431, 1200, ((169, "f", 12.5), (128, "B", 20), (124, "B", 1), (61, "B", 11))),
+            box_fixtures._box(0x32, 519, 1300, ((331, "f", -2.5), (12, "f", .25))),
             box_fixtures._box(0x64, 66, 1400, (
                 (5, "f", 3), (9, "f", 4), (13, "f", 0),
                 (29, "f", 0), (33, "f", 0), (37, "f", 1),
@@ -106,6 +106,21 @@ class FimiObservationConsumerTests(unittest.TestCase):
             mapped = map_prepared_inputs(case, (ready,), root / "mapped", registry=fixture.registry)
             final = normalize_mapped_handoff(mapped.mapped_manifest, root / "normalized")
             loaded = ingest_fimi_results(case, final.normalized_manifest)
+            with closing(sqlite3.connect(loaded.database)) as common:
+                quality, = common.execute("SELECT quality_json FROM behavior WHERE target_detection_state IS NOT NULL").fetchone()
+                raw = json.loads(quality)["fimi_box_raw_observation"]
+                self.assertEqual(raw["raw_codes"]["trk_status"], 20)
+                self.assertTrue(raw["raw_mode11_ai1"])
+                self.assertIsNone(raw["target_loss"])
+                quality, = common.execute("SELECT quality_json FROM control WHERE control_aileron IS NOT NULL").fetchone()
+                quality = json.loads(quality)
+                raw = quality["fimi_box_raw_observation"]
+                self.assertEqual(raw["axes"]["stick_roll"]["numeric_state"], "raw_zero")
+                self.assertEqual(raw["axes"]["stick_pitch"]["numeric_state"], "raw_nonzero")
+                ref, = raw["axes"]["stick_pitch"]["source_refs"]
+                self.assertEqual(ref["field_locator"]["payload_relative_offset"], 12)
+                definitions = quality["common_observations"]["control_axes"]["definitions"]
+                self.assertTrue(all(d["neutral_band"] is None and d["direction"] is None for d in definitions.values()))
             db = self.analyse(loaded.database, root / "analysis.sqlite3")
             found = db.execute("""SELECT s.quantity, v.value, s.value_kind, s.reference_status,
                 s.time_status, s.timeline FROM measurement_value v

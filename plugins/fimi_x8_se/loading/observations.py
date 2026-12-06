@@ -4,6 +4,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from math import isfinite, sqrt
+from .raw_observations import KEY as RAW_KEY, box_raw_observation
 
 from contracts.common.observations_v1 import (
     AXES,
@@ -419,4 +420,11 @@ def augment_quality(db, row, attrs, quality, *, primary_time=False, frame_height
             envelope, owner=owner, record_exists=record_exists, basis_exists=basis_exists
         )
         updated[KEY] = envelope
+    if row["profile_id"] == _BOX and (
+        any(k in attrs for k in ("tracking_state", "target_detection_state"))
+        or any(k in attrs for k in AXES)
+    ):
+        raw = box_raw_observation(row, source)
+        if raw is not None:
+            updated[RAW_KEY] = raw
     return updated

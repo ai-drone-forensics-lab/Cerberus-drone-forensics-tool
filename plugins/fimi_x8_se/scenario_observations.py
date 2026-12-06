@@ -11,7 +11,7 @@ from .loading.reviewed_semantics import source_interpretation
 from .loading.semantics import reference_interpretation
 
 
-VERSION = "fimi.scenario-observations.v3"
+VERSION = "fimi.scenario-observations.v4"
 _PROFILES = frozenset(
     f"fimi.x8_se_2022_v2.{platform}.{profile}"
     for platform in ("android", "ios")
