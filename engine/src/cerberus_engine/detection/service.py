@@ -23,6 +23,7 @@ from ..persistence.detection_store import (
 from ..persistence.evidence_store import _json, has_active_workspace
 from ..workspaces.workspace import local_path, workspace_member_path
 from .catalog import catalog_rules
+from .content_copies import POLICY as CONTENT_COPY_POLICY, select_content_copies
 from .file_structure import check_file_structure
 from .integrity import IntegrityScan
 from .models import (
@@ -157,6 +158,8 @@ def detect_artifacts(
             if entry.file_id in recovery_errors:
                 outcome["detail"]["recovery_error"] = recovery_errors[entry.file_id]
             outcomes.append(outcome)
+    search["content_copy_policy"] = CONTENT_COPY_POLICY
+    search["excluded_content_copies"] = select_content_copies(outcomes, inventory) if select_targets else 0
     rule_results = summarize_rule_search(
         rules, inventory.status, outcomes, input_conditions, coverage=coverage, inspections=inspections,
         workspace_error=workspace_error is not None, archive_gaps=archive_gaps,
@@ -1103,6 +1106,7 @@ def _inspect_candidate(
         "decision_basis": detail["basis"],
         "target_status": status,
         "target_fingerprint": fingerprint,
+        "content_copy_safe": profile.content_copy_safe,
         "files": members,
     }
     if link_target is not None:

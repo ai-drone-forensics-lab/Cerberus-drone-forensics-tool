@@ -4,7 +4,7 @@ from copy import deepcopy
 import gc
 import hashlib
 import json
-import marshal
+from types import CodeType
 import os
 from pathlib import Path
 import queue
@@ -41,7 +41,24 @@ def _code_signature():
     functions = (bundle._bytes, bundle._line, bundle._json, bundle._unique, bundle._check_pair,
         models.RoutedRecord.__post_init__, routing.CommonRecordRouter.route,
         runtime.Normalizer._convert, validation._validate_routed_record, rules_for)
-    return hashlib.sha256(b''.join(marshal.dumps(fn.__code__) for fn in functions)).hexdigest()
+    def constant(value):
+        if isinstance(value, CodeType):
+            return stable(value)
+        if isinstance(value, tuple):
+            return ["tuple", [constant(item) for item in value]]
+        if isinstance(value, frozenset):
+            return ["frozenset", sorted((constant(item) for item in value), key=repr)]
+        return [type(value).__name__, repr(value)]
+
+    def stable(code):
+        # Source paths and marshal reference sharing differ across interpreters.
+        constants = [constant(value) for value in code.co_consts]
+        return [code.co_code.hex(), constants, code.co_names, code.co_varnames,
+                code.co_freevars, code.co_cellvars, code.co_argcount,
+                code.co_posonlyargcount, code.co_kwonlyargcount, code.co_flags,
+                code.co_exceptiontable.hex()]
+    payload = json.dumps([stable(fn.__code__) for fn in functions], ensure_ascii=True)
+    return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
 def _file_signatures():

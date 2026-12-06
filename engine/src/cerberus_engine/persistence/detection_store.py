@@ -433,6 +433,57 @@ def _save_relation(db: sqlite3.Connection, input_id: UUID, relation: dict) -> No
     )
 
 
+def content_copy_aliases(path: Path, case_id: UUID, input_id: UUID, selected: set[UUID]) -> dict[str, str]:
+    """Resolve excluded target copies only to selected, still-ready targets.
+
+    Recheck all member hashes/roles and persisted relations before a processing
+    job can use these aliases to replace a previous duplicated bundle.
+    """
+    from ..detection.content_copies import POLICY
+
+    result = {}
+    with _connect(path) as db:
+        _source(db, case_id, input_id)
+        rows = db.execute("SELECT * FROM parsing_target WHERE case_id=?", (case_id.bytes,)).fetchall()
+        targets = {UUID(bytes=r['target_id']): r for r in rows}
+        for identifier, row in targets.items():
+            try:
+                basis = _object(row['decision_basis']) if row['target_status']=='EXCLUDED' else {}
+            except (ValueError, TypeError):
+                continue
+            if basis.get('policy') != POLICY:
+                continue
+            def members(target_id):
+                return db.execute('''SELECT tf.*,f.sha256 FROM target_file tf JOIN file_entry f USING(file_entry_id)
+                    WHERE tf.target_id=? AND f.input_source_id=?''', (target_id.bytes,input_id.bytes)).fetchall()
+            copied = members(identifier)
+            if not copied or len({m['file_role'] for m in copied}) != len(copied):
+                continue
+            matches = []
+            for canonical in selected:
+                rep = targets.get(canonical)
+                if rep is None or rep['target_status']!='READY' or any(row[k]!=rep[k] for k in _TARGET_IDENTITY):
+                    continue
+                originals = {m['file_role']: m for m in members(canonical)}
+                if len(originals) != len(copied):
+                    continue
+                valid = True
+                for m in copied:
+                    other = originals.get(m['file_role'])
+                    if (other is None or not m['sha256'] or m['sha256']!=m['content_hash_snapshot']
+                            or other['sha256']!=other['content_hash_snapshot'] or m['sha256']!=other['sha256']
+                            or m['is_required']!=other['is_required'] or not db.execute(
+                                "SELECT 1 FROM file_relation WHERE from_file_id=? AND to_file_id=? AND relation_type='same_content_copy'",
+                                (m['file_entry_id'],other['file_entry_id'])).fetchone()):
+                        valid = False
+                        break
+                if valid:
+                    matches.append(canonical)
+            if len(matches)==1:
+                result[str(identifier)] = str(matches[0])
+    return result
+
+
 def save_detection(
     path: Path, case_id: UUID, input_id: UUID, *, run_id: UUID, outcomes: list[dict], summary: dict,
     select_targets: bool = True,

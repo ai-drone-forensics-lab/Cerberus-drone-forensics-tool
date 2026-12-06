@@ -200,6 +200,7 @@ def _compile(artifact: Artifact) -> DetectionRule:
             key=profile.key, version=profile.version, artifact_key=artifact.id, format_version=profile.format_version,
             aircraft_model=profile.aircraft_model, manufacturer=profile.manufacturer, data_format=profile.data_format,
             format_variant=profile.format_variant, companions=profile.companions,
+            content_copy_safe=profile.content_copy_safe,
         ) for profile in artifact.profiles),
     )
 
@@ -4409,6 +4410,10 @@ def _fimi_protected_scope(platform: str, paths: tuple[str, ...]):
 def _fimi_profile(name: str, format_version: str | None = None) -> CatalogProfile:
     return CatalogProfile(
         f"fimi.x8_se_2022_v2.{name}", "1", format_version, aircraft_model="X8 SE 2022 V2", manufacturer="FIMI",
+        content_copy_safe=name.split('.')[-1] in {
+            'playback', 'playback_encrypted', 'additional_log', 'additional_log_encrypted',
+            'setting', 'setting_json', 'setting_encrypted',
+        },
     )
 
 
