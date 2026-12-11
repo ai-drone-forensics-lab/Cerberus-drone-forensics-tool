@@ -16,7 +16,9 @@ public sealed class FlightView : Grid, IDisposable
     private Task? initialization;
     private bool disposed;
     private int requestVersion;
-    private const string Url = "https://cerberus-flight.example/Flight/flight.html?ui=glass-engine-20261201-origins";
+    private const string Url = "https://cerberus-flight.example/Flight/flight.html?ui=glass-engine-20261211-satellite";
+    // The satellite view is optional: without a key the page makes no request to Google.
+    private static string GoogleMapsKey => (Environment.GetEnvironmentVariable("DAFT_GOOGLE_MAPS_API_KEY") ?? Environment.GetEnvironmentVariable("DRONE_FORENSICS_GOOGLE_MAPS_API_KEY") ?? "").Trim();
     private readonly TaskCompletionSource<bool> loaded = new();
     private readonly HashSet<string> ids;
     private CasePresentation? presentation;
@@ -27,7 +29,9 @@ public sealed class FlightView : Grid, IDisposable
     public FlightView()
     {
         UiLanguage.Changed += UpdateLanguage;
+        DisplayFit.Changed += ApplyDisplayScale;
         Children.Add(status); Children.Add(browser);
+        ApplyDisplayScale();
         using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Maps", "cards.json")));
         ids = data.RootElement.EnumerateArray().Select(c => c.GetProperty("id").GetString()!).ToHashSet();
     }
@@ -67,6 +71,8 @@ public sealed class FlightView : Grid, IDisposable
             var localizationScript = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Flight", "localization.js"))
                 .Replace("let language='ko';", "let language=" + JsonSerializer.Serialize(UiLanguage.Current) + ";");
             await core.AddScriptToExecuteOnDocumentCreatedAsync(localizationScript);
+            // Only the bundled flight page receives the key; frames created by map providers do not.
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("if(window.top===window&&location.origin===" + JsonSerializer.Serialize(new Uri(Url).GetLeftPart(UriPartial.Authority)) + ")window.daftGoogleMapsKey=" + JsonSerializer.Serialize(GoogleMapsKey) + ";");
             core.NavigationCompleted += (_, _) => UpdateLanguage();
             core.Navigate(Url);
         }
@@ -116,5 +122,6 @@ public sealed class FlightView : Grid, IDisposable
         }
         catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
     }
-    public void Dispose() { UiLanguage.Changed -= UpdateLanguage; disposed = true; loaded.TrySetResult(false); browser.Dispose(); }
+    private void ApplyDisplayScale() => browser.ZoomFactor = DisplayFit.Scale;
+    public void Dispose() { UiLanguage.Changed -= UpdateLanguage; DisplayFit.Changed -= ApplyDisplayScale; disposed = true; loaded.TrySetResult(false); browser.Dispose(); }
 }

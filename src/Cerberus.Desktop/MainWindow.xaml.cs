@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     {
         this.engine = engine;
         InitializeComponent();
+        DisplayFit.Attach(this, Root);
         LanguagePicker.SelectedIndex = UiLanguage.Current == "en" ? 1 : 0;
         LanguagePicker.SelectionChanged += LanguageChanged;
         files = new FilesView(workspace); timeline = new RecordsView(workspace, false); relations = new RecordsView(workspace, true); flight = new FlightView();

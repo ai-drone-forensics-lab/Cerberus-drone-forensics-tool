@@ -518,5 +518,12 @@
   "측정 방법": "Measurement method",
   "출처 세션": "Source session",
   "절차": "Procedure",
-  "다운로드": "Download"
+  "다운로드": "Download",
+  "위성": "Satellite",
+  "Google 위성지도": "Google satellite map",
+  "Google 위성지도를 불러오는 중입니다.": "Loading the Google satellite map…",
+  "Google Maps API 키가 설정되지 않았습니다. DAFT_GOOGLE_MAPS_API_KEY 환경 변수를 등록한 뒤 프로그램을 다시 실행하세요.": "No Google Maps API key is configured. Set the DAFT_GOOGLE_MAPS_API_KEY environment variable and restart the application.",
+  "Google Maps가 API 키를 거부했습니다. 키의 결제 연결, Maps JavaScript API 사용 설정, 웹사이트 제한을 확인하세요.": "Google Maps rejected the API key. Check billing, that the Maps JavaScript API is enabled, and the key's website restrictions.",
+  "Google 위성지도 응답 시간이 초과되었습니다. 네트워크 연결과 API 키 제한을 확인하세요.": "The Google satellite map timed out. Check the network connection and the API key restrictions.",
+  "Google 위성지도를 불러오지 못했습니다. 네트워크 연결을 확인하세요.": "Could not load the Google satellite map. Check the network connection."
 }
