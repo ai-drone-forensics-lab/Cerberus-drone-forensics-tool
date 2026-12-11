@@ -65,11 +65,14 @@
       const points = segments.flat();
       current.map = new Map(canvas, {
         center: points[0] || {lat: 37.5, lng: 127}, zoom: 16, mapTypeId: "hybrid", tilt: 0,
+        // Raster tiles leave hairline gaps at fractional display scales; a dark backdrop keeps them from showing.
+        backgroundColor: "#2b3138",
         mapTypeControl: true, mapTypeControlOptions: {mapTypeIds: ["hybrid", "roadmap"]},
         zoomControl: false, streetViewControl: false, fullscreenControl: false, rotateControl: false, cameraControl: false,
         clickableIcons: false, keyboardShortcuts: false, gestureHandling: "greedy"
       });
-      const dot = (fill, scale) => ({path: google.maps.SymbolPath.CIRCLE, scale, fillColor: fill, fillOpacity: 1, strokeColor: "#1d2733", strokeWeight: 1.5, labelOrigin: new google.maps.Point(0, -3.2)});
+      // labelY places the caption above (negative) or below the dot, in units of the dot radius.
+      const dot = (fill, scale, labelY = -3.2) => ({path: google.maps.SymbolPath.CIRCLE, scale, fillColor: fill, fillOpacity: 1, strokeColor: "#1d2733", strokeWeight: 1.5, labelOrigin: new google.maps.Point(0, labelY)});
       // A missing interval has no inferred connecting line.
       for (const path of segments) {
         if (path.length > 1) current.overlays.push(new Polyline({map: current.map, path, strokeColor: routeColor, strokeOpacity: 1, strokeWeight: 2.5, clickable: false}));
@@ -77,9 +80,10 @@
       if (points.length) {
         current.bounds = points.reduce((bounds, point) => bounds.extend(point), new google.maps.LatLngBounds());
         const label = value => ({text: text(value), color: "#ffffff", fontSize: "11px", fontWeight: "600"});
-        const ends = [[points[0], route.startLabel || "첫 관측"]];
-        if (points.length > 1) ends.push([points.at(-1), route.endLabel || "마지막 관측"]);
-        for (const [position, name] of ends) current.overlays.push(new Marker({map: current.map, position, icon: dot("#ffffff", 4.5), label: label(name), clickable: false, zIndex: 2}));
+        // The end caption sits below its dot so the two stay readable on a track a few metres long.
+        const ends = [[points[0], route.startLabel || "첫 관측", -3.2]];
+        if (points.length > 1) ends.push([points.at(-1), route.endLabel || "마지막 관측", 3.4]);
+        for (const [position, name, labelY] of ends) current.overlays.push(new Marker({map: current.map, position, icon: dot("#ffffff", 4.5, labelY), label: label(name), clickable: false, zIndex: 2}));
         current.cursor = new Marker({map: current.map, position: points[0], icon: dot(routeColor, 6.5), clickable: false, zIndex: 3, visible: false});
         current.overlays.push(current.cursor);
         fit(current);
