@@ -12,6 +12,9 @@
 
 Windows 10 build 19041 이상 또는 Windows 11, **.NET 10 SDK**, **Microsoft Edge WebView2 Runtime**이 필요합니다.
 지도는 WPF 안의 WebView2/MapLibre로 표시합니다. 온라인 배경 지도·위성·지형 자원은 네트워크가 필요합니다.
+비행 궤적의 `위성` 보기는 Google Maps JavaScript API를 사용합니다. `DAFT_GOOGLE_MAPS_API_KEY` 환경 변수에 API 키를 등록한 뒤 프로그램을 다시 실행합니다.
+키에 웹사이트 제한을 걸 때는 `https://cerberus-flight.example/*`를 허용합니다. 키가 없으면 안내 문구만 표시하고 Google에 요청하지 않습니다.
+주 창은 모니터 작업 영역보다 커지지 않습니다. 화면 배율이 커서 작업 영역이 최소 배치 크기(1100×740)보다 작으면 화면 전체를 같은 비율로 줄여 표시합니다.
 분석 DB 조회와 WPF 화면은 Python 없이 열 수 있습니다. NuGet restore에는 인터넷이 필요합니다.
 
 ```powershell

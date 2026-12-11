@@ -25,7 +25,7 @@ public partial class DashboardView : UserControl
     private Rect? previousClip;
     private CoreWebView2? Core => fallback?.CoreWebView2 ?? Gallery.CoreWebView2;
     private readonly TaskCompletionSource<bool> navigationReady = new();
-    private const string GalleryUrl = "https://cerberus-assets.example/Maps/gallery.html?ui=glass-engine-20261130-4";
+    private const string GalleryUrl = "https://cerberus-assets.example/Maps/gallery.html?ui=glass-engine-20261211-context";
     private int galleryVersion;
     private DashboardViewModel? observed;
     public event Action<string>? SelectedFlightChanged;
@@ -35,7 +35,9 @@ public partial class DashboardView : UserControl
     public DashboardView()
     {
         UiLanguage.Changed += UpdateLanguage;
+        DisplayFit.Changed += ApplyDisplayScale;
         InitializeComponent();
+        ApplyDisplayScale();
         Gallery.DefaultBackgroundColor = System.Drawing.Color.Transparent;
         DataContextChanged += (_, _) => { if (observed is not null) observed.PropertyChanged -= DashboardChanged; observed = DataContext as DashboardViewModel; if (observed is not null) observed.PropertyChanged += DashboardChanged; };
         IsVisibleChanged += async (_, _) =>
@@ -165,8 +167,10 @@ public partial class DashboardView : UserControl
         }
         catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
     }
+    // Web content follows the scale applied to the surrounding WPF layout.
+    private void ApplyDisplayScale() { Gallery.ZoomFactor = DisplayFit.Scale; previousClip = null; }
     public void Dispose()
-    { UiLanguage.Changed -= UpdateLanguage;
+    { UiLanguage.Changed -= UpdateLanguage; DisplayFit.Changed -= ApplyDisplayScale;
         disposed = true;
         navigationReady.TrySetResult(false);
         Gallery.Dispose();
@@ -182,8 +186,9 @@ public partial class DashboardView : UserControl
         if (previousClip == clip) return;
         previousClip = clip;
         var matrix = System.Windows.Media.VisualTreeHelper.GetDpi(fallback);
-        var region = CreateRectRgn((int)Math.Floor(clip.Left * matrix.DpiScaleX), (int)Math.Floor(clip.Top * matrix.DpiScaleY),
-            (int)Math.Ceiling(clip.Right * matrix.DpiScaleX), (int)Math.Ceiling(clip.Bottom * matrix.DpiScaleY));
+        double scaleX = matrix.DpiScaleX * DisplayFit.Scale, scaleY = matrix.DpiScaleY * DisplayFit.Scale;
+        var region = CreateRectRgn((int)Math.Floor(clip.Left * scaleX), (int)Math.Floor(clip.Top * scaleY),
+            (int)Math.Ceiling(clip.Right * scaleX), (int)Math.Ceiling(clip.Bottom * scaleY));
         if (SetWindowRgn(fallback.Handle, region, true) == 0) DeleteObject(region);
     }
     [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);

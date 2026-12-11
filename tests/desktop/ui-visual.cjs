@@ -99,7 +99,7 @@ async function main(){
  ]]};
  await ev('window.openEngineFlight('+JSON.stringify([hoverCase])+','+JSON.stringify(hoverCase.id)+',{})');
  await until('!!document.querySelector(".fm-base-map canvas")');
- ok(await ev('[...document.querySelectorAll("[data-view]")].map(e=>e.dataset.view).join(",")==="3d,top"'),'Flight modes contain only 3D and top view');
+ ok(await ev('[...document.querySelectorAll("[data-view]")].map(e=>e.dataset.view).join(",")==="3d,top,satellite"'),'Flight modes are 3D, top view and satellite');
  await until('window.__flightMap.loaded()');
  await ev('document.querySelector("[data-view=top]").click()');await until('!window.__flightMap.isMoving()');await wait(100);
  const screenPoint=async point=>await ev(`(()=>{const p=window.__flightMap.project([${point.longitude},${point.latitude}]),r=window.__flightMap.getCanvas().getBoundingClientRect();return {x:r.left+p.x,y:r.top+p.y};})()`);

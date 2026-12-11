@@ -42,7 +42,7 @@ let flightCardDesigns=[{"id":"flight-01","date":"2026. 11. 18.","startTime":"09:
       const coordinates=routeCoordinates.flat();
       map=new maplibregl.Map({container:host,style:structuredClone(style),center:card.center,zoom:15,interactive:false,attributionControl:{compact:true},renderWorldCopies:false,fadeDuration:0});
       map.getCanvas().setAttribute('aria-hidden','true');map.getCanvas().removeAttribute('tabindex');
-      const fit=()=>map.fitBounds(coordinates.reduce((bounds,p)=>bounds.extend(p),new maplibregl.LngLatBounds()),{padding:{top:detail?70:55,bottom:detail?190:148,left:detail?125:46,right:detail?125:46},maxZoom:card.samples?20.5:17,duration:0});
+      const fit=()=>map.fitBounds(coordinates.reduce((bounds,p)=>bounds.extend(p),new maplibregl.LngLatBounds()),{padding:{top:detail?70:55,bottom:detail?190:148,left:detail?125:46,right:detail?125:46},maxZoom:card.samples?18:17,duration:0});
       const offlineBase=()=>{if(disposed||host.dataset.mapReady||offline)return;offline=true;map.setStyle({version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#edf1ee'}}]});};
       timeout=setTimeout(offlineBase,6000);
       map.on('load',()=>{clearTimeout(timeout);
