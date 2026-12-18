@@ -51,7 +51,7 @@ DAFT is a drone forensics tool that analyzes artifacts from drone aircraft and m
 
 ### 2. Run the installer
 
-1. Download `DAFT-<version>-windows-x64-setup.exe` from the release **Assets** and run it. The source ZIP is not an installer.
+1. Download `DAFT-<version>-windows-x64-setup.exe` from the release **Assets** and run it.
 2. Follow the prompts to complete the installation, then launch **DAFT**.
 
 Requires Windows 10 version 2004 or later on x64 hardware. The installer includes
