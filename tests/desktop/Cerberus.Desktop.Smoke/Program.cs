@@ -75,7 +75,7 @@ internal static partial class Program
             vm.DemoRequested += () => demoRequests++;
             vm.SelectionPrepared += selection => routedSelection = selection;
             vm.Demo.Execute(null);
-            Check(demoRequests == 1 && vm.Step == 0, "Demo arrow requests dashboard without changing intake");
+            Check(demoRequests == 1 && vm.Step == 0, "Demo command requests dashboard without changing intake");
             vm.Next.Execute(null);
             Check(vm.Step == 0 && vm.Notice.Length > 0, "Required plugin validation");
             vm.SelectManufacturer.Execute(vm.Manufacturers[1]);

@@ -23,7 +23,6 @@ dotnet build Cerberus.slnx
 ./eng/run-desktop.ps1
 ```
 
-등록 화면의 작은 오른쪽 화살표는 **합성 데모**입니다. 실제 데이터 테스트 결과와 혼동하지 마세요.
 이미 분석된 결과는 왼쪽 아래 `분석 결과 열기`에서 Analysis DB/JSON을 선택하거나 아래 명령으로 엽니다.
 
 ## 내 분석 폴더 또는 DB 열기

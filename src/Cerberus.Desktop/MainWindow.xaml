@@ -94,9 +94,6 @@
    </Grid>
   </Border>
   <StackPanel Grid.RowSpan="2" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="24,0,72,20"><Button Content="{DynamicResource Ui.e0c2b94ea5f019004f5e48f52bc5f074ec3975651ff54484cca11b99d3e33c5c}" Click="OpenAnalysisClick" Margin="0,0,12,0" Padding="12,7" Background="#B8FFF8EC" BorderBrush="#5959422D" Foreground="#493322" /></StackPanel>
-  <Button Grid.RowSpan="2" x:Name="DemoArrow" Command="{Binding Demo}" Width="40" Height="40" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,18,16" Background="#B8FFF8EC" BorderBrush="#5959422D" ToolTip="{DynamicResource Ui.87a5f6fefcb88f15be8c6bdc1088d65f3c5d98c5d1cfff6cf3c7d1da65555a6d}" AutomationProperties.Name="{DynamicResource Ui.087480c3eb15f9854863ad81b3e4672003cd3425a5d9ac27bc45898351c6b72a}">
-   <Button.Template><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="20"><Path Data="M 5,12 L 19,12 M 13,6 L 19,12 13,18" Stroke="#493322" StrokeThickness="1.8" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border></ControlTemplate></Button.Template>
-  </Button>
   <views:DashboardView Grid.Row="1" x:Name="Dashboard" Visibility="Collapsed" />
   <Grid Grid.RowSpan="2" x:Name="ProgressHost" Visibility="Collapsed">
    <Rectangle IsHitTestVisible="False"><Rectangle.Fill><VisualBrush Visual="{Binding ElementName=Stage}" Stretch="Fill" /></Rectangle.Fill><Rectangle.Effect><BlurEffect Radius="12" /></Rectangle.Effect></Rectangle>

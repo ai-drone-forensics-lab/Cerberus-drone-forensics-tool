@@ -40,20 +40,20 @@ public partial class MainWindow : Window
         intake.DemoRequested += () => { workspace.Configure(true); dashboard.ShowDemo(); ResetViews(); ShowDashboard(); };
         ProgressScreen.DataContext = progress;
         progress.StopRequested += () => analysisCancellation?.Cancel();
-        progress.ReturnRequested += () => { ProgressHost.Visibility = Visibility.Collapsed; DemoArrow.Visibility = Visibility.Visible; Title = "DAFT"; };
+        progress.ReturnRequested += () => { ProgressHost.Visibility = Visibility.Collapsed; Title = "DAFT"; };
         intake.SelectionPrepared += selection => CurrentAnalysisTask = StartAnalysis(selection);
         if (Environment.GetCommandLineArgs().Contains("--preview-progress"))
         {
             progress.Prepare(new EvidenceIntakeSelection("HOVERAir", "X1 Pro", new Dictionary<string, string>(), [], ""));
             progress.Report(AnalysisStage.Detection, "화면 미리보기 · 엔진 실행 없음");
-            ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
+            ProgressHost.Visibility = Visibility.Visible;
             Title = "DAFT";
         }
         dashboard.ReturnRequested += () =>
         {
             Dashboard.Visibility = Visibility.Collapsed;
             files.Deactivate(); _ = flight.Deactivate();
-            Stage.Visibility = DemoArrow.Visibility = Visibility.Visible;
+            Stage.Visibility = Visibility.Visible;
             Title = "DAFT";
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(AlignBackdrop));
         };
@@ -118,7 +118,7 @@ public partial class MainWindow : Window
     }
     private async Task OpenExternalAnalysis(string path)
     {
-        ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
+        ProgressHost.Visibility = Visibility.Visible;
         progress.Prepare(new EvidenceIntakeSelection("", "", new Dictionary<string, string>(), [], Path.GetDirectoryName(Path.GetFullPath(path))!));
         progress.Report(AnalysisStage.AnalysisDatabase, "외부 분석 결과 · Analysis SHA-256 확인 중");
         try
@@ -145,7 +145,7 @@ public partial class MainWindow : Window
     }
     private async Task OpenCompletedResult(string manifest)
     {
-        ProgressHost.Visibility = Visibility.Visible; DemoArrow.Visibility = Visibility.Collapsed;
+        ProgressHost.Visibility = Visibility.Visible;
         try
         {
             var (result,request)=await Task.Run(()=>SavedCaseReader.Open(manifest));
@@ -169,7 +169,6 @@ public partial class MainWindow : Window
     private void ShowResultError(Exception error)
     {
         ProgressHost.Visibility = Visibility.Collapsed;
-        DemoArrow.Visibility = Dashboard.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         ResultErrorText.Text = "선택한 파일을 분석 결과로 열 수 없습니다. 완료된 Analysis DB 또는 결과 폴더를 선택하세요.";
         ResultErrorText.ToolTip = error.Message;
         ResultError.Visibility = Visibility.Visible;
@@ -179,7 +178,7 @@ public partial class MainWindow : Window
     {
         if (analysisCancellation is not null) return;
         using var cancellation = new CancellationTokenSource(); analysisCancellation = cancellation;
-        progress.Prepare(selection); progress.AllowStop(); DemoArrow.Visibility = Visibility.Collapsed;
+        progress.Prepare(selection); progress.AllowStop();
         ProgressHost.Visibility = Visibility.Visible; Title = "DAFT";
         var reports = new Progress<EngineProgress>(update =>
         {
@@ -209,7 +208,7 @@ public partial class MainWindow : Window
     }
     private void ShowDashboard()
     {
-        Stage.Visibility = DemoArrow.Visibility = Visibility.Collapsed;
+        Stage.Visibility = Visibility.Collapsed;
         Dashboard.Visibility = Visibility.Visible;
         Dashboard.ScrollToTop();
         Title = "DAFT";

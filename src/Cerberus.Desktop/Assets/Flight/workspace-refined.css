@@ -690,12 +690,6 @@ body[data-onboarding=false] .ev-file-view .ev-source-switch button[aria-pressed=
 .ev-integrity footer{flex:none;margin-top:12px;padding-top:10px;gap:6px}
 .ev-integrity footer button{font-size:12px;padding:5px 11px}
 
-/* Demo shortcut shared with the hosted UI. */
-.entry-demo-arrow{position:fixed;right:18px;bottom:16px;z-index:30;display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid rgba(255,255,255,.48);border-radius:50%;background:rgba(255,255,255,.22);backdrop-filter:blur(12px);color:#594a3b;cursor:pointer;transition:background .15s}.entry-demo-arrow:hover{background:rgba(255,255,255,.48)}.entry-demo-arrow:focus-visible{outline:2px solid #594a3b;outline-offset:3px}
-body:not([data-onboarding="true"]) > .entry-demo-arrow{display:none}body > .entry-demo-arrow{position:fixed;right:18px;bottom:16px;width:32px;height:32px;z-index:100}
-body[data-onboarding="true"] > .entry-demo-arrow{display:grid;position:fixed;right:max(18px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));width:40px;height:40px;z-index:1000;background:rgba(255,248,236,.72);border:1px solid rgba(89,66,45,.35);color:#493322;box-shadow:0 2px 10px rgba(55,38,23,.16)}
-body > .entry-demo-arrow svg{width:22px;height:22px;stroke-width:1.8}
-
 .fm-inspect-readout{position:absolute;top:16px;left:16px;z-index:4;pointer-events:none;padding:9px 12px;border:1px solid #b6c8d5;border-radius:8px;background:#f5f9fbef;color:#354f70;font:12px/1.5 "Segoe UI",sans-serif;box-shadow:0 3px 12px #233c5318}.fm-inspect-readout[hidden]{display:none}
 
 .flight-workbench[data-map-tone=white-glass] .flight-event-list button>span{white-space:normal;overflow-wrap:break-word;text-overflow:clip}
